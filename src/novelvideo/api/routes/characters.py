@@ -97,8 +97,10 @@ from novelvideo.seedance2_i2v.character_voice_storage import (
     trim_existing_character_voice_file,
     persistent_voice_lock,
     CharacterVoiceJournal,
+    character_voice_resource_key,
     character_voice_slot_metadata as _voice_slot_metadata,
     voice_content_sha256,
+    voice_resource_lock,
 )
 from novelvideo.sqlite_store import SQLiteStore
 from novelvideo.voice_design import generate_voice_design_audio, optimize_voice_description
