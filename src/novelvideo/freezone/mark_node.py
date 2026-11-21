@@ -139,7 +139,7 @@ async def detect_freezone_mark(
         box_height=box_height,
     )
     chosen = (provider or FREEZONE_MARK_PROVIDER).lower()
-    if chosen != "newapi":
+    if chosen not in {"newapi", "provider_hub"}:
         raise ValueError("Freezone mark detection only supports the NewAPI gateway")
     full_image = image_path.read_bytes()
     from novelvideo.freezone.presets import (

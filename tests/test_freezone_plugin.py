@@ -2039,7 +2039,7 @@ def test_external_canvas_write_resolves_recommended_model_from_live_catalog(
     )
     monkeypatch.setattr(plugin, "_request", lambda *_args, **_kwargs: {
         "ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["1K", "2K"],
             "qualityOptions": ["high"],
         }],
@@ -2063,7 +2063,7 @@ def test_external_canvas_write_resolves_recommended_model_from_live_catalog(
     )
 
     assert result == "dispatched"
-    assert captured["commands"][0]["data"]["model"] == "LingShan-G2"
+    assert captured["commands"][0]["data"]["model"] == "DC-image"
     assert captured["commands"][0]["data"]["size"] == "1K"
 
 
@@ -2090,7 +2090,7 @@ def test_existing_media_node_update_resolves_recommendations_before_dispatch(mon
     monkeypatch.setattr(
         plugin, "_request",
         lambda *_args, **_kwargs: {"ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["21:9"], "resolutionOptions": ["3K"],
             "qualityOptions": ["high"],
         }]},
@@ -2107,7 +2107,7 @@ def test_existing_media_node_update_resolves_recommendations_before_dispatch(mon
 
     assert result == "dispatched"
     update = captured["commands"][0]["data"]
-    assert update["model"] == "LingShan-G2"
+    assert update["model"] == "DC-image"
     assert update["size"] == "3K"
     assert update["aspectRatio"] == "21:9"
     assert update["quality"] == "high"
@@ -2182,7 +2182,7 @@ def test_recommended_model_switch_replaces_stale_options_before_generation(monke
         },
     }
     catalog = {
-        "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+        "id": "DC-image", "aliases": ["provider_hub_image"],
         "ratioOptions": ["9:16"], "resolutionOptions": ["1K"],
         "qualityOptions": ["medium"],
     }
@@ -2225,7 +2225,7 @@ def test_recommended_model_switch_replaces_stale_options_before_generation(monke
 
     assert result["status"] == "confirmation_required"
     assert captured["commands"][0]["data"] == {
-        "model": "LingShan-G2", "aspectRatio": "9:16",
+        "model": "DC-image", "aspectRatio": "9:16",
         "size": "1K", "quality": "medium",
     }
 
@@ -2242,7 +2242,7 @@ def test_recommended_model_switch_rejects_incompatible_explicit_ratio(monkeypatc
     monkeypatch.setattr(
         plugin, "_request",
         lambda *_args, **_kwargs: {"ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["1K"],
         }]},
     )
@@ -2322,7 +2322,7 @@ def test_hermes_canvas_write_resolves_recommended_model(monkeypatch):
     )
     monkeypatch.setattr(plugin, "_request", lambda *_args, **_kwargs: {
         "ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["1K"],
             "qualityOptions": ["medium"],
         }],
@@ -2342,7 +2342,7 @@ def test_hermes_canvas_write_resolves_recommended_model(monkeypatch):
     )
 
     assert result == "dispatched"
-    assert captured["commands"][0]["data"]["model"] == "LingShan-G2"
+    assert captured["commands"][0]["data"]["model"] == "DC-image"
     assert captured["commands"][0]["data"]["quality"] == "medium"
 
 
@@ -5669,7 +5669,7 @@ def test_generation_clarification_recommendation_has_concrete_answers(monkeypatc
                         lambda _project, _canvas, event: captured.append(event) or "shown")
     monkeypatch.setattr(plugin, "_request", lambda *_args, **_kwargs: {
         "ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["2K", "1K"],
             "qualityOptions": ["medium"],
         }],
@@ -5681,7 +5681,7 @@ def test_generation_clarification_recommendation_has_concrete_answers(monkeypatc
     event = captured[0]
     assert event["allow_recommended"] is True
     assert event["recommended_answers"] == {
-        "image_model": {"option_ids": ["LingShan-G2"]},
+        "image_model": {"option_ids": ["DC-image"]},
         "image_aspect_ratio": {"option_ids": ["9:16"]},
         "image_resolution": {"option_ids": ["1K"]},
         "image_quality": {"option_ids": ["medium"]},
@@ -5701,7 +5701,7 @@ def test_generation_recommendation_uses_explicit_specs_and_keeps_delivery_separa
             "resolutionOptions": ["720P", "1080P"], "minDuration": 4,
             "maxDuration": 15, "supportsGenerateAudio": True,
         }] if "/video/models" in path else [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16", "16:9"],
             "resolutionOptions": ["1K"], "qualityOptions": ["medium"],
         }],
@@ -5873,7 +5873,7 @@ def test_generation_recommendation_shares_one_sided_ratio_for_image_video_card(m
             "resolutionOptions": ["720P", "1080P"], "minDuration": 4,
             "maxDuration": 15, "supportsGenerateAudio": True,
         }] if "/video/models" in path else [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": image_ratios,
             "resolutionOptions": ["1K"], "qualityOptions": ["medium"],
         }],
@@ -6024,7 +6024,7 @@ def test_use_recommended_ignores_stale_frontend_answer_for_explicit_audio(monkey
 _ISSUE_637_IMAGE_CATALOG = {
     "ok": True, "data": [
         {
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["2K", "1K"],
             "qualityOptions": ["medium"],
         },
@@ -6106,7 +6106,7 @@ def test_generation_clarification_partial_card_recommends_from_confirmed_model(m
         "image_aspect_ratio", "image_variants_per_node",
     ]
     assert event["allow_recommended"] is True
-    # 16:9 comes from Other-Wide, not from the default LingShan-G2 entry.
+    # 16:9 comes from Other-Wide, not from the default DC-image entry.
     assert event["recommended_answers"] == {
         "image_aspect_ratio": {"option_ids": ["16:9"]},
         "image_variants_per_node": {"option_ids": ["1"]},
@@ -6143,12 +6143,12 @@ def test_generation_clarification_partial_card_recommends_for_alias_model(monkey
         "generation_required_choices": {
             "image": ["aspect_ratio", "resolution", "quality", "count"],
         },
-        "answers": {"image_model": {"option_ids": ["newapi_gpt_image2"]}},
+        "answers": {"image_model": {"option_ids": ["provider_hub_image"]}},
     })
 
     event = captured[0]
     assert event["allow_recommended"] is True
-    # Resolved from the LingShan-G2 entry the alias points at.
+    # Resolved from the DC-image entry the alias points at.
     assert event["recommended_answers"] == {
         "image_aspect_ratio": {"option_ids": ["9:16"]},
         "image_resolution": {"option_ids": ["1K"]},
@@ -6177,7 +6177,7 @@ def test_generation_clarification_partial_card_without_model_adds_model_question
     ]
     assert captured[0]["allow_recommended"] is True
     assert captured[0]["recommended_answers"]["image_model"] == {
-        "option_ids": ["LingShan-G2"]
+        "option_ids": ["DC-image"]
     }
 
 
@@ -6233,7 +6233,7 @@ def test_generation_clarification_canonical_questions_offer_recommendation(monke
     event = captured[0]
     assert event["allow_recommended"] is True
     assert event["recommended_answers"] == {
-        "image_model": {"option_ids": ["LingShan-G2"]},
+        "image_model": {"option_ids": ["DC-image"]},
         "image_resolution": {"option_ids": ["1K"]},
         "image_quality": {"option_ids": ["medium"]},
         "image_variants_per_node": {"option_ids": ["1"]},
@@ -6260,12 +6260,12 @@ def test_generation_clarification_recommended_action_returns_concrete_node_data(
     assert result["used_recommended"] is True
     assert result["answers"]["image_aspect_ratio"] == {"option_ids": ["9:16"]}
     assert result["generation_choices"] == {
-        "image_model": "LingShan-G2", "image_aspect_ratio": "9:16",
+        "image_model": "DC-image", "image_aspect_ratio": "9:16",
         "image_resolution": "1K", "image_quality": "medium",
         "image_variants_per_node": 1,
     }
     assert result["node_data"] == {"imageGenNode": {
-        "model": "LingShan-G2", "aspectRatio": "9:16", "size": "1K",
+        "model": "DC-image", "aspectRatio": "9:16", "size": "1K",
         "quality": "medium", "count": 1,
     }}
     assert "node_data.<node_type>" in result["agent_instruction"]
@@ -6388,7 +6388,7 @@ def test_generation_clarification_recommended_draft_writeback_uses_server_answer
     )
     assert error is None
     assert stored["intent"]["inputs"] == {
-        "image_model": "LingShan-G2", "image_aspect_ratio": "9:16",
+        "image_model": "DC-image", "image_aspect_ratio": "9:16",
         "image_resolution": "1K", "image_quality": "medium",
         "image_variants_per_node": 1,
     }

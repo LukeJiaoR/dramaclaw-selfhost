@@ -291,6 +291,8 @@ def resolve_scene_360_image_model(provider: str = "", model: str = "") -> str:
         )
     if resolved_provider == "openai":
         return os.environ.get("OPENAI_IMAGE_MODEL") or "gpt-image-2"
+    if resolved_provider == "provider_hub":
+        return os.environ.get("PROVIDER_HUB_IMAGE_MODEL") or "DC-image"
     if resolved_provider == "newapi":
         from novelvideo.config import NEWAPI_IMAGE_MODEL
 
@@ -1997,8 +1999,7 @@ def run_voxel_world_from_360(
         if archived is not None and archived.exists():
             archived.replace(scene_world_path)
         raise RuntimeError(
-            "DirectorWorld 生成器成功退出，但没有写出 world.json: "
-            f"{scene_world_path}"
+            f"DirectorWorld 生成器成功退出，但没有写出 world.json: {scene_world_path}"
         )
 
     report(0.90, "voxel world.json 已写出")

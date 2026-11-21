@@ -2077,7 +2077,9 @@ async def test_a_cached_appearance_is_never_sent_to_the_model_again():
 
     cache = RecordingCache()
     item = _cast_member("郑家悦")
-    first = FakeAppearanceAgent({"郑家悦": _appearance("郑家悦", role="主角")})
+    first = FakeAppearanceAgent(
+        {"郑家悦": _appearance("郑家悦", role="主角", voice_prompt="清亮自然的声线")}
+    )
     await enrich_character_appearances([item], agent=first, cache=cache)
     assert len(first.prompts) == 1
 
@@ -2085,6 +2087,7 @@ async def test_a_cached_appearance_is_never_sent_to_the_model_again():
     result = await enrich_character_appearances([item], agent=second, cache=cache)
     assert second.prompts == []
     assert result["郑家悦"].role == "主角"
+    assert result["郑家悦"].voice_prompt == "清亮自然的声线"
 
 
 async def test_a_changed_description_retires_the_cached_appearance():
@@ -2154,7 +2157,12 @@ async def test_a_new_character_is_published_with_its_face_and_voice(
     monkeypatch.setattr(
         "novelvideo.structured_extraction._create_character_appearance_agent",
         lambda agent=None: FakeAppearanceAgent(
-            {"郑家悦": _appearance("郑家悦", role="主角", body_type="纤细高挑")}
+            {
+                "郑家悦": _appearance(
+                    "郑家悦", role="主角", body_type="纤细高挑",
+                    voice_prompt="清亮自然的青年声线",
+                )
+            }
         ),
     )
     await structured_builders._publish_characters(
@@ -2164,6 +2172,7 @@ async def test_a_new_character_is_published_with_its_face_and_voice(
     character = store.get_character("郑家悦")
     assert character.face_prompt == "女性，二十多岁，黑色长发，杏眼"
     assert character.role == "主角"
+    assert character.voice_prompt == "清亮自然的青年声线"
     assert character.body_type == "纤细高挑"
     # "female", not "女": the structured extractor writes the English form, and
     # a lookup that only knows the Chinese one gives every woman a male voice.
@@ -2190,7 +2199,12 @@ async def test_a_rebuild_fills_a_face_an_existing_character_never_had(
     monkeypatch.setattr(
         "novelvideo.structured_extraction._create_character_appearance_agent",
         lambda agent=None: FakeAppearanceAgent(
-            {"郑家悦": _appearance("郑家悦", role="主角", age_group="elder")}
+            {
+                "郑家悦": _appearance(
+                    "郑家悦", role="主角", age_group="elder",
+                    voice_prompt="低沉克制的老年声线",
+                )
+            }
         ),
     )
     added = await structured_builders._publish_characters(
@@ -2203,6 +2217,7 @@ async def test_a_rebuild_fills_a_face_an_existing_character_never_had(
     assert repaired.role == "主角"
     assert repaired.age_group == "elder"
     assert repaired.fish_voice_id == "voice-ef"
+    assert repaired.voice_prompt == "低沉克制的老年声线"
 
 
 async def test_a_rebuild_leaves_an_age_band_a_bound_voice_depends_on(
@@ -2433,6 +2448,7 @@ async def test_a_character_with_nothing_missing_is_left_untouched(
                 role="已有定位",
                 body_type="已有身形",
                 fish_voice_id="已有声音",
+                voice_prompt="手动设置的声线",
             )
         ],
         skip_existing=False,
@@ -2448,7 +2464,12 @@ async def test_a_character_with_nothing_missing_is_left_untouched(
     monkeypatch.setattr(
         "novelvideo.structured_extraction._create_character_appearance_agent",
         lambda agent=None: FakeAppearanceAgent(
-            {"郑家悦": _appearance("郑家悦", role="主角", body_type="纤细高挑")}
+            {
+                "郑家悦": _appearance(
+                    "郑家悦", role="主角", body_type="纤细高挑",
+                    voice_prompt="生成的声线",
+                )
+            }
         ),
     )
     await structured_builders._publish_characters(
@@ -2456,6 +2477,7 @@ async def test_a_character_with_nothing_missing_is_left_untouched(
     )
 
     assert writes == []
+    assert store.get_character("郑家悦").voice_prompt == "手动设置的声线"
 
 
 async def test_a_newly_discovered_character_cannot_become_a_second_narrator(

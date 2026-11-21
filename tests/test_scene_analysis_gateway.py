@@ -371,3 +371,18 @@ async def test_platform_child_keeps_default_output_retry(monkeypatch, tmp_path):
 
     assert json.loads(result) == {"ok": True}
     assert len(requests) == 2
+
+
+def test_overlap_legacy_selfhost_setting_is_compatible(monkeypatch):
+    from novelvideo import model_gateway_settings
+    monkeypatch.setattr(config, "uses_local_ce_runtime", lambda: True)
+    monkeypatch.setattr(model_gateway_settings, "get_effective_llm_config", lambda: SimpleNamespace(is_brainclaw=False))
+    monkeypatch.delenv("SCENE_OVERLAP_ANALYSIS_MODEL", raising=False)
+    monkeypatch.setenv("SCENE_OVERLAP_MODEL", "legacy-custom-vision")
+    assert scene_analysis_gateway.resolve_scene_analysis_model(
+        scene_analysis_gateway.OVERLAP_MODEL_ENV, scene_analysis_gateway.OVERLAP_MODEL
+    ) == "legacy-custom-vision"
+    monkeypatch.setenv("SCENE_OVERLAP_ANALYSIS_MODEL", "new-custom-vision")
+    assert scene_analysis_gateway.resolve_scene_analysis_model(
+        scene_analysis_gateway.OVERLAP_MODEL_ENV, scene_analysis_gateway.OVERLAP_MODEL
+    ) == "new-custom-vision"

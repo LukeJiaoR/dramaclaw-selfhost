@@ -33,6 +33,7 @@ export const FEATURE_MODEL_GROUPS: readonly FeatureModelGroup[] = [
         requiresVision: true,
       },
       { id: "SEEDANCE2_PROMPT_COMPOSER", defaultModel: "DC-seedance2-prompt-composer-LLM" },
+      { id: "VIDEO_PROMPT_TRANSLATOR", defaultModel: "DC-video-prompt-translator-LLM" },
     ],
   },
   {
@@ -41,6 +42,11 @@ export const FEATURE_MODEL_GROUPS: readonly FeatureModelGroup[] = [
       {
         id: "GLOBAL_VIDEO_IDENTITY_DETECTOR",
         defaultModel: "DC-video-identity-detector-LLM",
+        requiresVision: true,
+      },
+      {
+        id: "SKETCH_GATE",
+        defaultModel: "DC-sketch-visual-gate-LLM",
         requiresVision: true,
       },
     ],
@@ -155,7 +161,9 @@ export const FEATURE_MODEL_PRODUCT_GROUPS: readonly FeatureModelGroup[] = [
     features: [
       productFeature("GLOBAL_VIDEO_OPTIMIZER"),
       productFeature("SEEDANCE2_PROMPT_COMPOSER"),
+      productFeature("VIDEO_PROMPT_TRANSLATOR"),
       productFeature("GLOBAL_VIDEO_IDENTITY_DETECTOR"),
+      productFeature("SKETCH_GATE"),
       productFeature("IDENTITY_PLANNER_CAST"),
       productFeature("IDENTITY_PLANNER_ANALYSIS"),
       productFeature("IDENTITY_PLANNER_APPEARANCE"),

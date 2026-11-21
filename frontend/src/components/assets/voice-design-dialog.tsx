@@ -115,9 +115,9 @@ type Draft = DraftInputs & {
   models: Record<string, ModelDraft>;
   failedSaves: Record<string, { attempt: SaveAttempt; conflict: boolean }>;
 };
-function newDraft(): Draft {
+function newDraft(description: string): Draft {
   return {
-    description: "",
+    description,
     previewText: "",
     name: "",
     selectedCatalogId: null,
@@ -152,6 +152,7 @@ type Props = {
   target: VoiceDesignTarget;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialDescription?: string;
   /** 精简模式（画布音频节点快捷入口）：把说明性文字收进占位符或隐藏，只留必要输入。 */
   compact?: boolean;
   /** 内嵌模式：不开弹窗，直接渲染在宿主面板里（画布音频节点的「声线生成」页签）。 */
@@ -185,6 +186,7 @@ function useVoiceDesignSession({
   target,
   open,
   onOpenChange,
+  initialDescription = "",
   referenceDescription,
 }: Props) {
   const qc = useQueryClient();
@@ -196,8 +198,8 @@ function useVoiceDesignSession({
   );
   const { data: session } = useQuery({
     queryKey: key,
-    queryFn: newDraft,
-    initialData: newDraft,
+    queryFn: () => newDraft(initialDescription),
+    initialData: () => newDraft(initialDescription),
     enabled: false,
     gcTime: Infinity,
   });
