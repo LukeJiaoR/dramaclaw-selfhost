@@ -7,6 +7,9 @@ from typing import Annotated, Any, Literal, Optional
 from fastapi import HTTPException
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from novelvideo.config import (
+    SELFHOST_DEFAULT_IMAGE_SELECTION as FREEZONE_DEFAULT_IMAGE_SELECTION,
+)
 from novelvideo.models import SceneRef
 from novelvideo.director_world.blockout.prompts import MAX_DESCRIPTION_CHARS
 from novelvideo.freezone.asset_copy import MAX_SOURCE_URL_LENGTH, MAX_SOURCES_PER_REQUEST
@@ -14,7 +17,6 @@ from novelvideo.freezone.slots import PushTarget
 
 ProjectStatus = Literal["active", "archived", "deleted"]
 ProjectStatusFilter = Literal["all", "active", "archived", "deleted", "visible"]
-FREEZONE_DEFAULT_IMAGE_SELECTION = "newapi_gpt_image2"
 FREEZONE_DEFAULT_IMAGE_MODEL = FREEZONE_DEFAULT_IMAGE_SELECTION
 CANVAS_MAX_NODES = 50_000
 CANVAS_MAX_EDGES = 200_000
@@ -155,9 +157,19 @@ class ContentUpdateRequest(BaseModel):
 
 
 class RewriteGenerateRequest(BaseModel):
-    target_beats: int = 18
-    beat_chars_min: int = 14
-    beat_chars_max: int = 20
+    target_beats: int = Field(default=18, ge=5, le=80)
+    beat_chars_min: int = Field(default=14, ge=4, le=50)
+    beat_chars_max: int = Field(default=20, ge=4, le=80)
+    narration_style: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_beat_char_range(self) -> "RewriteGenerateRequest":
+        if self.beat_chars_min > self.beat_chars_max:
+            raise ValueError("beat_chars_min cannot exceed beat_chars_max")
+        return self
+
+
+class RewriteSettingsSuggestionRequest(BaseModel):
     narration_style: Optional[str] = None
 
 
@@ -413,6 +425,7 @@ class CharacterCreate(BaseModel):
     age_group: str = "youth"
     description: str = ""
     face_prompt: str = ""
+    voice_prompt: str = ""
 
 
 # ── Freezone ─────────────────────────────────────────────────────────────────
@@ -467,11 +480,15 @@ class FreezoneGenRequest(FreezoneWorkflowMediaLink):
     )
     provider: Optional[str] = None
     model: Optional[str] = None
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
     model_id: Optional[str] = Field(
         default=None, description="可选：注册表模型 id，用于还原节点时回填 model"
     )
-    gen_mode: Optional[str] = Field(default=None, description="可选：生成模式，用于还原节点时回填 genMode")
+    gen_mode: Optional[str] = Field(
+        default=None, description="可选：生成模式，用于还原节点时回填 genMode"
+    )
     model_params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -499,11 +516,15 @@ class FreezoneEditRequest(BaseModel):
     )
     provider: Optional[str] = None
     model: Optional[str] = None
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
     model_id: Optional[str] = Field(
         default=None, description="可选：注册表模型 id，用于还原节点时回填 model"
     )
-    gen_mode: Optional[str] = Field(default=None, description="可选：生成模式，用于还原节点时回填 genMode")
+    gen_mode: Optional[str] = Field(
+        default=None, description="可选：生成模式，用于还原节点时回填 genMode"
+    )
     model_params: dict[str, Any] = Field(
         default_factory=dict,
         description=(
@@ -528,7 +549,9 @@ class FreezoneSketchFromContextRequest(BaseModel):
     node_id: str = Field(default="")
     provider: Optional[str] = None
     model: Optional[str] = None
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneFrameFromContextRequest(BaseModel):
@@ -560,7 +583,9 @@ class FreezoneScene360Request(BaseModel):
     )
     reverse_reference_url: Optional[str] = Field(
         default=None,
-        description=("可选反向场景源图静态地址，通常指向 assets/scenes/<scene_id>/reverse.png"),
+        description=(
+            "可选反向场景源图静态地址，通常指向 assets/scenes/<scene_id>/reverse.png"
+        ),
     )
     canvas_id: str = Field(default="")
     node_id: str = Field(default="")
@@ -577,7 +602,9 @@ class FreezoneScene360Request(BaseModel):
         default="",
         description="媒体模型目录条目 id。前端按目录条目报价时必须一并下发，否则计费口径与报价不一致",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneImageTo3GSRequest(BaseModel):
@@ -586,10 +613,16 @@ class FreezoneImageTo3GSRequest(BaseModel):
     source_url: str = Field(description="源图静态地址，通常来自 Freezone 图片节点")
     source_kind: Literal["master", "reverse", "pano"] = Field(
         default="master",
-        description=("3GS 来源类型；master/reverse 生成单面 SOG，pano 使用 360 全景生成 pano SOG"),
+        description=(
+            "3GS 来源类型；master/reverse 生成单面 SOG，pano 使用 360 全景生成 pano SOG"
+        ),
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
 
 
 class FreezoneThreeDViewerScreenshotRequest(BaseModel):
@@ -622,7 +655,9 @@ class ViewerBeatContextManifest(BaseModel):
 
 
 class PanoViewerSource(BaseModel):
-    slot_kind: Literal["scene_director_pano_360", "scene_360_candidate"] = "scene_director_pano_360"
+    slot_kind: Literal["scene_director_pano_360", "scene_360_candidate"] = (
+        "scene_director_pano_360"
+    )
     url: str
     fs: Optional[str] = None
 
@@ -635,7 +670,9 @@ class PanoSphereCorrection(BaseModel):
 
 class PanoViewerCorrection(BaseModel):
     front_yaw_deg: float = 0.0
-    sphere_correction_deg: PanoSphereCorrection = Field(default_factory=PanoSphereCorrection)
+    sphere_correction_deg: PanoSphereCorrection = Field(
+        default_factory=PanoSphereCorrection
+    )
 
 
 class PanoViewerManifest(BaseModel):
@@ -648,7 +685,9 @@ class PanoViewerManifest(BaseModel):
     correction: PanoViewerCorrection = Field(default_factory=PanoViewerCorrection)
     beat_context: Optional[ViewerBeatContextManifest] = None
     allowed_destinations: list[
-        Literal["view", "download", "canvas_screenshot_node", "beat_selected_background"]
+        Literal[
+            "view", "download", "canvas_screenshot_node", "beat_selected_background"
+        ]
     ] = Field(default_factory=list)
 
 
@@ -658,7 +697,9 @@ class DirectorStageSource(BaseModel):
     splat_url: str
     splat_format: Literal["ply", "sog", "splat", "ksplat", "unknown"] = "unknown"
     pano_url: Optional[str] = None
-    slot_kind: Optional[Literal["scene_director_pano_360", "scene_360_candidate"]] = None
+    slot_kind: Optional[Literal["scene_director_pano_360", "scene_360_candidate"]] = (
+        None
+    )
     collision_glb_url: Optional[str] = None
     source_kind: Literal["master", "reverse", "pano", "uploaded", "custom"] = "custom"
 
@@ -671,7 +712,9 @@ class DirectorStageSourceOption(BaseModel):
     splat_url: Optional[str] = None
     splat_format: Literal["ply", "sog", "splat", "ksplat", "unknown"] = "unknown"
     pano_url: Optional[str] = None
-    slot_kind: Optional[Literal["scene_director_pano_360", "scene_360_candidate"]] = None
+    slot_kind: Optional[Literal["scene_director_pano_360", "scene_360_candidate"]] = (
+        None
+    )
     fs: Optional[str] = None
     current: bool = False
 
@@ -706,9 +749,9 @@ class DirectorStageManifest(BaseModel):
     scenes_by_source_id: dict[str, dict[str, Any]] = Field(default_factory=dict)
     source: DirectorStageSource
     source_options: list[DirectorStageSourceOption] = Field(default_factory=list)
-    source_orientation_mode: Literal["supersplat_auto", "identity", "lcc_legacy", "flip_z"] = (
-        "supersplat_auto"
-    )
+    source_orientation_mode: Literal[
+        "supersplat_auto", "identity", "lcc_legacy", "flip_z"
+    ] = "supersplat_auto"
     blockings_dir_fs: Optional[str] = None
     control_frames_dir_fs: Optional[str] = None
     slate_beat: Optional[int] = None
@@ -741,7 +784,9 @@ class FreezoneCharacterMultiViewRequest(BaseModel):
         "front_up",
         "full_body",
         "back",
-    ] = Field(default="custom", description="视角预设。custom 表示完全按 yaw/pitch 自定义")
+    ] = Field(
+        default="custom", description="视角预设。custom 表示完全按 yaw/pitch 自定义"
+    )
     yaw_degrees: float = Field(
         default=0.0, description="水平旋转角度，单位为度；正负方向由前端约定"
     )
@@ -774,7 +819,9 @@ class FreezoneCharacterMultiViewRequest(BaseModel):
         default=FREEZONE_DEFAULT_IMAGE_MODEL,
         description=f"图片模型名，默认 {FREEZONE_DEFAULT_IMAGE_MODEL}",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneTemplateEditRequest(BaseModel):
@@ -820,7 +867,9 @@ class FreezoneTemplateEditRequest(BaseModel):
         default="",
         description="媒体模型目录条目 id。前端按目录条目报价时必须一并下发，否则计费口径与报价不一致",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneExtractFramesRequest(BaseModel):
@@ -846,7 +895,9 @@ class FreezoneAnalyzeVideoStoryRequest(BaseModel):
         default=20,
         ge=3,
         le=50,
-        description=("最多抽取多少张关键帧。建议 12-20；" "越多分析越细，但耗时和 token 成本更高"),
+        description=(
+            "最多抽取多少张关键帧。建议 12-20；越多分析越细，但耗时和 token 成本更高"
+        ),
     )
     scene_threshold: float = Field(
         default=0.3,
@@ -861,7 +912,7 @@ class FreezoneAnalyzeVideoStoryRequest(BaseModel):
         default=None,
         gt=0,
         description=(
-            "视频总时长，单位秒。可选；" "传入后视频故事表的 start_time/end_time 会更准确"
+            "视频总时长，单位秒。可选；传入后视频故事表的 start_time/end_time 会更准确"
         ),
         examples=[15],
     )
@@ -946,7 +997,9 @@ class FreezoneUpscaleRequest(BaseModel):
         default=FREEZONE_DEFAULT_IMAGE_MODEL,
         description=f"图片模型名，默认 {FREEZONE_DEFAULT_IMAGE_MODEL}",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
     camera: Optional[FreezoneImageCameraConfig] = Field(
         default=None,
         description="可选摄像机参数，用于补充镜头语言和摄影机规格",
@@ -969,9 +1022,11 @@ class FreezoneOutpaintRequest(BaseModel):
     """
 
     source_url: str = Field(description="待扩图的源图静态地址，作为图生图的 base 图")
-    target_aspect_ratio: Literal["original", "1:1", "4:3", "3:4", "16:9", "9:16"] = Field(
-        default="original",
-        description="目标比例。original 表示保持原图比例，其余值表示扩展到指定比例",
+    target_aspect_ratio: Literal["original", "1:1", "4:3", "3:4", "16:9", "9:16"] = (
+        Field(
+            default="original",
+            description="目标比例。original 表示保持原图比例，其余值表示扩展到指定比例",
+        )
     )
     num_images: int = Field(
         default=1,
@@ -992,7 +1047,9 @@ class FreezoneOutpaintRequest(BaseModel):
         default=FREEZONE_DEFAULT_IMAGE_MODEL,
         description=f"图片模型名，默认 {FREEZONE_DEFAULT_IMAGE_MODEL}",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneRedrawRequest(BaseModel):
@@ -1036,7 +1093,9 @@ class FreezoneRedrawRequest(BaseModel):
         default=FREEZONE_DEFAULT_IMAGE_MODEL,
         description=f"图片模型名，默认 {FREEZONE_DEFAULT_IMAGE_MODEL}",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneRelightRequest(BaseModel):
@@ -1066,9 +1125,11 @@ class FreezoneRelightRequest(BaseModel):
         le=12000,
         description="主光源色温 Kelvin 值，适用于可拖动色温轴",
     )
-    key_light_direction: Literal["left", "top", "right", "front", "bottom", "back"] = Field(
-        default="front",
-        description="主光源方向",
+    key_light_direction: Literal["left", "top", "right", "front", "bottom", "back"] = (
+        Field(
+            default="front",
+            description="主光源方向",
+        )
     )
     rim_light: bool = Field(default=False, description="是否添加轮廓光")
     prompt: str = Field(default="", description="用户补充提示词，可为空")
@@ -1077,7 +1138,9 @@ class FreezoneRelightRequest(BaseModel):
         default=FREEZONE_DEFAULT_IMAGE_MODEL,
         description=f"图片模型名，默认 {FREEZONE_DEFAULT_IMAGE_MODEL}",
     )
-    quality: Optional[str] = Field(default="medium", description="图片画质档位，默认 medium")
+    quality: Optional[str] = Field(
+        default="medium", description="图片画质档位，默认 medium"
+    )
 
 
 class FreezoneVideoCharacterLibraryItemRequest(BaseModel):
@@ -1104,7 +1167,9 @@ class FreezoneVideoCharacterLibraryItemRequest(BaseModel):
         default=None,
         description="音频静态地址（media=audio 时必填）",
     )
-    category: Literal["other", "character", "scene", "prop", "style", "audio"] | None = Field(
+    category: (
+        Literal["other", "character", "scene", "prop", "style", "audio"] | None
+    ) = Field(
         default=None,
         description="用途类目（其它/人物/场景/物品/风格/音效）；不传时后端按 source/media 兜底推导",
     )
@@ -1185,8 +1250,12 @@ class FreezoneVideoGenRequest(FreezoneWorkflowMediaLink):
         default="newapi_seedance-2.0-fast",
         description="视频模型名称。请传 `/api/v1/projects/{project}/freezone/video/models` 返回值之一。",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
     gen_mode: Literal["textToVideo"] = Field(
         default="textToVideo",
         description="文生视频入口的固定业务模式",
@@ -1241,8 +1310,12 @@ class FreezoneImageToVideoRequest(FreezoneWorkflowMediaLink):
         default="newapi_seedance-2.0-fast",
         description="视频模型或模型选项 id。请传 /freezone/video/models 返回值之一",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
     gen_mode: Literal["imageToVideo", "imageReference"] = Field(
         description=(
             "必填：imageToVideo 表示单图整体参考；imageReference 表示按目录上限接收图片参考。"
@@ -1301,8 +1374,12 @@ class FreezoneKeyframeVideoRequest(FreezoneWorkflowMediaLink):
         default="newapi_seedance-2.0-fast",
         description="视频模型或模型选项 id。请传 /freezone/video/models 返回值之一",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
     gen_mode: Literal["firstFrame", "firstLastFrame"] = Field(
         description="必填：首帧或首尾帧业务模式；不能根据实际上传的帧数推断",
     )
@@ -1350,8 +1427,12 @@ class FreezoneVideoEditRequest(FreezoneWorkflowMediaLink):
         default="newapi_happyhorse-1.0",
         description="视频模型或模型选项 id。请传 /freezone/video/models 返回值之一",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
     gen_mode: Literal["videoEdit"] = Field(
         default="videoEdit",
         description="视频编辑入口的固定业务模式",
@@ -1399,7 +1480,9 @@ class FreezoneVideoReferenceItem(BaseModel):
         description="素材类型"
     )
     url: str = Field(description="素材静态地址")
-    role: str = Field(default="", description="素材角色，例如 角色参考 / 场景参考 / 配乐参考")
+    role: str = Field(
+        default="", description="素材角色，例如 角色参考 / 场景参考 / 配乐参考"
+    )
     label: str = Field(default="", description="前端展示标签，可为空")
 
 
@@ -1489,8 +1572,12 @@ class FreezoneImageReversePromptRequest(BaseModel):
 
     source_url: str = Field(description="待分析图片静态地址")
     instruction: str = Field(default="", description="可选：反推提示词的补充要求")
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
 
 
 class FreezoneImageToBlockoutRequest(BaseModel):
@@ -1537,7 +1624,9 @@ class FreezoneVideoOmniGenRequest(FreezoneWorkflowMediaLink):
     """
 
     prompt: str = Field(description="用户输入的视频内容描述")
-    theme: str = Field(default="", description="主题参数，用于额外补充镜头主题、风格或叙事方向")
+    theme: str = Field(
+        default="", description="主题参数，用于额外补充镜头主题、风格或叙事方向"
+    )
     camera_template_id: Optional[str] = Field(
         default=None,
         description="运镜模板 id，例如 locked_off / follow_tracking / orbit_up",
@@ -1579,8 +1668,12 @@ class FreezoneVideoOmniGenRequest(FreezoneWorkflowMediaLink):
         default="newapi_seedance-2.0-fast",
         description="视频模型或模型选项 id。请传 /freezone/video/models 返回值之一",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
     gen_mode: Literal["allReference"] = Field(
         default="allReference",
         description="全能参考入口的固定业务模式",
@@ -1801,7 +1894,9 @@ class FreezoneAudioMusicRequest(FreezoneWorkflowMediaLink):
         description="音乐描述 prompt。",
         examples=["cinematic rain-soaked suspense music"],
     )
-    model: str = Field(default="LingShan-MU-11", description="音乐模型，默认 LingShan-MU-11。")
+    model: str = Field(
+        default="LingShan-MU-11", description="音乐模型，默认 LingShan-MU-11。"
+    )
     response_format: Literal["mp3", "opus", "pcm", "ulaw", "alaw"] = Field(
         default="mp3",
         description="音频返回格式。mp3 会自动映射为 mp3_44100_128。",
@@ -1857,7 +1952,9 @@ class FreezoneVideoComposeItem(BaseModel):
 class FreezoneVideoComposeTrack(BaseModel):
     track_id: str = Field(description="前端轨道唯一标识")
     kind: Literal["video", "audio"] = Field(description="轨道类型")
-    items: list[FreezoneVideoComposeItem] = Field(default_factory=list, description="轨道片段列表")
+    items: list[FreezoneVideoComposeItem] = Field(
+        default_factory=list, description="轨道片段列表"
+    )
 
     @model_validator(mode="after")
     def validate_audio_fades(self):
@@ -1965,8 +2062,12 @@ class FreezoneTextTranslateRequest(BaseModel):
         default="generic",
         description="使用场景。用于帮助翻译器按节点类型保留合适的提示词语气",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
 
 
 class FreezoneRecipeCompileReference(BaseModel):
@@ -2062,8 +2163,12 @@ class FreezoneTextGenerateRequest(BaseModel):
     """Freezone 文本节点：根据创作要求生成自由文本。"""
 
     prompt: str = Field(min_length=1, max_length=20000, description="文本创作要求")
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
 
 
 class FreezoneTextTranslateData(BaseModel):
@@ -2081,7 +2186,9 @@ class FreezoneTextTranslateResponse(BaseModel):
 class FreezoneStoryScriptCharacterRef(BaseModel):
     """角色参考输入项：画布上连进脚本节点的角色图节点。"""
 
-    name: str = Field(default="", description="角色名/角色标签，用于和生成行里的角色名对齐")
+    name: str = Field(
+        default="", description="角色名/角色标签，用于和生成行里的角色名对齐"
+    )
     description: str = Field(default="", description="可选：已有角色描述")
     image_url: str = Field(default="", description="角色参考图静态 URL（/static/...）")
     role: str = Field(default="", description="可选：角色定位或叙事功能，如「女主」")
@@ -2137,8 +2244,12 @@ class FreezoneStoryScriptGenerateRequest(BaseModel):
         default="newapi_gemini_flash",
         description="文本模型选项 id 或展示名",
     )
-    canvas_id: str = Field(default="", description="可选：来源画布 id，用于记录节点生成历史")
-    node_id: str = Field(default="", description="可选：来源节点 id，用于记录节点生成历史")
+    canvas_id: str = Field(
+        default="", description="可选：来源画布 id，用于记录节点生成历史"
+    )
+    node_id: str = Field(
+        default="", description="可选：来源节点 id，用于记录节点生成历史"
+    )
 
 
 class FreezoneStoryScriptRow(BaseModel):
@@ -2178,7 +2289,9 @@ class FreezoneStoryScriptRow(BaseModel):
 
 class FreezoneStoryScriptGenerateData(BaseModel):
     title: str = Field(default="", description="故事脚本标题")
-    rows: list[FreezoneStoryScriptRow] = Field(default_factory=list, description="结构化故事脚本行")
+    rows: list[FreezoneStoryScriptRow] = Field(
+        default_factory=list, description="结构化故事脚本行"
+    )
 
 
 class FreezoneStoryScriptGenerateResponse(BaseModel):
@@ -2384,6 +2497,7 @@ class CreateIdentityAssetRequest(BaseModel):
 class CharacterUpdate(BaseModel):
     name: Optional[str] = None
     face_prompt: Optional[str] = None
+    voice_prompt: Optional[str] = None
     description: Optional[str] = None
     gender: Optional[str] = None
     age_group: Optional[str] = None
@@ -2477,7 +2591,9 @@ class IdentityImageGenRequest(BaseModel):
     model: Optional[str] = None
 
 
-CharacterAssetKind = Literal["portrait", "identity", "identity_costume", "identity_portrait"]
+CharacterAssetKind = Literal[
+    "portrait", "identity", "identity_costume", "identity_portrait"
+]
 
 
 class CharacterAssetRestoreRequest(BaseModel):
@@ -2500,6 +2616,15 @@ class CharacterVoiceRecordRequest(BaseModel):
 
 class SystemVoicePrepareRequest(BaseModel):
     confirmed: bool = False
+
+class VoiceDesignRequest(BaseModel):
+    description: str
+    preview_text: str
+
+
+class VoicePromptOptimizeRequest(BaseModel):
+    description: str
+    preview_text: str = ""
 
 
 class NarratorVoiceCopyRequest(BaseModel):

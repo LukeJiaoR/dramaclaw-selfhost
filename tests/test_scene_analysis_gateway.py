@@ -171,3 +171,18 @@ def test_cli_defaults_do_not_inherit_legacy_openrouter_model(monkeypatch, module
     monkeypatch.delenv("SCENE_OVERLAP_ANALYSIS_MODEL", raising=False)
     monkeypatch.delenv("SCENE_SPATIAL_CONTRACT_MODEL", raising=False)
     assert module.parse_args().model == ""
+
+
+def test_overlap_legacy_selfhost_setting_is_compatible(monkeypatch):
+    from novelvideo import model_gateway_settings
+    monkeypatch.setattr(config, "uses_local_ce_runtime", lambda: True)
+    monkeypatch.setattr(model_gateway_settings, "get_effective_llm_config", lambda: SimpleNamespace(is_brainclaw=False))
+    monkeypatch.delenv("SCENE_OVERLAP_ANALYSIS_MODEL", raising=False)
+    monkeypatch.setenv("SCENE_OVERLAP_MODEL", "legacy-custom-vision")
+    assert scene_analysis_gateway.resolve_scene_analysis_model(
+        scene_analysis_gateway.OVERLAP_MODEL_ENV, scene_analysis_gateway.OVERLAP_MODEL
+    ) == "legacy-custom-vision"
+    monkeypatch.setenv("SCENE_OVERLAP_ANALYSIS_MODEL", "new-custom-vision")
+    assert scene_analysis_gateway.resolve_scene_analysis_model(
+        scene_analysis_gateway.OVERLAP_MODEL_ENV, scene_analysis_gateway.OVERLAP_MODEL
+    ) == "new-custom-vision"

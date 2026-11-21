@@ -477,3 +477,21 @@ def test_old_task_schema_request_does_not_poison_recreated_project(
             ).fetchone()[0]
             == 1
         )
+
+
+@pytest.mark.asyncio
+async def test_upstream_v5_database_adds_selfhost_voice_prompt(tmp_path):
+    """An already-marked upstream database must run the added selfhost migration."""
+    kwargs = {"output_dir": str(tmp_path / "output"), "state_dir": str(tmp_path / "state")}
+    first = SQLiteStore("alice/demo", **kwargs)
+    await first.initialize()
+    await first.close()
+    with sqlite3.connect(first.db_path) as db:
+        db.execute("ALTER TABLE characters DROP COLUMN voice_prompt")
+        db.execute("UPDATE novelvideo_schema_components SET version = 5 WHERE component = 'project_store'")
+    reopened = SQLiteStore("alice/demo", **kwargs)
+    await reopened.initialize()
+    await reopened.close()
+    with sqlite3.connect(first.db_path) as db:
+        assert "voice_prompt" in {row[1] for row in db.execute("PRAGMA table_info(characters)")}
+        assert db.execute("SELECT version FROM novelvideo_schema_components WHERE component = 'project_store'").fetchone() == (_PROJECT_STORE_SCHEMA_VERSION,)

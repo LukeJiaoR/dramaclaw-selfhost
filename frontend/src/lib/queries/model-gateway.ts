@@ -700,7 +700,7 @@ export function useSyncProviderChannel() {
   });
 }
 
-/** 写入单个 NewAPI 渠道。 */
+/** 写入单个功能模型渠道；Provider Hub 模式会生成精确模型路由。 */
 export function useSaveCustomChannel() {
   const qc = useQueryClient();
   return useMutation({
@@ -768,7 +768,7 @@ export function useSaveMediaRelayConfig() {
   });
 }
 
-/** 批量写入 NewAPI 渠道（功能模型映射保存）。后端支持部分成功。 */
+/** 批量写入功能模型渠道；Provider Hub 模式会生成精确模型路由。 */
 export function useSaveCustomChannelsBatch() {
   const qc = useQueryClient();
   return useMutation({

@@ -1033,13 +1033,26 @@ class CogneeStore:
         log("保存新增角色到数据库...")
         added: list[NovelCharacter] = []
         skipped = 0
+        voice_prompts_backfilled = 0
         for char in characters:
-            if self.get_character(char.name):
+            existing = self.get_character(char.name)
+            if existing:
+                if not str(getattr(existing, "voice_prompt", "") or "").strip() and str(
+                    getattr(char, "voice_prompt", "") or ""
+                ).strip():
+                    await self.update_character(
+                        existing.name,
+                        voice_prompt=str(char.voice_prompt).strip(),
+                    )
+                    voice_prompts_backfilled += 1
                 skipped += 1
                 continue
             await self.add_character(char)
             added.append(char)
-        log(f"已新增 {len(added)} 个角色，跳过已有 {skipped} 个")
+        log(
+            f"已新增 {len(added)} 个角色，跳过已有 {skipped} 个，"
+            f"补全声线提示词 {voice_prompts_backfilled} 个"
+        )
 
         report(1.0, "角色提取完成")
         log(f"角色提取完成: 新增 {len(added)} 个，已有 {skipped} 个")
@@ -2053,12 +2066,24 @@ class CogneeStore:
                     if identity_id:
                         allowed_identity_ids.add(identity_id)
 
+        # Prop marker validity is an episode-planning concern.  ``marker_color``
+        # lives on PropMenuItem, not NovelProp/the global ``props`` table.  The
+        # old lookup asked NovelProp for that nonexistent field, which made the
+        # allowed set permanently empty and turned valid ``[[prop]]`` markers
+        # into ``__NO_PROP__`` while persisting newly generated beats.
         allowed_prop_ids = {
-            str(getattr(prop, "name", "") or "").strip()
-            for prop in await self.sqlite_store.list_props()
-            if str(getattr(prop, "name", "") or "").strip()
-            and str(getattr(prop, "marker_color", "") or "").strip()
+            str(getattr(item, "prop_id", "") or "").strip()
+            for item in (getattr(episode, "prop_menu", []) or [])
+            if str(getattr(item, "prop_id", "") or "").strip()
         }
+        if not allowed_prop_ids:
+            # Legacy episodes may have no menu yet.  Preserve compatibility for
+            # explicit markers that resolve to an existing global prop.
+            allowed_prop_ids = {
+                str(getattr(prop, "name", "") or "").strip()
+                for prop in await self.sqlite_store.list_props()
+                if str(getattr(prop, "name", "") or "").strip()
+            }
         return allowed_identity_ids, allowed_prop_ids
 
     def _complete_generated_beat_refs(

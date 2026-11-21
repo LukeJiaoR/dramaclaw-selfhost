@@ -166,6 +166,9 @@ def get_effective_newapi_text_model_name(
 
     explicit_model = str(model_name_override or "").strip()
     env_model = _clean_env_value(model_env)
+    # Preserve existing selfhost deployments after upstream renamed this route.
+    if not env_model and model_env == "SCENE_OVERLAP_ANALYSIS_MODEL":
+        env_model = _clean_env_value("SCENE_OVERLAP_MODEL")
     if not uses_local_ce_runtime():
         # EE never binds a route to BrainClaw. The deployment environment owns
         # the choice: each task's model env selects the alias, and BrainClaw is
@@ -1031,6 +1034,12 @@ def get_video_config() -> dict:
 GOOGLE_AI_API_KEY = os.environ.get("GOOGLE_AI_API_KEY")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
+PROVIDER_HUB_BASE_URL = (
+    os.environ.get("PROVIDER_HUB_BASE_URL", "http://host.docker.internal:18001/v1")
+    .strip()
+    .rstrip("/")
+)
+PROVIDER_HUB_API_KEY = os.environ.get("PROVIDER_HUB_API_KEY", "")
 HUIMENGI_API_KEY = os.environ.get("HUIMENGI_API_KEY")
 OPENROUTER_GPT_IMAGE2_MODEL = os.environ.get(
     "OPENROUTER_GPT_IMAGE2_MODEL", "openai/gpt-5.4-image-2"
@@ -1047,6 +1056,7 @@ NANOBANANA_PROVIDER = os.environ.get("NANOBANANA_PROVIDER", "openrouter")
 
 NANOBANANA_MODEL = os.environ.get("NANOBANANA_MODEL", "gemini-3.1-flash-image-preview")
 OPENAI_IMAGE_MODEL = os.environ.get("OPENAI_IMAGE_MODEL", "gpt-image-2")
+PROVIDER_HUB_IMAGE_MODEL = os.environ.get("PROVIDER_HUB_IMAGE_MODEL", "DC-image")
 HUIMENG_IMAGE_MODEL = os.environ.get("HUIMENG_IMAGE_MODEL", "image-2")
 HUIMENG_IMAGE_OFFICIAL_MODEL = os.environ.get(
     "HUIMENG_IMAGE_OFFICIAL_MODEL", "image-2-official"
@@ -1058,19 +1068,26 @@ SCENE_ASSET_PROVIDER = os.environ.get("SCENE_ASSET_PROVIDER") or NANOBANANA_PROV
 SCENE_ASSET_MODEL = os.environ.get("SCENE_ASSET_MODEL", "")
 OPENAI_IMAGE_QUALITY = os.environ.get("OPENAI_IMAGE_QUALITY", "medium")
 OPENAI_SKETCH_IMAGE_QUALITY = os.environ.get("OPENAI_SKETCH_IMAGE_QUALITY", "low")
+# Selfhost product default, shared by pipeline fallbacks and Freezone entrypoints.
+SELFHOST_DEFAULT_IMAGE_SELECTION = "provider_hub_image"
 _DEFAULT_SKETCH_SELECTION_EXPLICIT = "DEFAULT_SKETCH_IMAGE_SELECTION" in os.environ
 _DEFAULT_RENDER_SELECTION_EXPLICIT = "DEFAULT_RENDER_IMAGE_SELECTION" in os.environ
 DEFAULT_SKETCH_IMAGE_SELECTION = os.environ.get(
-    "DEFAULT_SKETCH_IMAGE_SELECTION", "newapi_gpt_image2"
+    "DEFAULT_SKETCH_IMAGE_SELECTION", SELFHOST_DEFAULT_IMAGE_SELECTION
 )
 DEFAULT_RENDER_IMAGE_SELECTION = os.environ.get(
-    "DEFAULT_RENDER_IMAGE_SELECTION", "newapi_gpt_image2"
+    "DEFAULT_RENDER_IMAGE_SELECTION", SELFHOST_DEFAULT_IMAGE_SELECTION
 )
 CHARACTER_IMAGE_SELECTION = os.environ.get(
     "CHARACTER_IMAGE_SELECTION"
 ) or os.environ.get("DEFAULT_CHARACTER_IMAGE_SELECTION")
 
 IMAGE_GENERATION_SELECTIONS: dict[str, dict[str, str]] = {
+    "provider_hub_image": {
+        "label": "Provider Hub",
+        "provider": "provider_hub",
+        "model": PROVIDER_HUB_IMAGE_MODEL,
+    },
     "huimeng_gpt_image2": {
         "label": "HuiMeng GPT Image 2",
         "provider": "huimeng",
@@ -1114,6 +1131,7 @@ IMAGE_GENERATION_SELECTIONS: dict[str, dict[str, str]] = {
 }
 
 VISIBLE_IMAGE_GENERATION_SELECTION_KEYS = (
+    "provider_hub_image",
     "newapi_gpt_image2",
     "newapi_nanobanana2",
 )
@@ -1206,7 +1224,7 @@ def _default_image_generation_selection(fallback: str | None = None) -> str:
         fallback,
         DEFAULT_SKETCH_IMAGE_SELECTION,
         DEFAULT_RENDER_IMAGE_SELECTION,
-        "newapi_gpt_image2",
+        SELFHOST_DEFAULT_IMAGE_SELECTION,
         *VISIBLE_IMAGE_GENERATION_SELECTION_KEYS,
     ):
         selection = _visible_image_generation_selection(candidate)
@@ -1319,6 +1337,14 @@ def _image_provider_config(
             "provider": provider,
             "api_key": OPENAI_API_KEY,
             "model": model or OPENAI_IMAGE_MODEL,
+        }
+    if provider == "provider_hub":
+        return {
+            "provider": "openai",
+            # The OpenAI SDK requires a non-empty key even when Hub auth is disabled.
+            "api_key": PROVIDER_HUB_API_KEY or "provider-hub-local",
+            "model": model or PROVIDER_HUB_IMAGE_MODEL,
+            "base_url": PROVIDER_HUB_BASE_URL,
         }
     if provider == "newapi":
         gateway = get_effective_newapi_gateway_config()

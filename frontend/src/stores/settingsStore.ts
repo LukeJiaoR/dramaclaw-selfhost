@@ -387,6 +387,12 @@ function normalizeFeatureModelSettings(
     }
   }
 
+  // Preserve persisted selfhost choices after the upstream route rename.
+  if (!featureModels.SCENE_OVERLAP_ANALYSIS && featureModels.SCENE_OVERLAP) {
+    featureModels.SCENE_OVERLAP_ANALYSIS = featureModels.SCENE_OVERLAP;
+  }
+  delete featureModels.SCENE_OVERLAP;
+
   const mediaModels: Record<string, MediaModelEntry> = {};
   const rawMediaModels = (input as { mediaModels?: unknown } | null | undefined)?.mediaModels;
   if (rawMediaModels && typeof rawMediaModels === 'object') {

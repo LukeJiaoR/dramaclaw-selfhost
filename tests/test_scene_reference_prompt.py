@@ -87,6 +87,7 @@ async def test_scene_reference_newapi_uses_normalized_gateway_base_url(monkeypat
         project_dir=tmp_path,
         scene=NovelScene(name="Hall", environment_prompt="wide hall"),
         kind="master",
+        provider="newapi",
     )
 
     assert captured["base_url"] == "https://relayclaw.cdnfg.com/v1"
