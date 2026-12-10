@@ -1712,7 +1712,7 @@ function pruneEmptyGroupNodes(nodes: CanvasNode[], protectedIds: Set<string>): C
 
 export function resolveAbsolutePosition(
   node: CanvasNode,
-  nodeMap: Map<string, CanvasNode>
+  nodeMap: ReadonlyMap<string, CanvasNode>
 ): { x: number; y: number } {
   let x = node.position.x;
   let y = node.position.y;

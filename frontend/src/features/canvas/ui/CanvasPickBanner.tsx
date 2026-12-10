@@ -18,12 +18,12 @@ export function CanvasPickBanner() {
   const { t } = useTranslation();
   const request = useCanvasPickStore((state) => state.request);
   const cancelPick = useCanvasPickStore((state) => state.cancelPick);
-  const nodes = useCanvasStore((state) => state.nodes);
   const requestFocusNode = useCanvasStore((state) => state.requestFocusNode);
 
   const requesterNodeId = request?.requesterNodeId ?? null;
-  const requesterExists =
-    requesterNodeId !== null && nodes.some((node) => node.id === requesterNodeId);
+  const requesterExists = useCanvasStore((state) =>
+    requesterNodeId !== null && state.nodes.some((node) => node.id === requesterNodeId),
+  );
 
   // 发起节点被删掉了就没人接收结果了，直接退出拾取模式，别把横幅挂死在画布上。
   useEffect(() => {

@@ -12653,6 +12653,7 @@ interface SuperChatPanelProps {
   currentCanvasMetadata?: Record<string, unknown> | null;
   currentCanvasSelection?: Array<Partial<CanvasNodeReferencePreview> & { nodeId: string; label?: string }>;
   currentCanvasOntologyContext?: CanvasOntologyContext | null;
+  getCanvasOntologyContext?: () => CanvasOntologyContext;
   pendingAttachments?: ChatAttachment[];
   onPendingAttachmentsConsumed?: () => void;
   /** 「添加到对话」落地：一批 nodeId,面板挂载后 drain 成 draft 里的行内 mention chip。 */
@@ -12694,6 +12695,7 @@ export function SuperChatPanel({
   canvasId = null,
   currentCanvasSelection = [],
   currentCanvasOntologyContext = null,
+  getCanvasOntologyContext,
   pendingAttachments = [],
   onPendingAttachmentsConsumed,
   pendingNodeMentions = [],
@@ -14882,16 +14884,16 @@ export function SuperChatPanel({
       let transportAttachments = safeMessageAttachments;
       let contextUploadedFiles = uploadedIngestFiles;
       const project = params.project?.trim();
+      const includeCanvasSummary = variant === "freezone" && shouldIncludeCanvasSummary(text, {
+        hasFocusedNodeContext: Boolean(canvasReferenceContext),
+      });
+      const canvasOntology = includeCanvasSummary
+        ? getCanvasOntologyContext?.() ?? currentCanvasOntologyContext
+        : null;
       const canvasCommandContext =
         variant === "freezone"
-          ? buildCanvasChatCommandContext(currentCanvasOntologyContext, {
-              includeCanvasSummary: shouldIncludeCanvasSummary(text, {
-                hasFocusedNodeContext: Boolean(canvasReferenceContext),
-                hasCanvasContent:
-                  currentCanvasOntologyContext == null
-                    ? undefined
-                    : currentCanvasOntologyContext.summary.object_count > 0,
-              }),
+          ? buildCanvasChatCommandContext(canvasOntology, {
+              includeCanvasSummary: (canvasOntology?.summary.object_count ?? 0) > 0,
             })
           : null;
       const videoIntent = VIDEO_CREATION_RE.test(text);
@@ -15150,6 +15152,7 @@ export function SuperChatPanel({
       chat,
       selectedHtmlReference,
       currentCanvasOntologyContext,
+      getCanvasOntologyContext,
       existingCanvasNodeIds,
       params.project,
       recordUploadedFiles,

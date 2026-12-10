@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { STORY_CHOICE_EDGE_TYPE } from "../story/storyTypes";
+import { canvasIncomingEdges, canvasNodesById } from "../core/graphLookup";
 
 /**
  * 把上游节点按用户在「引用资源」行里手动拖出来的顺序（`referenceOrder`）排序。
@@ -41,12 +42,18 @@ export function upstreamNodesInEdgeOrder<T extends { id: string }>(
   nodes: T[],
   edges: ReadonlyArray<UpstreamEdge>,
   targetId: string,
+  includeStoryChoices = true,
 ): T[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  return edges
-    .filter((edge) => edge.target === targetId && !isExecutionDependencyEdge(edge))
-    .map((edge) => byId.get(edge.source))
-    .filter((node): node is T => node !== undefined);
+  const incoming = canvasIncomingEdges(edges, targetId);
+  if (incoming.length === 0) return [];
+  const byId = canvasNodesById(nodes);
+  const upstream: T[] = [];
+  for (const edge of incoming) {
+    if (isExecutionDependencyEdge(edge) || (!includeStoryChoices && edge.type === STORY_CHOICE_EDGE_TYPE)) continue;
+    const node = byId.get(edge.source);
+    if (node) upstream.push(node);
+  }
+  return upstream;
 }
 
 /** 视频生成只消费素材连线；剧情选择线仍由通用图遍历保留。 */
@@ -55,11 +62,7 @@ export function videoReferenceNodesInEdgeOrder<T extends { id: string }>(
   edges: ReadonlyArray<UpstreamEdge>,
   targetId: string,
 ): T[] {
-  return upstreamNodesInEdgeOrder(
-    nodes,
-    edges.filter((edge) => edge.type !== STORY_CHOICE_EDGE_TYPE),
-    targetId,
-  );
+  return upstreamNodesInEdgeOrder(nodes, edges, targetId, false);
 }
 
 /**

@@ -36,6 +36,7 @@ import { MousePointerClick } from 'lucide-react';
 import '@xyflow/react/dist/style.css';
 
 import { useShallow } from 'zustand/react/shallow';
+import { canvasNodesById } from './core/graphLookup';
 
 import { CreditDisplayHiddenProvider } from '@/components/credits/credit-visual';
 import { isCeRuntime } from '@/lib/runtime-config';
@@ -82,6 +83,7 @@ import {
   CANVAS_PANNING_CLASS,
   PANNING_CLASS_RELEASE_DELAY_MS,
   isLowDetailZoom,
+  LOW_DETAIL_UNCULLED_NODE_LIMIT,
   onCanvasHydrateViewport,
   setCanvasGestureActive,
   setCanvasLowDetail,
@@ -146,6 +148,7 @@ import { openNodeVideoViewer } from './application/nodeMediaViewer';
 import { selectNodeExclusively } from './application/nodeSelection';
 import { VideoViewerModal } from './ui/VideoViewerModal';
 import { CanvasZoomControl } from './ui/CanvasZoomControl';
+import { CanvasZoomContext } from './ui/ZoomScaledToolbar';
 import { useEdgeVisibilityStore } from './ui/edgeVisibilityStore';
 import { CanvasQuickActionBar } from './ui/CanvasQuickActionBar';
 import { BackToNodesHint } from './ui/BackToNodesHint';
@@ -1318,24 +1321,6 @@ export function Canvas({
     };
   }, [openToolDialog, closeToolDialog]);
 
-  // 单一写入器:把画布缩放写进根元素的 --st-canvas-zoom CSS 变量。各浮动工具条
-  // (ZoomScaledToolbar / NodeSideActionRail)改用 CSS `scale(var(...))` 跟随缩放,
-  // 不再各自 useStore 订阅 zoom —— 把「每节点一份 zoom 订阅、缩放时全部重渲染」收敛
-  // 成一个不触发 React 重渲染的命令式订阅。
-  useEffect(() => {
-    const root = document.documentElement;
-    let last = NaN;
-    const write = () => {
-      const zoom = reactFlowStore.getState().transform[2];
-      if (zoom !== last) {
-        last = zoom;
-        root.style.setProperty('--st-canvas-zoom', String(zoom));
-      }
-    };
-    write();
-    return reactFlowStore.subscribe(write);
-  }, [reactFlowStore]);
-
   useEffect(() => {
     isRestoringCanvasRef.current = true;
     if (useCanvasStore.getState().nodes.length === 0) {
@@ -1703,16 +1688,13 @@ export function Canvas({
       // 拖拽时 applyNodeChanges 每帧重建 nodes 数组。这里只在事件回调里「读一次」当前快照,
       // 不把 nodes 列进依赖,避免该回调每帧重建、进而打穿下游 memo。
       const nodes = useCanvasStore.getState().nodes;
-      const lockedNodeIds = new Set(nodes.filter(isPresetManagedNode).map((node) => node.id));
-      const unlockedChanges = changes.filter((change) => {
-        if (!('id' in change)) {
-          return true;
-        }
-        if (!lockedNodeIds.has(change.id)) {
-          return true;
-        }
-        return change.type !== 'remove';
-      });
+      const unlockedChanges = changes.some((change) => change.type === 'remove')
+        ? changes.filter((change) => {
+          if (change.type !== 'remove') return true;
+          const node = canvasNodesById(nodes).get(change.id);
+          return !node || !isPresetManagedNode(node);
+        })
+        : changes;
       if (unlockedChanges.length === 0) {
         return;
       }
@@ -1729,7 +1711,7 @@ export function Canvas({
         );
         if (snapPositionChanges.length === 1) {
           const change = snapPositionChanges[0];
-          const draggedNode = nodes.find((n) => n.id === change.id);
+          const draggedNode = canvasNodesById(nodes).get(change.id);
           if (draggedNode) {
             // 仅在新一次拖动(目标节点变化)时重建索引;同一拖动的后续帧复用。
             if (snapAlignSessionRef.current?.nodeId !== change.id) {
@@ -1947,6 +1929,7 @@ export function Canvas({
 
   const handleConnect = useCallback(
     (connection: Connection) => {
+      const { nodes } = useCanvasStore.getState();
       if (!canNodeBeManualConnectionSource(connection.source, nodes, connection.target)) {
         return;
       }
@@ -1954,7 +1937,7 @@ export function Canvas({
       connectGraphNodes(connection);
       scheduleCanvasPersist(0);
     },
-    [connectGraphNodes, nodes, scheduleCanvasPersist]
+    [connectGraphNodes, scheduleCanvasPersist]
   );
 
   // 3D 世界节点只用一张上游图生成 —— 入边唯一。已有上游时实时拒绝再连入(连线
@@ -1964,15 +1947,15 @@ export function Canvas({
     (connection: Connection | Edge) => {
       const targetId = connection.target;
       if (!targetId) return true;
-      const targetNode = nodes.find((node) => node.id === targetId);
+      const { nodes, edges } = useCanvasStore.getState();
+      const byId = canvasNodesById(nodes);
+      const targetNode = byId.get(targetId);
       if (!targetNode) return true;
       // 类型规则：拖线过程中就把不合法的源（如音频连图片）变灰、禁止落点。刻意复用
       // handleConnect 松手时那把尺子本身 —— 只查领域层的手工建边规则是不够的，那样
       // 3D 世界 / 360° 全景的额外限制会漏在外面，表现成「拖过去高亮成合法、一松手
       // 什么也没有」（视频→音频那条溯源边就是这样：建边规则放行，但不开放手工创建）。
-      const sourceNode = connection.source
-        ? nodes.find((node) => node.id === connection.source)
-        : undefined;
+      const sourceNode = connection.source ? byId.get(connection.source) : undefined;
       if (sourceNode && !canNodeTypeBeManualConnectionSource(sourceNode.type, targetNode.type)) {
         return false;
       }
@@ -1993,7 +1976,7 @@ export function Canvas({
         (edge) => edge.target === targetId && edge.source !== connection.source,
       );
     },
-    [nodes, edges]
+    []
   );
 
   // 平移/缩放期间 onMove 每帧触发。把 currentViewport 写进 store 会让所有订阅者每帧
@@ -2004,10 +1987,8 @@ export function Canvas({
   // LOD 效果类一律走 classList 直改 DOM，不进 React state：平移期间每帧 setState
   // 会把「省下来的光栅化时间」原样还给 render，得不偿失。
   //
-  // lowDetailActive 是唯一的例外：它驱动 onlyRenderVisibleElements 的开关（低缩放
-  // 档全部节点都是轻量 shell，视口裁剪只剩挂载/卸载翻腾的坏处，索性关掉），必须是
-  // React state。setState 有值守卫，平移中每帧调用但值不变，不触发重渲染；只有
-  // 缩放跨过阈值那一次会让 Canvas 重渲染一遍。
+  // 小画布低缩放时保留轻量 shell，避免平移跨视口边缘时反复挂卸载。
+  // lowDetailActive 只有跨档时才改变。大画布始终裁剪视口外的节点。
   const panningReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [lowDetailActive, setLowDetailActive] = useState(() =>
     isLowDetailZoom(initialViewportRef.current.zoom)
@@ -2341,6 +2322,25 @@ export function Canvas({
     [commitNodePlacementAtClientPosition, pendingNodePlacement, reactFlowInstance],
   );
 
+  const handleNodeContextMenu = useCallback((event: ReactMouseEvent, node: CanvasNode) => {
+    const state = useCanvasStore.getState();
+    if (!isNodeStoryClip(state.nodes, node.id)) return;
+    if ((event.target as Element).closest('input, textarea, [contenteditable="true"]')) return;
+    event.preventDefault();
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setContextMenu({
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      canUndo: state.history.past.length > 0,
+      canRedo: state.history.future.length > 0,
+      canPaste: (copiedSnapshotRef.current?.nodes.length ?? 0) > 0,
+      storyNodeId: node.id,
+    });
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isCanvasInputSuspended(suspendedRef.current)) {
@@ -2621,7 +2621,8 @@ export function Canvas({
       // absolute selectionRect made the marquee silently miss every grouped node even
       // when the box visibly covered them. resolveAbsolutePosition walks the parent
       // chain; for top-level nodes it returns node.position unchanged.
-      const nodeMap = new Map(nodes.map((node) => [node.id, node] as const));
+      const { nodes } = useCanvasStore.getState();
+      const nodeMap = canvasNodesById(nodes);
       const hitIds = new Set(
         nodes
           .filter((node) => {
@@ -2744,7 +2745,6 @@ export function Canvas({
   }, [
     applyNodesChange,
     clearMarqueeSelection,
-    nodes,
     openNodeMenuAtClientPosition,
     pendingNodePlacement,
     reactFlowInstance,
@@ -2753,9 +2753,8 @@ export function Canvas({
     setSelectedNode,
   ]);
 
-  const selectedNodeIds = useMemo(
-    () => nodes.filter((node) => Boolean(node.selected)).map((node) => node.id),
-    [nodes]
+  const selectedNodeIds = useCanvasStore(
+    useShallow((state) => state.nodes.filter((node) => node.selected).map((node) => node.id)),
   );
   const selectedUploadNodeId = useMemo(() => {
     if (selectedNodeIds.length !== 1) {
@@ -2876,6 +2875,7 @@ export function Canvas({
   ]);
 
   const handleOrganizeCanvas = useCallback(() => {
+    const { nodes, edges } = useCanvasStore.getState();
     const { positions, changedCount } = computeAutoLayout(nodes, edges);
     if (Object.keys(positions).length === 0) {
       return;
@@ -2887,7 +2887,7 @@ export function Canvas({
     window.requestAnimationFrame(() => {
       reactFlowInstance.fitView({ duration: 240, padding: 0.2 });
     });
-  }, [edges, nodes, reactFlowInstance, scheduleCanvasPersist, setNodePositions]);
+  }, [reactFlowInstance, scheduleCanvasPersist, setNodePositions]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -2945,6 +2945,7 @@ export function Canvas({
         }
         event.preventDefault();
         const selectedIdSet = new Set(selectedNodeIds);
+        const { nodes, edges } = useCanvasStore.getState();
         // Deep-clone into a self-contained snapshot so paste no longer depends
         // on the originals still existing, and mirror it to the module-level
         // clipboard for cross-canvas paste.
@@ -3022,7 +3023,7 @@ export function Canvas({
       // 选中的连线也支持快捷键删除:剔除 preset-managed 锁定的连线,
       // 与双击断开(handleEdgeDoubleClick)用同一套锁定规则。读 getState()
       // 取最新 edges,避免 keydown 闭包里拿到陈旧的选中状态。
-      const allEdges = useCanvasStore.getState().edges;
+      const { nodes, edges: allEdges } = useCanvasStore.getState();
       const deletableEdgeIds = allEdges
         .filter((edge) => edge.selected && !isPresetManagedEdge(edge))
         .map((edge) => edge.id);
@@ -3601,6 +3602,7 @@ export function Canvas({
     (sourceNodeIds: string[], options: DuplicateOptions = {}) => {
       // Source is either a serialized clipboard snapshot (paste) or live nodes
       // looked up by id (duplicate / 创建副本).
+      const { nodes, edges } = useCanvasStore.getState();
       const snapshot = options.sourceSnapshot;
       const sourceNodes = snapshot
         ? snapshot.nodes
@@ -3835,8 +3837,6 @@ export function Canvas({
       addNode,
       applyNodesChange,
       connectNodes,
-      edges,
-      nodes,
       scheduleCanvasPersist,
       setSelectedNode,
       t,
@@ -3885,6 +3885,7 @@ export function Canvas({
 
       // 拖线起点是 source handle 时，只要存在「至少一种合法的下游节点类型」就允许开拽；
       // 实际连接合法性会在 onConnect 里按目标类型再次校验。
+      const { nodes } = useCanvasStore.getState();
       if (
         params.handleType === 'source'
         && !canNodeBeManualConnectionSource(params.nodeId, nodes)
@@ -3923,12 +3924,14 @@ export function Canvas({
         start,
       });
     },
-    [nodes]
+    []
   );
 
   const handleNodeDragStart = useCallback(
     (event: ReactMouseEvent, node: CanvasNode, draggedNodes: CanvasNode[]) => {
       enterNodeDragFocus();
+      const { nodes, edges } = useCanvasStore.getState();
+      const byId = canvasNodesById(nodes);
       // 组内成员拖动：记下「所有被拖成员」（多选时第三参带全量）所属的组 id，松手时
       // 逐组按成员最终落点 fitGroupToChildren 重新包住（libtv 式，拖动期间不动框）。
       // 只看被抓节点会漏掉多选里其它组的成员 —— 它们没有 extent:'parent' 钳制，
@@ -3938,11 +3941,10 @@ export function Canvas({
       groupFitDragRef.current = null;
       linkedDragRef.current = null;
       if (!event.altKey) {
-        const stateNodes = useCanvasStore.getState().nodes;
         const dragged = draggedNodes?.length ? draggedNodes : [node];
         const groupIds = new Set<string>();
         for (const item of dragged) {
-          const parentId = stateNodes.find((n) => n.id === item.id)?.parentId;
+          const parentId = byId.get(item.id)?.parentId;
           if (parentId) groupIds.add(parentId);
         }
         if (groupIds.size > 0) {
@@ -3952,14 +3954,12 @@ export function Canvas({
         // 单节点拖动时,若被拖的是「导演世界」源节点或其「导演世界输出」组,记下另一方
         // 并准备按相同位移联动(多选/框选拖动不联动,交给用户自行摆放)。
         if (!draggedNodes || draggedNodes.length <= 1) {
-          const stateEdges = useCanvasStore.getState().edges;
-          const partnerIds = findLinkedCapturePartnerIds(node.id, stateNodes, stateEdges);
+          const partnerIds = findLinkedCapturePartnerIds(node.id, nodes, edges);
           if (partnerIds.length > 0) {
-            const nodeById = new Map(stateNodes.map((n) => [n.id, n] as const));
-            const draggedNode = nodeById.get(node.id);
+            const draggedNode = byId.get(node.id);
             const partnerStarts = new Map<string, { x: number; y: number }>();
             for (const partnerId of partnerIds) {
-              const partner = nodeById.get(partnerId);
+              const partner = byId.get(partnerId);
               if (partner && !partner.parentId) {
                 partnerStarts.set(partnerId, { x: partner.position.x, y: partner.position.y });
               }
@@ -3988,7 +3988,7 @@ export function Canvas({
       }
       const startPositions = new Map<string, { x: number; y: number }>();
       for (const sourceNodeId of sourceNodeIds) {
-        const sourceNode = nodes.find((item) => item.id === sourceNodeId);
+        const sourceNode = byId.get(sourceNodeId);
         if (!sourceNode) {
           continue;
         }
@@ -4045,7 +4045,7 @@ export function Canvas({
         sourceToCopyIdMap: duplicateResult.idMap,
       };
     },
-    [duplicateNodes, enterNodeDragFocus, nodes, selectedNodeIds]
+    [duplicateNodes, enterNodeDragFocus, selectedNodeIds]
   );
 
   const handleNodeDrag = useCallback(
@@ -4254,6 +4254,7 @@ export function Canvas({
       if (!dropNodeId || dropNodeId === pending.nodeId) return null;
       const sourceId = pending.handleType === 'source' ? pending.nodeId : dropNodeId;
       const targetId = pending.handleType === 'source' ? dropNodeId : pending.nodeId;
+      const { nodes, edges } = useCanvasStore.getState();
       return videoReferenceConnectionRejection(
         nodes,
         edges,
@@ -4261,7 +4262,7 @@ export function Canvas({
         videoReferenceEnvelopeForNode,
       );
     },
-    [edges, nodes],
+    [],
   );
 
   const handleConnectEnd = useCallback(
@@ -4286,6 +4287,7 @@ export function Canvas({
         ?.closest?.('.react-flow__node[data-id]') as HTMLElement | null;
       const dropNodeElement = nodeElementFromTarget ?? nodeElementFromPoint;
       const dropNodeId = dropNodeElement?.dataset?.id ?? null;
+      const { nodes } = useCanvasStore.getState();
 
       if (dropNodeId && dropNodeId !== pendingConnectStart.nodeId) {
         // 素材撑过能力包络：这条分支是 connectionState.isValid 为 false 才走到的
@@ -4420,7 +4422,6 @@ export function Canvas({
     [
       connectGraphNodes,
       manualDropReferenceRejection,
-      nodes,
       pendingConnectStart,
       reactFlowInstance,
       scheduleCanvasPersist,
@@ -5016,6 +5017,7 @@ export function Canvas({
   }, [nodePlacementClientPosition, pendingNodePlacement, t]);
 
   return (
+    <CanvasZoomContext.Provider value={reactFlowStore}>
     <CreditDisplayHiddenProvider value={isCeRuntime()}>
     <div className="relative flex h-full min-h-0 w-full flex-col">
       {!taskPanelOpen && !suspended && <StoryGroupToolbar />}
@@ -5045,22 +5047,7 @@ export function Canvas({
         onNodeMouseEnter={handleNodeMouseEnter}
         onNodeMouseLeave={handleNodeMouseLeave}
         onNodeClick={handleNodeClick}
-        onNodeContextMenu={(event, node) => {
-          const state = useCanvasStore.getState();
-          if (!isNodeStoryClip(state.nodes, node.id)) return;
-          if ((event.target as Element).closest('input, textarea, [contenteditable="true"]')) return;
-          event.preventDefault();
-          const rect = wrapperRef.current?.getBoundingClientRect();
-          if (!rect) return;
-          setContextMenu({
-            x: event.clientX - rect.left, y: event.clientY - rect.top,
-            clientX: event.clientX, clientY: event.clientY,
-            canUndo: state.history.past.length > 0,
-            canRedo: state.history.future.length > 0,
-            canPaste: (copiedSnapshotRef.current?.nodes.length ?? 0) > 0,
-            storyNodeId: node.id,
-          });
-        }}
+        onNodeContextMenu={handleNodeContextMenu}
         onNodeDragStart={handleNodeDragStart}
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
@@ -5097,11 +5084,11 @@ export function Canvas({
         multiSelectionKeyCode={MULTI_SELECTION_KEY_CODES}
         selectionKeyCode={null}
         deleteKeyCode={null}
-        // 低缩放档关掉视口裁剪：此档所有节点都是轻量 shell（见 withLodShell），
-        // 全量挂载的渲染树很小；而裁剪在快速平移时每帧挂/卸边界节点，实测 4 秒
-        // 拖拽 800+ 次翻腾、p99 帧时 470ms——收益早已倒挂。高缩放档维持裁剪。
-        // 工作流执行期也要保持节点挂载，避免后台节点因裁剪中断。
-        onlyRenderVisibleElements={!workflowExecutionActive && !lowDetailActive}
+        // Small overviews keep their shells mounted to avoid churn during pans.
+        // Large canvases keep culling at every zoom. Workflow runs keep nodes mounted.
+        onlyRenderVisibleElements={
+          !workflowExecutionActive && (!lowDetailActive || nodes.length > LOW_DETAIL_UNCULLED_NODE_LIMIT)
+        }
         zoomOnDoubleClick={false}
         proOptions={REACT_FLOW_PRO_OPTIONS}
         className="bg-background"
@@ -5398,5 +5385,6 @@ export function Canvas({
     </div>
     </div>
     </CreditDisplayHiddenProvider>
+    </CanvasZoomContext.Provider>
   );
 }

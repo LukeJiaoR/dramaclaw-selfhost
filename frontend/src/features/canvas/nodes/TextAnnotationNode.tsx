@@ -164,6 +164,32 @@ const MODES: ReadonlyArray<{
 
 const EDIT_VIEW_ZOOM = 1.4;
 
+// Moving or selecting a node leaves the rendered text unchanged.
+const TextNodeMarkdown = memo(function TextNodeMarkdown({ content }: { content: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkBreaks]}
+      components={{
+        h1: ({ ...props }) => <h1 className="mb-1 mt-2 text-base font-semibold" {...props} />,
+        h2: ({ ...props }) => <h2 className="mb-1 mt-2 text-sm font-semibold" {...props} />,
+        h3: ({ ...props }) => <h3 className="mb-1 mt-1 text-sm font-semibold" {...props} />,
+        p: ({ ...props }) => <p className="my-1" {...props} />,
+        strong: ({ ...props }) => <strong className="font-semibold text-text-dark" {...props} />,
+        em: ({ ...props }) => <em className="italic" {...props} />,
+        ul: ({ ...props }) => <ul className="my-1 ml-5 list-disc" {...props} />,
+        ol: ({ ...props }) => <ol className="my-1 ml-5 list-decimal" {...props} />,
+        li: ({ ...props }) => <li className="my-0.5" {...props} />,
+        code: ({ ...props }) => (
+          <code className="rounded bg-white/10 px-1 py-0.5 text-xs" {...props} />
+        ),
+        hr: () => <hr className="my-2 border-white/10" />,
+      }}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 export const TextAnnotationNode = memo(({
   id,
   data,
@@ -728,26 +754,7 @@ export const TextAnnotationNode = memo(({
               />
             ) : hasUserContent ? (
               <div className="ui-scrollbar nowheel max-h-full w-full overflow-y-auto px-4 py-4 text-sm leading-6 text-text-dark">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm, remarkBreaks]}
-                  components={{
-                    h1: ({ ...props }) => <h1 className="mb-1 mt-2 text-base font-semibold" {...props} />,
-                    h2: ({ ...props }) => <h2 className="mb-1 mt-2 text-sm font-semibold" {...props} />,
-                    h3: ({ ...props }) => <h3 className="mb-1 mt-1 text-sm font-semibold" {...props} />,
-                    p: ({ ...props }) => <p className="my-1" {...props} />,
-                    strong: ({ ...props }) => <strong className="font-semibold text-text-dark" {...props} />,
-                    em: ({ ...props }) => <em className="italic" {...props} />,
-                    ul: ({ ...props }) => <ul className="my-1 ml-5 list-disc" {...props} />,
-                    ol: ({ ...props }) => <ol className="my-1 ml-5 list-decimal" {...props} />,
-                    li: ({ ...props }) => <li className="my-0.5" {...props} />,
-                    code: ({ ...props }) => (
-                      <code className="rounded bg-white/10 px-1 py-0.5 text-xs" {...props} />
-                    ),
-                    hr: () => <hr className="my-2 border-white/10" />,
-                  }}
-                >
-                  {content}
-                </ReactMarkdown>
+                <TextNodeMarkdown content={content} />
               </div>
             ) : (
               <AlignJustify className="h-12 w-12 stroke-[1.5] text-text-muted/40" />
@@ -939,26 +946,7 @@ export const TextAnnotationNode = memo(({
             />
           ) : hasUserContent ? (
             <div className="ui-scrollbar nowheel max-h-full w-full flex-1 overflow-y-auto px-4 py-4 text-sm leading-6 text-text-dark">
-              <ReactMarkdown
-                remarkPlugins={[remarkGfm, remarkBreaks]}
-                components={{
-                  h1: ({ ...props }) => <h1 className="mb-1 mt-2 text-base font-semibold" {...props} />,
-                  h2: ({ ...props }) => <h2 className="mb-1 mt-2 text-sm font-semibold" {...props} />,
-                  h3: ({ ...props }) => <h3 className="mb-1 mt-1 text-sm font-semibold" {...props} />,
-                  p: ({ ...props }) => <p className="my-1" {...props} />,
-                  strong: ({ ...props }) => <strong className="font-semibold text-text-dark" {...props} />,
-                  em: ({ ...props }) => <em className="italic" {...props} />,
-                  ul: ({ ...props }) => <ul className="my-1 ml-5 list-disc" {...props} />,
-                  ol: ({ ...props }) => <ol className="my-1 ml-5 list-decimal" {...props} />,
-                  li: ({ ...props }) => <li className="my-0.5" {...props} />,
-                  code: ({ ...props }) => (
-                    <code className="rounded bg-white/10 px-1 py-0.5 text-xs" {...props} />
-                  ),
-                  hr: () => <hr className="my-2 border-white/10" />,
-                }}
-              >
-                {content}
-              </ReactMarkdown>
+              <TextNodeMarkdown content={content} />
             </div>
           ) : isSystemManaged ? (
             <div className="flex min-h-0 flex-1 items-center justify-center py-4">
@@ -1006,7 +994,14 @@ export const TextAnnotationNode = memo(({
       )}
     </div>
   );
-});
+// React Flow owns the wrapper transform. The card doesn't use its position or drag flag.
+}, (previous, next) =>
+  previous.id === next.id &&
+  previous.data === next.data &&
+  previous.selected === next.selected &&
+  previous.width === next.width &&
+  previous.height === next.height,
+);
 
 TextAnnotationNode.displayName = 'TextAnnotationNode';
 

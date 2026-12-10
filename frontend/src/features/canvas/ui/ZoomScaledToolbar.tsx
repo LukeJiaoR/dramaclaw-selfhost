@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import type { CSSProperties, ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import type { useStoreApi } from '@xyflow/react';
+
+type CanvasZoomStore = Pick<ReturnType<typeof useStoreApi>, 'getState' | 'subscribe'>;
+export const CanvasZoomContext = createContext<CanvasZoomStore | null>(null);
 
 interface ZoomScaledToolbarProps {
   children: ReactNode;
@@ -40,8 +44,8 @@ interface ZoomScaledToolbarProps {
  * 注意 transform 不改变布局盒尺寸，所以 NodeToolbar 仍按原始尺寸定位；配合
  * 贴边的 transform-origin，缩放后的工具条视觉上仍停在节点对应边上。
  *
- * 缩放比例来自根元素的 `--st-canvas-zoom` CSS 变量(由 Canvas 单一写入器维护),
- * 纯 CSS 跟随,不再 useStore 订阅 zoom —— 缩放时本组件不会因 zoom 变化而重渲染。
+ * Zoom updates the mounted toolbar directly so it doesn't render or invalidate
+ * styles on unrelated nodes during a gesture.
  */
 export function ZoomScaledToolbar({
   children,
@@ -51,6 +55,18 @@ export function ZoomScaledToolbar({
   counterMin = 0.7,
   counterMax = 1.6,
 }: ZoomScaledToolbarProps) {
+  const elementRef = useRef<HTMLDivElement>(null);
+  const flow = useContext(CanvasZoomContext);
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (!element || !flow) return;
+    const writeZoom = (zoom: number) => element.style.setProperty('--st-canvas-zoom', String(zoom));
+    writeZoom(flow.getState().transform[2]);
+    return flow.subscribe((state, previous) => {
+      if (state.transform[2] !== previous.transform[2]) writeZoom(state.transform[2]);
+    });
+  }, [flow]);
+
   const scale =
     mode === 'counter'
       ? `clamp(${counterMin}, calc(1 / var(--st-canvas-zoom, 1)), ${counterMax})`
@@ -58,7 +74,7 @@ export function ZoomScaledToolbar({
         ? `max(${min}, var(--st-canvas-zoom, 1))`
         : 'var(--st-canvas-zoom, 1)';
   return (
-    <div style={{ transform: `scale(${scale})`, transformOrigin: origin }}>
+    <div ref={elementRef} style={{ transform: `scale(${scale})`, transformOrigin: origin }}>
       {children}
     </div>
   );

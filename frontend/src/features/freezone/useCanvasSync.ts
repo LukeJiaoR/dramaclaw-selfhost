@@ -70,6 +70,7 @@ import {
   clearCanvasDraft,
   pruneOldCanvasDrafts,
   readCanvasDraft,
+  trimCanvasHistoryToBudget,
   writeCanvasDraft,
   type StoredCanvasDraft,
 } from "./canvasDraftStorage";
@@ -339,15 +340,9 @@ function statusFromError(err: unknown): number | null {
  *   - `dragging`  — mid-drag transient flag
  *   - `measured`  — auto-measured render size, updated on every layout pass
  *
- * Save only when this fingerprint changes. Pure view-state changes (zoom, pan,
- * viewport resize, selection, hover, focus, tool dialogs, image preview) never
- * touch it, so they no longer trigger a full PUT.
- */
-/**
- * 逐节点/逐边的指纹缓存。store 的更新是不可变的：一次选中、一次拖拽只会替换受影响的
- * 那几个节点对象，其余节点对象的引用不变。按对象身份缓存分片后，签名的代价就从
- * 「每次变更都 stringify 整张图」降到「只 stringify 真正变了的那几个节点」——画布里
- * 有几十个图片/视频节点时，这是切页那一帧卡死的主要来源。
+ * Stored drafts and undo history need a portable fingerprint. Live autosave
+ * compares immutable graph snapshots so it can skip unchanged entries before
+ * serializing anything and never joins the whole graph on a drag frame.
  */
 const nodeSignatureCache = new WeakMap<object, string>();
 const edgeSignatureCache = new WeakMap<object, string>();
@@ -393,6 +388,41 @@ function canvasContentSignature(
   return `${nodes.map(nodeSignature).join("")}${edges
     .map(edgeSignature)
     .join("")}`;
+}
+
+function sameCanvasEntries<T>(
+  left: T[],
+  right: T[],
+  equal: (left: T, right: T) => boolean,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((entry, index) => entry === right[index] || equal(entry, right[index]));
+}
+
+function sameNodeContent(left: CanvasNode, right: CanvasNode): boolean {
+  // Position changes are frequent and can be decided without serializing node
+  // data, which can include a full screenplay or media metadata.
+  if (left.position !== right.position &&
+      JSON.stringify(left.position) !== JSON.stringify(right.position)) {
+    return false;
+  }
+  if (left.id === right.id && left.type === right.type &&
+      left.width === right.width && left.height === right.height &&
+      left.style === right.style && left.parentId === right.parentId &&
+      left.extent === right.extent && left.data === right.data) {
+    return true;
+  }
+  return nodeSignature(left) === nodeSignature(right);
+}
+
+function sameCanvasContent(
+  left: CanvasHistorySnapshot | null,
+  right: CanvasHistorySnapshot,
+): boolean {
+  return left !== null
+    && sameCanvasEntries(left.nodes, right.nodes, sameNodeContent)
+    && sameCanvasEntries(left.edges, right.edges, (a, b) => edgeSignature(a) === edgeSignature(b));
 }
 
 type HydrateDraftDecision =
@@ -577,23 +607,16 @@ function writeStoredHistory(
 ): void {
   try {
     const key = historyStorageKey(project, canvasId);
-    const trimmed = trimHistoryForStorage(history);
-    let past = trimmed.past;
-    const future = trimmed.future;
-    const serialize = () => JSON.stringify({ signature, past, future, updatedAt: now });
-    let serialized = serialize();
-    // Each step is a full canvas snapshot; after the step cap, still drop the
-    // oldest undo steps until the blob fits the per-canvas byte budget rather
-    // than blowing the storage quota.
-    while (serialized.length > HISTORY_STORAGE_MAX_BYTES && past.length > 0) {
-      past = past.slice(1);
-      serialized = serialize();
-    }
-    if (serialized.length > HISTORY_STORAGE_MAX_BYTES) {
+    const overhead = JSON.stringify({ signature, past: [], future: [], updatedAt: now }).length;
+    const fitted = trimCanvasHistoryToBudget(
+      trimHistoryForStorage(history),
+      HISTORY_STORAGE_MAX_BYTES - overhead,
+    );
+    if (!fitted) {
       localStorage.removeItem(key);
       return;
     }
-    safeLocalStorageSet(key, serialized);
+    safeLocalStorageSet(key, JSON.stringify({ signature, ...fitted, updatedAt: now }));
   } catch {
     // Quota / unavailable storage — cross-refresh undo is best-effort.
   }
@@ -761,11 +784,9 @@ export function useCanvasSync(
   const [backupStatus, setBackupStatus] = useState<CanvasBackupStatus | null>(
     null,
   );
-  // Fingerprint of the canvas content we last observed. A store change only
-  // schedules a save when the new content fingerprint differs from this, which
-  // is how we ignore pure view-state churn. Seeded on hydrate so the initial
-  // measure/select pass after load doesn't fire a redundant save.
-  const lastSignatureRef = useRef<string | null>(null);
+  // Keep the last immutable arrays for content comparison, ignoring view state.
+  // Seed on hydrate so the initial React Flow measurement doesn't schedule a save.
+  const lastObservedContentRef = useRef<CanvasHistorySnapshot | null>(null);
   // All save scheduling for the currently-loaded canvas. Replaced (and the old
   // one disposed) on hydrate and custom replacements, so queued work can
   // never survive into a canvas it was not written for. See
@@ -1058,10 +1079,9 @@ export function useCanvasSync(
     }
     lastRemoteNodeCountRef.current = remoteCanvas.nodes.length;
     const live = useCanvasStore.getState();
-    const signature = canvasContentSignature(live.nodes, live.edges);
-    const needsSave = signature !== canvasContentSignature(remoteCanvas.nodes, remoteCanvas.edges)
+    const needsSave = !sameCanvasContent(live, remoteCanvas)
       || localKeptKeys.length > 0;
-    lastSignatureRef.current = signature;
+    lastObservedContentRef.current = { nodes: live.nodes, edges: live.edges };
     if (debounceTimerRef.current !== null) {
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
@@ -1214,9 +1234,8 @@ export function useCanvasSync(
       const next = merge
         ? merge(remoteNodes, remoteEdges, local.nodes, local.edges)
         : { nodes: remoteNodes, edges: remoteEdges };
-      const remoteSignature = canvasContentSignature(remoteNodes, remoteEdges);
-      const nextSignature = canvasContentSignature(next.nodes, next.edges);
-      const mergedLocalWork = Boolean(merge) && nextSignature !== remoteSignature;
+      const remoteGraph = { nodes: remoteNodes, edges: remoteEdges };
+      const mergedLocalWork = Boolean(merge) && !sameCanvasContent(next, remoteGraph);
       const remoteRevision =
         typeof remote.revision === "number" ? remote.revision : null;
       revisionRef.current = remoteRevision;
@@ -1225,7 +1244,7 @@ export function useCanvasSync(
       // 读取期诊断:后端报的历史外项目引用交给节点遮罩显示 + 一键修复。整表替换,
       // 上一张画布的诊断绝不能留到这一张(干净画布不带这个字段 = 全清)。
       publishForeignMediaRefs(project, canvasId, remote.foreign_media ?? []);
-      lastSignatureRef.current = nextSignature;
+      lastObservedContentRef.current = next;
       lastRemoteNodeCountRef.current = remoteNodes.length;
       pendingClientSaveIdRef.current = null;
       pendingClientSaveIdSignatureRef.current = null;
@@ -1328,7 +1347,7 @@ export function useCanvasSync(
     const hydrateFlight = acquireHydrateFlight(project, canvasId, reloadKey);
     setSyncStatus("loading");
     setError(null);
-    lastSignatureRef.current = null;
+    lastObservedContentRef.current = null;
     revisionRef.current = null;
     baseCanvasRef.current = null;
     baseMetadataRef.current = null;
@@ -1414,7 +1433,7 @@ export function useCanvasSync(
             .hydrate(draftMeta?.shotMetadata ?? EMPTY_SHOT_METADATA);
           // Seed from the remote state so the atomic draft hydrate is observed
           // as dirty local content and flows through the normal debounced save.
-          lastSignatureRef.current = canvasContentSignature(nodes, edges);
+          lastObservedContentRef.current = { nodes, edges };
           hydratedRef.current = true;
           switchingRef.current = false;
           // 与远端分支同理：相机先落位（此刻 store 是空的，代价接近零），节点再
@@ -1497,14 +1516,11 @@ export function useCanvasSync(
         setCanvasData(nodes, edges);
         clearCanvasSelection();
         storeCanvasKey = storeKeyOf(project, canvasId);
-        // Seed the fingerprint from the normalized store state so the first
+        // Seed the comparison from the normalized store state so the first
         // post-hydrate emission (measure/select) is recognized as a no-op.
         const hydrated = useCanvasStore.getState();
         baseCanvasRef.current = { nodes: hydrated.nodes, edges: hydrated.edges };
-        lastSignatureRef.current = canvasContentSignature(
-          hydrated.nodes,
-          hydrated.edges,
-        );
+        lastObservedContentRef.current = baseCanvasRef.current;
         // Restore the cross-refresh undo/redo stacks, but only when the loaded
         // canvas still matches the content the history was captured against —
         // otherwise (edited on another device, backend newer) we'd let the user
@@ -1515,7 +1531,6 @@ export function useCanvasSync(
         // 几百个节点、每个节点一次 createDefaultData）。这一整块和「把画布画出来」
         // 没有先后依赖——画布刚出现的那一刻用户不可能已经按下 undo——留在关键路径上
         // 只是白白拉长切换那一帧。
-        const hydratedSignature = lastSignatureRef.current;
         scheduleIdle(() => {
           // Read-once: the mirror only exists to bridge this refresh. Drop it
           // whether or not it was usable so undo stacks don't accumulate per
@@ -1532,8 +1547,8 @@ export function useCanvasSync(
           // history，这时再整体替换会把它吞掉，所以只在完全没编辑过时恢复。
           if (
             storedHistory &&
-            storedHistory.signature === hydratedSignature &&
-            useCanvasStore.getState().userEditsSinceHydrate === 0
+            useCanvasStore.getState().userEditsSinceHydrate === 0 &&
+            storedHistory.signature === canvasContentSignature(hydrated.nodes, hydrated.edges)
           ) {
             restoreHistory({ past: storedHistory.past, future: storedHistory.future });
           }
@@ -1678,7 +1693,7 @@ export function useCanvasSync(
     });
     // Only react to changes that alter the persisted nodes/edges shape. View
     // state (viewport, selection, dialogs, image viewer) lives in the same
-    // store but is filtered out by the content-signature comparison.
+    // store but is filtered out by the persisted content comparison.
     const unsubscribeCanvas = useCanvasStore.subscribe((state, prev) => {
       if (state.viewportBookmarks !== prev.viewportBookmarks) {
         triggerSave();
@@ -1692,14 +1707,14 @@ export function useCanvasSync(
         suppressNextCanvasAutosaveRef.current = false;
         return;
       }
-      const nextSignature = canvasContentSignature(state.nodes, state.edges);
+      const previousContent = lastObservedContentRef.current;
+      const nextContent = { nodes: state.nodes, edges: state.edges };
+      lastObservedContentRef.current = nextContent;
       if (suppressNextCanvasAutosaveRef.current) {
         suppressNextCanvasAutosaveRef.current = false;
-        lastSignatureRef.current = nextSignature;
         return;
       }
-      if (nextSignature === lastSignatureRef.current) return;
-      lastSignatureRef.current = nextSignature;
+      if (sameCanvasContent(previousContent, nextContent)) return;
       triggerSave();
     });
     // shotMetadataStore holds only persisted business metadata, so any change
