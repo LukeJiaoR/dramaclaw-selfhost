@@ -9,6 +9,7 @@ import {
   pruneFreezoneCanvasStorage,
   pruneOldCanvasDrafts,
   readCanvasDraft,
+  trimCanvasHistoryToBudget,
   writeCanvasDraft,
 } from "@/features/freezone/canvasDraftStorage";
 import { CANVAS_NODE_TYPES } from "@/features/canvas/domain/canvasNodes";
@@ -101,6 +102,20 @@ describe("canvas draft storage", () => {
         shotMetadata: { a: 1, b: 2 },
       }),
     );
+  });
+
+  it("keeps the newest undo entries and all redo entries that fit the history budget", () => {
+    const snapshot = (id: string) => ({
+      nodes: [{ id, type: CANVAS_NODE_TYPES.upload, position: { x: 0, y: 0 }, data: { label: 'line 1\n"line 2"' } }],
+      edges: [],
+    });
+    const past = [snapshot("oldest"), snapshot("middle"), snapshot("newest")];
+    const future = [snapshot("redo")];
+    const expected = { past: past.slice(1), future };
+    const budget = JSON.stringify(expected).length - JSON.stringify({ past: [], future: [] }).length;
+
+    expect(trimCanvasHistoryToBudget({ past, future }, budget)).toEqual(expected);
+    expect(trimCanvasHistoryToBudget({ past, future }, JSON.stringify(future[0]).length - 1)).toBeNull();
   });
 
   it("scopes drafts by project and canvas id", () => {

@@ -123,6 +123,45 @@ describe("useCanvasSync hydrate lifecycle", () => {
     second.unmount();
   });
 
+  it("ignores selection and measurement for autosave, then saves the final drag position", async () => {
+    vi.useFakeTimers();
+    vi.mocked(getFreezoneCanvas).mockResolvedValue({
+      nodes: [{
+        id: "dragged",
+        type: CANVAS_NODE_TYPES.upload,
+        position: { x: 10, y: 20 },
+        data: {},
+      }],
+      edges: [],
+      revision: 1,
+    });
+    const hook = renderHook(() => useCanvasSync("entry-project", "drag-save"));
+    await act(async () => {});
+    expect(hook.result.current.status).toBe("ready");
+
+    const { onNodesChange } = useCanvasStore.getState();
+    await act(async () => {
+      onNodesChange([
+        { id: "dragged", type: "select", selected: true },
+        { id: "dragged", type: "dimensions", dimensions: { width: 320, height: 180 } },
+      ]);
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(putFreezoneCanvas).not.toHaveBeenCalled();
+
+    await act(async () => {
+      onNodesChange([{ id: "dragged", type: "position", position: { x: 45, y: 20 }, dragging: true }]);
+      onNodesChange([{ id: "dragged", type: "position", position: { x: 72, y: 20 }, dragging: false }]);
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(putFreezoneCanvas).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(putFreezoneCanvas).mock.calls[0][2].nodes).toMatchObject([
+      { id: "dragged", position: { x: 72, y: 20 } },
+    ]);
+    expect(useCanvasStore.getState().history.past[0].nodes[0].position).toEqual({ x: 10, y: 20 });
+    hook.unmount();
+  });
+
   it("恢复本地草稿及撤销历史时不恢复旧选中态", async () => {
     writeCanvasDraft("entry-project", "draft-selection", {
       baseRevision: 1,

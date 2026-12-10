@@ -41,7 +41,6 @@ const VISUAL_TOOL_CONFIRM_CLASS =
 export function NodeToolDialog() {
   const { t } = useTranslation();
   const activeToolDialog = useCanvasStore((state) => state.activeToolDialog);
-  const nodes = useCanvasStore((state) => state.nodes);
   const addDerivedExportNode = useCanvasStore((state) => state.addDerivedExportNode);
   const addStoryboardSplitNode = useCanvasStore((state) => state.addStoryboardSplitNode);
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
@@ -68,13 +67,13 @@ export function NodeToolDialog() {
     };
   }, [activeToolDialog]);
 
-  const sourceNode = useMemo(() => {
+  const sourceNode = useCanvasStore((state) => {
     if (!displayToolDialog) {
       return null;
     }
 
-    return nodes.find((node) => node.id === displayToolDialog.nodeId) ?? null;
-  }, [displayToolDialog, nodes]);
+    return state.nodes.find((node) => node.id === displayToolDialog.nodeId) ?? null;
+  });
 
   const sourceImageUrl = useMemo(
     () => resolveNodeSourceImageUrl(sourceNode),

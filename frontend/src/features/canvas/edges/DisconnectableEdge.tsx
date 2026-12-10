@@ -17,6 +17,7 @@ import {
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
 import { isPresetManagedEdge } from '@/features/canvas/domain/mainlineNodeFlags';
+import { canvasNodesById } from '@/features/canvas/core/graphLookup';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -187,16 +188,16 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
   // 直接在 selector 里算成布尔值:返回原始值,Object.is 比较使本边只在「是否处理中」
   // 翻转时才重渲染,而非每次任意节点变化都重算。
   const isProcessingEdge = useCanvasStore((state) => {
-    const sourceNode = state.nodes.find((node) => node.id === source);
-    const targetNode = state.nodes.find((node) => node.id === target);
-
-    if (!sourceNode || !targetNode || targetNode.type !== CANVAS_NODE_TYPES.exportImage) {
+    const byId = canvasNodesById(state.nodes);
+    const targetNode = byId.get(target);
+    if (targetNode?.type !== CANVAS_NODE_TYPES.exportImage) {
       return false;
     }
 
+    const sourceNode = byId.get(source);
     const isSupportedSource =
-      sourceNode.type === CANVAS_NODE_TYPES.storyboardGen ||
-      sourceNode.type === CANVAS_NODE_TYPES.imageEdit;
+      sourceNode?.type === CANVAS_NODE_TYPES.storyboardGen ||
+      sourceNode?.type === CANVAS_NODE_TYPES.imageEdit;
     if (!isSupportedSource) {
       return false;
     }

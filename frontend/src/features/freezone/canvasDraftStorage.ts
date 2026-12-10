@@ -193,6 +193,28 @@ export function clearCanvasDraft(project: string, canvasId: string): void {
   }
 }
 
+/** Budget in JSON characters beyond the two empty history arrays. */
+export function trimCanvasHistoryToBudget(
+  history: CanvasHistoryState,
+  budget: number,
+): CanvasHistoryState | null {
+  if (budget < 0) return null;
+  const { past, future } = history;
+  for (let i = 0; i < future.length; i++) {
+    budget -= JSON.stringify(future[i]).length + (i === 0 ? 0 : 1);
+    if (budget < 0) return null;
+  }
+
+  let firstPastIndex = past.length;
+  while (firstPastIndex > 0) {
+    budget -= JSON.stringify(past[firstPastIndex - 1]).length
+      + (firstPastIndex === past.length ? 0 : 1);
+    if (budget < 0) break;
+    firstPastIndex--;
+  }
+  return { past: firstPastIndex === 0 ? past : past.slice(firstPastIndex), future };
+}
+
 export function writeCanvasDraft(
   project: string,
   canvasId: string,
@@ -203,33 +225,35 @@ export function writeCanvasDraft(
     project,
     canvasId,
     ...input,
+    history: null,
     signature: canvasDraftSignature(input.nodes, input.edges, input.metadata),
   };
-  const withoutHistory: StoredCanvasDraft = { ...draft, history: null };
-
   const key = draftStorageKey(project, canvasId);
   try {
-    const serialized = JSON.stringify(draft);
-    if (serialized.length <= CANVAS_DRAFT_MAX_BYTES) {
-      if (safeLocalStorageSet(key, serialized)) {
-        return true;
+    const withoutHistory = JSON.stringify(draft);
+    if (withoutHistory.length <= CANVAS_DRAFT_MAX_BYTES) {
+      if (input.history) {
+        try {
+          const historyOverhead = JSON.stringify({ past: [], future: [] }).length - "null".length;
+          const fitted = trimCanvasHistoryToBudget(
+            input.history,
+            CANVAS_DRAFT_MAX_BYTES - withoutHistory.length - historyOverhead,
+          );
+          if (fitted?.past === input.history.past &&
+              safeLocalStorageSet(key, JSON.stringify({ ...draft, history: input.history }))) {
+            return true;
+          }
+        } catch {
+          // The graph can still be recovered without its history.
+        }
       }
+      if (safeLocalStorageSet(key, withoutHistory)) return true;
     }
   } catch {
-    // Fall through and try the no-history draft.
+    // Quota or unavailable storage.
   }
-
-  try {
-    const serialized = JSON.stringify(withoutHistory);
-    if (serialized.length <= CANVAS_DRAFT_MAX_BYTES && safeLocalStorageSet(key, serialized)) {
-      return true;
-    }
-    clearCanvasDraft(project, canvasId);
-    return false;
-  } catch {
-    clearCanvasDraft(project, canvasId);
-    return false;
-  }
+  clearCanvasDraft(project, canvasId);
+  return false;
 }
 
 function isFreezoneCanvasKey(key: string): boolean {

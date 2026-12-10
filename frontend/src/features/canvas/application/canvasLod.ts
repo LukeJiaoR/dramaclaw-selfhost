@@ -29,6 +29,9 @@
  * 常用工作缩放区间（0.5–1）出现任何行为变化。
  */
 export const LOW_DETAIL_ZOOM_THRESHOLD = 0.35;
+// Keep small overviews mounted while panning. Large graphs still need
+// viewport culling so crossing the zoom threshold does not mount the entire graph.
+export const LOW_DETAIL_UNCULLED_NODE_LIMIT = 400;
 
 export function isLowDetailZoom(zoom: number): boolean {
   return Number.isFinite(zoom) && zoom < LOW_DETAIL_ZOOM_THRESHOLD;

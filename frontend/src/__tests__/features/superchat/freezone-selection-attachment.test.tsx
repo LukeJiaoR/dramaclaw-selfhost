@@ -442,6 +442,34 @@ describe("SuperChatPanel Freezone selection attachment state", () => {
     expect(serializeFreezoneSkillEditor(editor)).toBe("A");
   });
 
+  it("reads the latest canvas coordinates only when sending a whole-canvas request", async () => {
+    useCanvasStore.getState().setCanvasData([{
+      id: "moved-shot",
+      type: "textAnnotationNode",
+      position: { x: 0, y: 0 },
+      data: { content: "Shot 1" },
+    }], []);
+    const getCanvasOntologyContext = vi.fn(() => {
+      const { nodes, edges } = useCanvasStore.getState();
+      return buildCanvasOntologyContext(nodes, edges, { canvasId: "canvas-a" });
+    });
+    render(<SuperChatPanel variant="freezone" canvasId="canvas-a" getCanvasOntologyContext={getCanvasOntologyContext} />);
+    act(() => {
+      useCanvasStore.getState().setNodePositions({ "moved-shot": { x: 120, y: 90 } });
+    });
+    expect(getCanvasOntologyContext).not.toHaveBeenCalled();
+
+    setFreezoneComposerText(getFreezoneComposerTextbox(), "检查当前画布");
+    fireEvent.click(screen.getByLabelText("发送"));
+    await waitFor(() => expect(superChatMocks.send).toHaveBeenCalledTimes(1));
+    expect(getCanvasOntologyContext).toHaveBeenCalledTimes(1);
+    expect(superChatMocks.send.mock.calls[0]).toEqual([
+      "检查当前画布",
+      [],
+      expect.stringContaining('"position":{"x":120,"y":90}'),
+    ]);
+  });
+
   it("keeps a node chip and its send reference when typing immediately before it", async () => {
     const node = {
       id: "587ff3b1-1cb6-4d79-8f6a-b5594cc8aba",

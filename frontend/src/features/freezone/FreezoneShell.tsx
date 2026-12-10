@@ -20,6 +20,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { useShallow } from "zustand/react/shallow";
 import {
   PanelRight,
   PanelRightClose,
@@ -140,7 +141,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { CanvasEdge, CanvasNode } from "@/stores/canvasStore";
-import { resolveNodeDisplayName } from "@/features/canvas/domain/nodeDisplay";
 import { extractCanvasChatCommandEnvelopes } from "@/features/freezone/canvasCommandEnvelope";
 import {
   CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
@@ -217,11 +217,30 @@ interface FreezoneShellProps {
   composeNodeId?: string | null;
 }
 
-type CurrentCanvasSelectionItem = {
-  nodeId: string;
-  nodeType: string | null;
-  label: string;
-};
+function canvasChatSelection(nodes: CanvasNode[], selectedNodeId: string | null) {
+  let fallback: CanvasNode | undefined;
+  const displayNodes = nodes.filter((node) => {
+    if (node.id === selectedNodeId) fallback = node;
+    return node.selected;
+  });
+  if (displayNodes.length === 0 && fallback) displayNodes.push(fallback);
+  if (displayNodes.length === 0) return { displayNodes, referencedNodes: displayNodes };
+
+  const expandedIds = new Set(displayNodes.map((node) => node.id));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of nodes) {
+      if (!node.parentId || !expandedIds.has(node.parentId) || expandedIds.has(node.id)) continue;
+      expandedIds.add(node.id);
+      changed = true;
+    }
+  }
+  const referencedNodes = expandedIds.size === displayNodes.length
+    ? displayNodes
+    : nodes.filter((node) => expandedIds.has(node.id));
+  return { displayNodes, referencedNodes };
+}
 
 const PROJECTION_STATUS_REFRESH_MS = 30_000;
 const FREEZONE_CHAT_WIDTH_STORAGE_KEY = "freezone.chatDock.chatWidth";
@@ -976,9 +995,20 @@ export function FreezoneShell({
     () => parsePendingStoryOutline(sync.metadata),
     [sync.metadata],
   );
-  const canvasNodes = useCanvasStore((state) => state.nodes);
-  const canvasEdges = useCanvasStore((state) => state.edges);
-  const selectedNodeId = useCanvasStore((state) => state.selectedNodeId);
+  // Subscribe to selection identity. Attachments and ontology need a live
+  // snapshot only when delivered to chat, so geometry updates can skip this shell.
+  const selectionIdentity = useCanvasStore(useShallow((state) => {
+    const { displayNodes, referencedNodes } = canvasChatSelection(state.nodes, state.selectedNodeId);
+    return [
+      canvasSelectionAttachmentDeliveryKey(displayNodes, referencedNodes),
+      ...displayNodes.map((node) => node.id),
+    ] as const;
+  }));
+  const [currentCanvasSelectionAttachmentKey] = selectionIdentity;
+  const currentCanvasSelection = useMemo(() => {
+    const [, ...nodeIds] = selectionIdentity;
+    return nodeIds.map((nodeId) => ({ nodeId }));
+  }, [selectionIdentity]);
   const applyPushFrameRef = useRef(sync.applyPushFrame);
   const syncRevisionRef = useRef(sync.revision);
   useLayoutEffect(() => {
@@ -987,66 +1017,17 @@ export function FreezoneShell({
   useEffect(() => {
     syncRevisionRef.current = sync.revision;
   }, [sync.revision]);
-  const visibleSelectedCanvasNodes = useMemo(() => {
-    const selectedNodes = canvasNodes.filter((node) => node.selected);
-    return selectedNodes.length > 0
-      ? selectedNodes
-      : selectedNodeId
-        ? canvasNodes.filter((node) => node.id === selectedNodeId)
-        : [];
-  }, [canvasNodes, selectedNodeId]);
-  const chatReferenceCanvasNodes = useMemo(() => {
-    if (visibleSelectedCanvasNodes.length === 0) return [];
-    const selectedIds = new Set(visibleSelectedCanvasNodes.map((node) => node.id));
-    const expandedIds = new Set(selectedIds);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const node of canvasNodes) {
-        if (!node.parentId || !expandedIds.has(node.parentId) || expandedIds.has(node.id)) continue;
-        expandedIds.add(node.id);
-        changed = true;
-      }
-    }
-    return canvasNodes.filter((node) => expandedIds.has(node.id));
-  }, [canvasNodes, visibleSelectedCanvasNodes]);
-  const currentCanvasSelectionAttachmentKey = useMemo(
-    () =>
-      canvasSelectionAttachmentDeliveryKey(
-        visibleSelectedCanvasNodes,
-        chatReferenceCanvasNodes,
-      ),
-    [chatReferenceCanvasNodes, visibleSelectedCanvasNodes],
-  );
-  const currentCanvasSelection = useMemo<CurrentCanvasSelectionItem[]>(
-    () =>
-      visibleSelectedCanvasNodes.map((node) => ({
-        nodeId: node.id,
-        nodeType: node.type ?? null,
-        label: resolveNodeDisplayName(node.type, node.data),
-      })),
-    [visibleSelectedCanvasNodes],
-  );
-  const currentCanvasSelectionAttachment = useMemo(
-    () =>
-      buildCanvasNodeReferenceAttachment(
-        projectId,
-        canvasId,
-        chatReferenceCanvasNodes,
-        canvasEdges,
-        canvasNodes,
-        { displayNodes: visibleSelectedCanvasNodes, nodeDataDefaults: browserNodeDataDefaults },
-      ),
-    [canvasEdges, canvasId, canvasNodes, chatReferenceCanvasNodes, projectId, visibleSelectedCanvasNodes],
-  );
   const attachCurrentSelectionToChat = useCallback(() => {
-    if (!currentCanvasSelectionAttachment || !currentCanvasSelectionAttachmentKey) {
-      return false;
-    }
-    deliveredSelectionAttachmentKeyRef.current = currentCanvasSelectionAttachmentKey;
-    setPendingChatAttachments([currentCanvasSelectionAttachment]);
-    return true;
-  }, [currentCanvasSelectionAttachment, currentCanvasSelectionAttachmentKey]);
+    const { nodes, edges, selectedNodeId } = useCanvasStore.getState();
+    const { displayNodes, referencedNodes } = canvasChatSelection(nodes, selectedNodeId);
+    const attachment = buildCanvasNodeReferenceAttachment(projectId, canvasId, referencedNodes, edges, nodes, {
+      displayNodes,
+      nodeDataDefaults: browserNodeDataDefaults,
+    });
+    if (!attachment) return;
+    deliveredSelectionAttachmentKeyRef.current = canvasSelectionAttachmentDeliveryKey(displayNodes, referencedNodes);
+    setPendingChatAttachments([attachment]);
+  }, [canvasId, projectId]);
   const handleChatOpenChange = useCallback(
     (nextOpen: boolean) => {
       if (nextOpen) {
@@ -1056,38 +1037,23 @@ export function FreezoneShell({
     },
     [attachCurrentSelectionToChat],
   );
-  const currentCanvasOntologyContext = useMemo(
-    () =>
-      buildCanvasOntologyContext(canvasNodes, canvasEdges, {
-        canvasId,
-        selectedNodeIds: chatReferenceCanvasNodes.map((node) => node.id),
-      }),
-    [canvasEdges, canvasId, canvasNodes, chatReferenceCanvasNodes],
-  );
+  const getCanvasOntologyContext = useCallback(() => {
+    const { nodes, edges, selectedNodeId } = useCanvasStore.getState();
+    const { referencedNodes } = canvasChatSelection(nodes, selectedNodeId);
+    return buildCanvasOntologyContext(nodes, edges, {
+      canvasId,
+      selectedNodeIds: referencedNodes.map((node) => node.id),
+    });
+  }, [canvasId]);
   useEffect(() => {
-    if (
-      !chatOpen ||
-      !currentCanvasSelectionAttachment ||
-      !currentCanvasSelectionAttachmentKey
-    ) {
+    if (!chatOpen || !currentCanvasSelectionAttachmentKey) {
       deliveredSelectionAttachmentKeyRef.current = null;
       return;
     }
-    // React Flow updates node geometry repeatedly while a large approved graph
-    // mounts. The attachment payload includes positions, so rebuilding it on
-    // every measurement used to make this effect publish again while
-    // SuperChatPanel consumed the previous value. Parent and child then kept
-    // setting state until React raised "Maximum update depth exceeded".
-    // Delivery identity follows the semantic selection/topology instead of
-    // transient node geometry.
-    if (
-      deliveredSelectionAttachmentKeyRef.current === currentCanvasSelectionAttachmentKey
-    ) {
-      return;
+    if (deliveredSelectionAttachmentKeyRef.current !== currentCanvasSelectionAttachmentKey) {
+      attachCurrentSelectionToChat();
     }
-    deliveredSelectionAttachmentKeyRef.current = currentCanvasSelectionAttachmentKey;
-    setPendingChatAttachments([currentCanvasSelectionAttachment]);
-  }, [chatOpen, currentCanvasSelectionAttachment, currentCanvasSelectionAttachmentKey]);
+  }, [attachCurrentSelectionToChat, chatOpen, currentCanvasSelectionAttachmentKey]);
   useEffect(() => {
     if (!productSurfaces.isPending && !showChatDock) {
       setChatOpen(false);
@@ -2053,7 +2019,7 @@ export function FreezoneShell({
             canvasId={canvasId}
             currentCanvasMetadata={sync.metadata}
             currentCanvasSelection={currentCanvasSelection}
-            currentCanvasOntologyContext={currentCanvasOntologyContext}
+            getCanvasOntologyContext={getCanvasOntologyContext}
             pendingAttachments={pendingChatAttachments}
             onPendingAttachmentsConsumed={handlePendingChatAttachmentsConsumed}
             pendingNodeMentions={pendingChatNodeMentions}
@@ -2137,7 +2103,7 @@ function FreezoneChatDock({
   canvasId,
   currentCanvasMetadata,
   currentCanvasSelection,
-  currentCanvasOntologyContext,
+  getCanvasOntologyContext,
   pendingAttachments,
   onPendingAttachmentsConsumed,
   pendingNodeMentions,
@@ -2157,8 +2123,8 @@ function FreezoneChatDock({
   projectId: string;
   canvasId: string;
   currentCanvasMetadata: Record<string, unknown> | null;
-  currentCanvasSelection: CurrentCanvasSelectionItem[];
-  currentCanvasOntologyContext: CanvasOntologyContext;
+  currentCanvasSelection: { nodeId: string }[];
+  getCanvasOntologyContext: () => CanvasOntologyContext;
   pendingAttachments: ChatAttachment[];
   onPendingAttachmentsConsumed: () => void;
   pendingNodeMentions: string[];
@@ -2594,7 +2560,7 @@ function FreezoneChatDock({
           workflowStatusEnabled={active}
           currentCanvasMetadata={currentCanvasMetadata}
           currentCanvasSelection={currentCanvasSelection}
-          currentCanvasOntologyContext={currentCanvasOntologyContext}
+          getCanvasOntologyContext={getCanvasOntologyContext}
           pendingAttachments={active ? pendingAttachments : []}
           onPendingAttachmentsConsumed={active ? onPendingAttachmentsConsumed : undefined}
           pendingNodeMentions={active ? pendingNodeMentions : []}
