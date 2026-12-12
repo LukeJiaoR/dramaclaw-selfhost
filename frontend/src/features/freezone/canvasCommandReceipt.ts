@@ -118,6 +118,8 @@ export function buildCanvasCommandToolResultPayload({
       : "failed";
   const reconciliationPending = result?.commandResults.some((step) =>
     step.status === "pending" && step.output?.reason === "workflow_server_reconciliation_pending") ?? false;
+  const hostRequired = canvasApplyStatus === "pending" && result?.commandResults.some((step) =>
+    step.status === "pending" && step.output?.reason === "host_required");
   const userMessage = accepted
     ? undefined
     : cancelled
@@ -125,7 +127,9 @@ export function buildCanvasCommandToolResultPayload({
     : canvasApplyStatus === "unverified"
       ? workflowResultUnverifiedMessage(translate)
     : canvasApplyStatus === "pending"
-      ? reconciliationPending ? workflowReconciliationPendingMessage(translate) : workflowResultSyncPendingMessage(translate)
+      ? hostRequired
+        ? translate("freezone.chat.canvasHostRequiredMessage", { defaultValue: "请打开目标画布以执行这项操作。" })
+        : reconciliationPending ? workflowReconciliationPendingMessage(translate) : workflowResultSyncPendingMessage(translate)
     : canvasApplyStatus === "failed"
       ? canvasCommandUserMessageFromResult(result?.errors, result?.commandResults)
       : undefined;
@@ -136,7 +140,9 @@ export function buildCanvasCommandToolResultPayload({
     : canvasApplyStatus === "unverified"
       ? WORKFLOW_RESULT_UNVERIFIED_HINT
     : canvasApplyStatus === "pending"
-      ? reconciliationPending ? WORKFLOW_RECONCILIATION_PENDING_HINT : WORKFLOW_RESULT_SYNC_PENDING_HINT
+      ? hostRequired
+        ? "This command requires the open canvas before it can be applied."
+        : reconciliationPending ? WORKFLOW_RECONCILIATION_PENDING_HINT : WORKFLOW_RESULT_SYNC_PENDING_HINT
     : canvasApplyStatus === "failed"
       ? canvasCommandAgentHintFromResult(result?.errors, result?.commandResults)
       : undefined;
@@ -152,7 +158,7 @@ export function buildCanvasCommandToolResultPayload({
     agent_id: agentId ?? null,
     tool_call_status: cancelled ? "cancelled" : canvasApplyStatus === "failed" ? "failed" : "completed",
     canvas_apply_status: canvasApplyStatus,
-    background_execution_status: canvasApplyStatus === "unverified"
+    background_execution_status: hostRequired ? undefined : canvasApplyStatus === "unverified"
       ? "unverified"
       : accepted || canvasApplyStatus === "pending"
       ? "running"

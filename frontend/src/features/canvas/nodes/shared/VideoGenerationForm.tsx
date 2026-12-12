@@ -45,6 +45,7 @@ import { useModelTaskAccess } from "@/lib/model-task-access";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { ReferenceTextChip } from "@/features/canvas/nodes/shared/ReferenceTextChip";
 import { ReferenceDetachButton } from "@/features/canvas/nodes/shared/ReferenceDetachButton";
+import { VideoAgentButton } from "@/features/canvas/nodes/shared/VideoAgentButton";
 import {
   clampVideoDuration,
   isHappyHorseVideoModel,
@@ -1557,6 +1558,7 @@ export const VideoGenerationForm = memo((props: VideoGenerationFormProps) => {
         }pt-3`}
       >
         <div className="flex shrink-0 items-center gap-2">
+          <VideoAgentButton nodeId={nodeId} disabled={isGenerating} />
           <CameraMovementChip
             templates={cameraTemplates}
             isLoading={cameraTemplatesLoading}

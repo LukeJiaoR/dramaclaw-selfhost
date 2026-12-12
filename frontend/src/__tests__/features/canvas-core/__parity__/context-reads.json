@@ -1695,7 +1695,7 @@
             ],
             "frontend_mapping": {
               "node_id": "video",
-              "description": "Analyze this video story structure and create a downstream video story node, matching the toolbar analyze action."
+              "description": "Submit story structure analysis of this video and create a connected video story node. The receipt reports task submission; shot rows are written to that node when analysis finishes."
             }
           },
           {
@@ -5101,7 +5101,7 @@
                 "action": "run_video_analyze_story",
                 "execution": "frontend_node",
                 "command_type": "run_node_action",
-                "description": "Analyze this video story structure and create a downstream video story node, matching the toolbar analyze action.",
+                "description": "Submit story structure analysis of this video and create a connected video story node. The receipt reports task submission; shot rows are written to that node when analysis finishes.",
                 "parameters": {
                   "node_id": "video"
                 }
@@ -5915,10 +5915,17 @@
               "mode"
             ],
             "optional": [
-              "node_ids"
+              "node_ids",
+              "columns",
+              "align",
+              "focus"
             ],
             "field_notes": {
-              "mode": "horizontal, vertical, or grid."
+              "mode": "auto follows connections with graph or aligns independent cards in a grid. horizontal and vertical make one evenly spaced row or column.",
+              "columns": "Positive column count for grid only.",
+              "align": "start, center, end for horizontal (top, center, bottom) or vertical (left, center, right).",
+              "focus": "Frame the layout on the open canvas by default. False keeps the viewport.",
+              "node_ids": "Omit to arrange the canvas. Pass node ids for a subset or a plain group id to arrange its members."
             },
             "example": {
               "type": "layout_nodes",
@@ -5937,8 +5944,13 @@
               "node_ids"
             ],
             "optional": [
-              "label"
+              "label",
+              "group_kind",
+              "client_id"
             ],
+            "field_notes": {
+              "group_kind": "plain (default), storyboard for image results, or story for video clips."
+            },
             "example": {
               "type": "group_nodes",
               "node_ids": [
@@ -5946,6 +5958,77 @@
                 "image_1"
               ],
               "label": "海报生成流程"
+            }
+          },
+          {
+            "type": "duplicate_nodes",
+            "required": [
+              "type",
+              "node_ids"
+            ],
+            "optional": [],
+            "example": {
+              "type": "duplicate_nodes",
+              "node_ids": [
+                "brief_1"
+              ]
+            }
+          },
+          {
+            "type": "ungroup_nodes",
+            "required": [
+              "type",
+              "node_ids"
+            ],
+            "optional": [],
+            "field_notes": {
+              "node_ids": "Group ids. Dissolve groups and keep their members."
+            },
+            "example": {
+              "type": "ungroup_nodes",
+              "node_ids": [
+                "group_1"
+              ]
+            }
+          },
+          {
+            "type": "reparent_nodes",
+            "required": [
+              "type",
+              "node_ids"
+            ],
+            "optional": [
+              "group_id"
+            ],
+            "field_notes": {
+              "group_id": "Destination plain group id. Omit to move to the canvas root."
+            },
+            "example": {
+              "type": "reparent_nodes",
+              "node_ids": [
+                "brief_1"
+              ],
+              "group_id": "group_1"
+            }
+          },
+          {
+            "type": "resize_node",
+            "required": [
+              "type",
+              "node_id",
+              "width",
+              "height"
+            ],
+            "optional": [],
+            "field_notes": {
+              "width": "Positive width in canvas units.",
+              "height": "Positive height in canvas units."
+            },
+            "example": {
+              "type": "resize_node",
+              "node_id": "brief_1",
+              "width": 520,
+              "height": 360
             }
           },
           {
@@ -5958,12 +6041,30 @@
             "optional": [
               "focus"
             ],
+            "field_notes": {
+              "focus": "Frame all selected nodes together. False selects without moving the viewport."
+            },
             "example": {
               "type": "select_nodes",
               "node_ids": [
                 "image_1"
               ],
               "focus": true
+            }
+          },
+          {
+            "type": "canvas_control",
+            "required": [
+              "type",
+              "action"
+            ],
+            "optional": [],
+            "field_notes": {
+              "action": "undo, redo, fit_view, zoom_in, or zoom_out. Submit alone on an open canvas."
+            },
+            "example": {
+              "type": "canvas_control",
+              "action": "fit_view"
             }
           },
           {
@@ -6353,7 +6454,7 @@
             "action": "run_video_analyze_story",
             "execution": "frontend_node",
             "command_type": "run_node_action",
-            "description": "Analyze this video story structure and create a downstream video story node, matching the toolbar analyze action.",
+            "description": "Submit story structure analysis of this video and create a connected video story node. The receipt reports task submission; shot rows are written to that node when analysis finishes.",
             "parameters": {
               "node_id": "video"
             }
@@ -7651,7 +7752,7 @@
                   "action": "run_video_analyze_story",
                   "execution": "frontend_node",
                   "command_type": "run_node_action",
-                  "description": "Analyze this video story structure and create a downstream video story node, matching the toolbar analyze action.",
+                  "description": "Submit story structure analysis of this video and create a connected video story node. The receipt reports task submission; shot rows are written to that node when analysis finishes.",
                   "parameters": {
                     "node_id": "video"
                   }
@@ -8507,7 +8608,7 @@
                   "action": "run_video_analyze_story",
                   "execution": "frontend_node",
                   "command_type": "run_node_action",
-                  "description": "Analyze this video story structure and create a downstream video story node, matching the toolbar analyze action.",
+                  "description": "Submit story structure analysis of this video and create a connected video story node. The receipt reports task submission; shot rows are written to that node when analysis finishes.",
                   "parameters": {
                     "node_id": "video"
                   }

@@ -148,7 +148,7 @@ async def _plan_run_commands(
     run_indices = [index for index, command in enumerate(commands) if is_run_command(command)]
     other_indices = [index for index, command in enumerate(commands) if not is_run_command(command)]
     browser_commands = [command for command in other_commands if (
-        command["type"] in {"html_artifact", "open_mainline_projection"}
+        command["type"] in {"canvas_control", "html_artifact", "open_mainline_projection"}
         or (command["type"] == "run_node_action"
             and command.get("action", "").startswith("open_"))
     )]

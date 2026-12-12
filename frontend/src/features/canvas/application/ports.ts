@@ -149,6 +149,12 @@ export interface ToolProcessor {
 }
 
 export interface CanvasEventMap {
+  'freezone/canvas-view': {
+    action: import('../core/commands/types').CanvasViewportAction;
+    projectId?: string;
+    canvasId?: string;
+    accept: (transition: Promise<boolean>) => void;
+  };
   'freezone/start-creation': {
     actionId: CanvasCreationActionId;
   };

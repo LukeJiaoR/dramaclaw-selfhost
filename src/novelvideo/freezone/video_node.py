@@ -292,6 +292,10 @@ def freezone_video_duration_bounds(
 def _freezone_newapi_video_options() -> dict[str, str]:
     from novelvideo.generators.video_generator import newapi_video_backend_options
 
+    from novelvideo.model_providers.config import active_config
+
+    if active_config():
+        return newapi_video_backend_options()
     options = {
         key: value
         for key, value in newapi_video_backend_options().items()
@@ -352,6 +356,8 @@ def get_freezone_video_model_names() -> list[str]:
 def resolve_freezone_video_backend(model: str | None) -> str:
     text = str(model or "").strip()
     options = _freezone_newapi_video_options()
+    if not options:
+        raise ValueError("Select a video model in Settings → Models.")
     if not text:
         return (
             FREEZONE_DEFAULT_VIDEO_BACKEND

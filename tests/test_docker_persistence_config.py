@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import runpy
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -57,6 +60,28 @@ def test_compose_is_image_only_and_prefixed() -> None:
         assert "pull_policy" not in service, f"{name} must not set pull_policy"
         assert service["image"].startswith(IMAGE_PREFIX), name
         assert service.get("restart") == "unless-stopped", name
+
+
+@pytest.mark.parametrize("filename", COMPOSE_FILES)
+def test_compose_rejects_a_pinned_native_checkout(tmp_path: Path, filename: str) -> None:
+    if not shutil.which("docker") or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, timeout=10
+    ).returncode:
+        pytest.skip("Requires the Docker Compose plugin")
+    for source in COMPOSE_FILES:
+        shutil.copyfile(REPOSITORY_ROOT / source, tmp_path / source)
+    env = {"PATH": os.environ["PATH"], "HOME": str(Path.home())}
+    command = ["docker", "compose", "-p", "dramaclaw", "-f", filename, "config", "--services"]
+    normal = subprocess.run(
+        command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10
+    )
+    assert normal.returncode == 0, normal.stderr
+    assert set(normal.stdout.split()) == {"api", "web"}
+    (tmp_path / ".env").write_text(f"DRAMACLAW_LOCAL_CE_ROOT={tmp_path}\n")
+    pinned = subprocess.run(
+        command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10
+    )
+    assert pinned.returncode != 0 and "scripts/start-ce.sh" in pinned.stderr
 
 
 def test_gateway_is_the_dramaclaw_fork_pinned_by_variable() -> None:
@@ -114,9 +139,10 @@ def test_api_provisioner_env_matches_desktop_contract() -> None:
     assert env["NEWAPI_SQL_DSN"] == "local"
     assert env["NEWAPI_SQLITE_PATH"] == "/newapi-data/one-api.db"
     assert env["NEWAPI_ADMIN_USERNAME"] == "root"
-    assert env["NEWAPI_PROVISIONER_ENABLED"] == "${NEWAPI_PROVISIONER_ENABLED:-true}"
+    assert env["NEWAPI_PROVISIONER_ENABLED"] == "${NEWAPI_PROVISIONER_ENABLED:-false}"
     assert "newapi-data:/newapi-data" in api["volumes"]
-    assert api["depends_on"] == {"newapi": {"condition": "service_started"}}
+    assert "newapi" not in api.get("depends_on", {})
+    assert _compose()["services"]["newapi"]["profiles"] == ["newapi"]
 
 
 def test_gateway_shares_sqlite_volume_and_has_healthcheck() -> None:

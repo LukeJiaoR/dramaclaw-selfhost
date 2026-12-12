@@ -53,15 +53,18 @@ import { useAlbumPendingTotal } from '@/features/canvas/nodes/shared/albumPendin
 import { downloadUrlAsFile } from '@/lib/browserDownload';
 import { useModelTaskAccess } from '@/lib/model-task-access';
 import {
-  CANVAS_NODE_INPUT_BODY_FRAME_CLASS,
   CANVAS_NODE_INPUT_SURFACE_CLASS,
   CANVAS_NODE_MEDIA_FRAME_CLASS,
-  CANVAS_NODE_OPS_PANEL_CLASS,
+  MEDIA_PANEL_CLASS,
+  MEDIA_PANEL_WIDTH,
+  MEDIA_RESOLUTION_CLASS,
+  MEDIA_EMPTY_ACTION_CLASS,
   CANVAS_NODE_PANEL_SURFACE_CLASS,
   canvasNodeFrameClass,
 } from '@/features/canvas/ui/nodeFrameStyles';
 import { useCanvasStore, useIsBoxSelecting } from '@/stores/canvasStore';
 import { useShallow } from 'zustand/react/shallow';
+import { canvasConnectedEdges } from '../core/graphLookup';
 import { getFreezoneCanvasMetadata } from '@/features/freezone/canvasMetadataContext';
 import { uploadFreezoneImage } from '@/api/ops';
 import {
@@ -126,11 +129,7 @@ const MIN_HEIGHT = 260;
 const MAX_WIDTH = 1100;
 const MAX_HEIGHT = 1000;
 
-// 面板高度。参考素材独占一行（缩略图 48px + 间距）之后，232px 只给提示词剩下两行
-// 多一点，写长一点就要在窄缝里滚——加高到给提示词留出四五行的程度。
-const OPERATIONS_PANEL_HEIGHT = 288;
 const OPERATIONS_PANEL_GAP = 12;
-const OPERATIONS_PANEL_MIN_WIDTH = 720;
 // 「放大」后的操作区尺寸：给提示词编辑区更舒适的高度与宽度。
 const OPERATIONS_PANEL_EXPANDED_HEIGHT = 560;
 const OPERATIONS_PANEL_EXPANDED_MIN_WIDTH = 960;
@@ -258,7 +257,7 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
   // collectCandidateBindingsForNode 只关心连到 this node 的边。用 useShallow 只订阅
   // 本节点相连的边(逐元素比较),拖动无关节点时边引用稳定,本节点不再重渲染。
   const connectedEdges = useCanvasStore(
-    useShallow((state) => state.edges.filter((edge) => edge.source === id || edge.target === id)),
+    useShallow((state) => canvasConnectedEdges(state.edges, id)),
   );
   const candidateBindingRoles = useMemo(
     () => collectCandidateBindingsForNode(connectedEdges, id).map((binding) => binding.role),
@@ -294,8 +293,6 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
   // 收起态浮动面板固定基础尺寸；放大用居中弹窗（见下方 OperationPanelShell）。
   const [panelExpanded, setPanelExpanded] = useState(false);
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
-  const panelHeight = OPERATIONS_PANEL_HEIGHT;
-  const panelWidth = Math.max(resolvedWidth, OPERATIONS_PANEL_MIN_WIDTH);
 
   const previewUrl = useMemo(() => {
     if (data.previewImageUrl) return resolveImageDisplayUrl(data.previewImageUrl);
@@ -625,6 +622,10 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
   );
   const visualState = mainlineNodeVisualState(mainlineFlags);
   const mainlineCanvasReadonly = mainlineFlags.isPresetManaged && !canAutoCommitOnGenerate;
+  // A vacant preset slot only indicates where a result will land. Its
+  // placeholder must not change the saved size or the eventual image fit.
+  const emptyPreset = mainlineFlags.isPresetManaged && !previewUrl && !isGenerating
+    && !generationError && !data.isSizeManuallyAdjusted && !albumExpanded;
   const cardToneClass = (() => {
     switch (visualState) {
       case 'preset_locked':
@@ -647,7 +648,7 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
     <div
       ref={albumRootRef}
       className="group relative h-full w-full overflow-visible"
-      style={{ width: resolvedWidth, height: resolvedHeight }}
+      style={emptyPreset ? { width: 272, height: 152 } : { width: resolvedWidth, height: resolvedHeight }}
     >
       <ReferenceValidationDialog issues={referenceErrors} open={referenceErrorsOpen} onClose={closeReferenceErrors} />
       {referenceErrors.length > 0 && (
@@ -711,15 +712,15 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
             className={NODE_HEADER_FLOATING_POSITION_CLASS}
             icon={<ImageIcon className="h-4 w-4" />}
             titleText={resolvedTitle}
+            toneClassName={selected ? "text-[rgb(var(--accent-rgb))]" : undefined}
             editable
             onTitleChange={(nextTitle) => updateNodeData(id, { displayName: nextTitle })}
           />
           {visiblePreviewUrl && naturalSize ? (
             <div
-              className="absolute -top-7 right-1 z-20 flex items-center gap-1 rounded-md border border-white/10 bg-black/55 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white/70 backdrop-blur-sm"
+              className={`${MEDIA_RESOLUTION_CLASS} ${selected ? '' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}
               title={t('node.imageNode.resolution')}
             >
-              <ImageIcon className="h-3 w-3 text-white/45" />
               {naturalSize.width}×{naturalSize.height}
             </div>
           ) : null}
@@ -760,7 +761,7 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
       )}
 
       <div
-        className={`relative flex h-full w-full items-center justify-center ${visiblePreviewUrl ? 'overflow-hidden' : 'overflow-visible'} rounded-[var(--node-radius)] ${visiblePreviewUrl ? CANVAS_NODE_MEDIA_FRAME_CLASS : 'border'} transition-colors ${visiblePreviewUrl ? CANVAS_NODE_PANEL_SURFACE_CLASS : CANVAS_NODE_INPUT_SURFACE_CLASS} ${cardToneClass} ${visiblePreviewUrl ? '' : CANVAS_NODE_INPUT_BODY_FRAME_CLASS} ${
+        className={`relative flex h-full w-full items-center justify-center ${visiblePreviewUrl ? 'overflow-hidden' : 'overflow-visible'} rounded-[var(--node-radius)] ${visiblePreviewUrl ? CANVAS_NODE_MEDIA_FRAME_CLASS : 'border'} transition-colors ${visiblePreviewUrl ? CANVAS_NODE_PANEL_SURFACE_CLASS : CANVAS_NODE_INPUT_SURFACE_CLASS} ${cardToneClass} ${
           // 画册展开时藏起节点本体的图片卡——半透明的画册容器盖不严，
           // 底下的主图会透出来叠在宫格头部。
           albumExpanded && hasAlbum ? 'invisible' : ''
@@ -861,24 +862,16 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
           // error banner shows — placeholder + upload affordances would clutter it.
           <div className="h-full w-full" />
         ) : (
-          <div className="flex h-full w-full items-center px-8 text-text-muted/55">
+          <div className="flex h-full w-full items-center justify-center text-text-dark/70">
             {isUploading ? (
               <div className="flex w-full flex-col items-center justify-center gap-2">
                 <Loader2 className="h-7 w-7 animate-spin opacity-70" />
                 <span className="text-[12px] leading-6">{t('node.imageGen.uploadingEllipsis')}</span>
               </div>
-            ) : isConnected ? (
-              // 已连线：不再显示文字 CTA，只在节点中间放一个图标（对齐 libtv）。
-              <div className="flex w-full items-center justify-center">
-                <ImageIcon className="h-9 w-9 text-text-muted/46" aria-hidden />
-              </div>
             ) : (
-              <>
-                <div className="flex min-h-0 flex-col justify-center gap-2 py-4">
-                  <div className="text-xs text-[var(--canvas-node-input-helper)]">
-                    {t('node.imageGen.emptyState.tryLabel')}
-                  </div>
-                  <div className="flex flex-col gap-0.5">
+              <div className="flex flex-col items-center gap-2">
+                <ImageIcon className="size-8 text-text-dark/35" aria-hidden />
+                {!isConnected && (
                   <button
                     type="button"
                     onClick={(event) => {
@@ -887,15 +880,13 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
                     }}
                     onPointerDown={(event) => event.stopPropagation()}
                     title={t('node.imageGen.emptyState.imageToImageTitle')}
-                    className="nodrag -mx-2 inline-flex items-center gap-3 rounded-lg px-2 py-2 text-sm text-text-dark transition-colors hover:bg-white/[0.08]"
+                    className={MEDIA_EMPTY_ACTION_CLASS}
                   >
                     <Upload className="h-4 w-4 text-text-muted/90" />
                     <span>{t('node.imageGen.emptyState.imageToImage')}</span>
                   </button>
-                  </div>
-                </div>
-                <ImageIcon className="ml-auto mr-20 h-9 w-9 text-text-muted/46" aria-hidden />
-              </>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1138,11 +1129,10 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
           ) : undefined}
           expanded={panelExpanded}
           onCollapse={() => setPanelExpanded(false)}
-          inlineClassName={`nodrag absolute left-1/2 z-10 flex -translate-x-1/2 flex-col rounded-[var(--node-radius)] ${CANVAS_NODE_OPS_PANEL_CLASS}`}
+          inlineClassName={`z-10 ${MEDIA_PANEL_CLASS}`}
           inlineStyle={{
             top: `calc(100% + ${OPERATIONS_PANEL_GAP}px)`,
-            height: panelHeight,
-            width: panelWidth,
+            width: MEDIA_PANEL_WIDTH,
           }}
           modalStyle={{
             width: `min(${OPERATIONS_PANEL_EXPANDED_MIN_WIDTH}px, 92vw)`,
@@ -1156,6 +1146,7 @@ export const ImageGenNode = memo(({ id, data, selected, width, height }: ImageGe
           />
           <ImageGenerationForm
             {...imageGenerationFormProps}
+            inline={!panelExpanded}
             onStylePickerOpenChange={setStylePickerOpen}
             onOpenAssetLibrary={() => setIsAssetLibraryOpen(true)}
             {...(opFormProps ?? {})}

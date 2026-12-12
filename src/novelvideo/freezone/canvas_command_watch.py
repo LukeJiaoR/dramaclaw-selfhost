@@ -14,7 +14,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import anyio
-from watchfiles import awatch
 
 from novelvideo.freezone.canvas_command_bridge import (
     BRIDGE_PENDING_TTL_SECONDS,
@@ -25,6 +24,7 @@ from novelvideo.freezone.canvas_command_bridge import (
     read_bridge_snapshot,
     touch_bridge_signal,
 )
+from novelvideo.freezone.canvas_signal_watch import watch_canvas_signals as awatch
 from novelvideo.utils.async_ops import run_sync_bounded
 
 logger = logging.getLogger(__name__)
@@ -257,8 +257,9 @@ class BridgeWatchHub:
                     debounce=150,
                     step=50,
                     rust_timeout=250,
-                    yield_on_timeout=True,
+                    signal_name="canvas_command.signal",
                     force_polling=False,
+                    yield_on_timeout=True,
                     watch_filter=lambda change, path: (
                         Path(path).name == "canvas_command.signal" or path.endswith(".pending.json")
                     ),

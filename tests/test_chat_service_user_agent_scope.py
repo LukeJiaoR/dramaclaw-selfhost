@@ -5961,7 +5961,8 @@ def test_freezone_prompt_allows_creative_ideation_canvas_framework_without_mainl
     assert "matching single-operation write tool" in prompt
     assert "successful same-turn frontend write result" in prompt
     assert "Validate" in prompt
-    assert "batch only for several ordinary non-workflow" in prompt
+    assert "ordinary edits without a dedicated tool" in prompt
+    assert "Use a standalone canvas_control command for undo, redo, fit_view" in prompt
     assert "freezone_prepare_workflow_plan_draft once" in prompt
     assert "not a Workflow catalog `skill_id`" in prompt
     assert "Do not ask for a second “创建并运行” confirmation" in prompt

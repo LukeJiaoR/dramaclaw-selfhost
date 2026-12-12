@@ -762,7 +762,18 @@ async def generate_freezone_audio_speech(
         if not model_name or model_name in LEGACY_PRESET_TTS_MODELS:
             model_name = DEFAULT_PRESET_TTS_MODEL
         voice_name = str(preset_voice or "Serena").strip() or "Serena"
-        if model_name == DEFAULT_PRESET_TTS_MODEL:
+        from novelvideo.model_providers.config import resolve
+
+        direct = None
+        if egress_context is None or (
+            type(egress_context) is TrustedEgressContext and egress_context.credential.source == "local"
+        ):
+            direct = resolve("tts", requested=model_name)
+        if direct:
+            model_name = direct.model
+            if voice_name == "Serena":
+                voice_name = "mimo_default" if direct.provider.protocol == "mimo_chat_audio" else "alloy"
+        if not direct and model_name == DEFAULT_PRESET_TTS_MODEL:
             await _write_edge_tts_speech(
                 output_path=output_path,
                 input_text=clean_text,
@@ -923,6 +934,10 @@ async def _write_newapi_audio_speech(
 
     import httpx
 
+    from novelvideo.model_providers.audio import request_speech
+    from novelvideo.model_providers.config import resolve
+
+    direct = None
     lease = None
     if egress_context is not None and type(egress_context) is not TrustedEgressContext:
         raise RuntimeError("ORG_EGRESS_DENIED")
@@ -956,7 +971,10 @@ async def _write_newapi_audio_speech(
     else:
         from novelvideo.config import get_newapi_runtime_credentials
 
-        key, resolved_base_url = get_newapi_runtime_credentials(
+        if api_key is None and base_url is None:
+            capability = "music" if "music_length_ms" in (metadata or {}) else "tts"
+            direct = resolve(capability, requested=model)
+        key, resolved_base_url = direct.credentials if direct else get_newapi_runtime_credentials(
             api_key_override=api_key,
             base_url_override=base_url,
         )
@@ -992,7 +1010,7 @@ async def _write_newapi_audio_speech(
             max_attempts = 1 if lease is not None else 3
             for attempt in range(max_attempts):
                 try:
-                    response = await client.post(
+                    response = await request_speech(client, direct, body) if direct else await client.post(
                         endpoint,
                         headers={
                             "Authorization": f"Bearer {key}",

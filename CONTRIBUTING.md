@@ -18,13 +18,8 @@
 
 ### 本地开发
 
-```bash
-git clone https://github.com/dramaclaw/dramaclaw.git
-cd dramaclaw
-uv sync
-cp .env.example .env      # 按文档配置模型网关
-uv run novelvideo api --port 8780
-```
+在仓库根目录运行 `./scripts/start-ce.sh`，看到 `Ready` 后打开 `http://127.0.0.1:5173`。
+安装前置工具、配置端口和验证启动参见[本地开发安装指南](docs/zh/getting-started/installation.md)。
 
 ### 流程
 

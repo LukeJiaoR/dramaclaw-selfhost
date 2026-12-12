@@ -31,6 +31,7 @@ let capturedOnConnectEnd:
   | ((event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => void)
   | null = null;
 let capturedReactFlowProps: Record<string, unknown> | null = null;
+const setCameraCenter = vi.hoisted(() => vi.fn());
 let capturedNodeSelect:
   | ((type: string, clientPosition?: { x: number; y: number }) => void)
   | null = null;
@@ -69,7 +70,7 @@ vi.mock("@xyflow/react", async () => {
       getZoom: () => 1,
       getInternalNode: () => null,
       screenToFlowPosition: ({ x, y }: { x: number; y: number }) => ({ x, y }),
-      setCenter: vi.fn(),
+      setCenter: setCameraCenter,
       setViewport: vi.fn(),
     }),
     useStoreApi: () => ({
@@ -192,10 +193,6 @@ vi.mock("@/features/canvas/ui/NodeSpawnPlusOverlay", () => ({
   NodeSpawnPlusOverlay: () => null,
 }));
 
-vi.mock("@/features/canvas/ui/CanvasContextMenu", () => ({
-  CanvasContextMenu: () => null,
-}));
-
 vi.mock("@/features/canvas/ui/NodeToolDialog", () => ({
   NodeToolDialog: () => null,
 }));
@@ -257,6 +254,46 @@ describe("Canvas manual skill connections", () => {
       ],
       [],
     );
+  });
+
+  it("offers the clicked node ID on right click and preserves the native editor menu", () => {
+    const { getByTestId, getByTitle, queryByTitle } = renderCanvas();
+    const openMenu = capturedReactFlowProps!.onNodeContextMenu as (
+      event: Partial<MouseEvent>, node: { id: string },
+    ) => void;
+    const rightClick = (target: Element) => {
+      const preventDefault = vi.fn();
+      act(() => openMenu({ target, clientX: 50, clientY: 50, preventDefault }, { id: "image" }));
+      return preventDefault;
+    };
+
+    const title = "nodeToolbar.copyNodeId";
+    expect(rightClick(document.createElement("textarea"))).not.toHaveBeenCalled();
+    expect(queryByTitle(title)).toBeNull();
+    expect(rightClick(getByTestId("react-flow"))).toHaveBeenCalled();
+    expect(getByTitle(title)).toHaveTextContent("image");
+    fireEvent.keyDown(getByTitle(title), { key: "Escape" });
+    expect(queryByTitle(title)).toBeNull();
+  });
+
+  it("frames the final bounds once and releases the camera after an Agent layout", async () => {
+    const { container } = renderCanvas();
+    const wrapper = container.querySelector<HTMLElement>(".dc-canvas")!;
+    vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+    setCameraCenter.mockClear();
+    act(() => {
+      useCanvasStore.getState().requestFocusNode("image", ["image", "skill"]);
+      useCanvasStore.getState().setNodePositions({ skill: { x: 1220, y: 0 } });
+    });
+    await waitFor(() => expect(setCameraCenter).toHaveBeenCalledTimes(1));
+    // The compact skill ends at x=1492. The original upload is taller (350).
+    const right = 1220 + 272;
+    expect(setCameraCenter).toHaveBeenCalledWith(
+      right / 2, 350 / 2, expect.objectContaining({ zoom: 800 * 0.82 / right }),
+    );
+    expect(useCanvasStore.getState().pendingFitNodeIds).toBeNull();
+    act(() => useCanvasStore.getState().setNodePositions({ skill: { x: 1230, y: 100 } }));
+    expect(setCameraCenter).toHaveBeenCalledTimes(1);
   });
 
   it("configures ReactFlow loose connection mode so image and skill input handles can be dragged from either side", async () => {
@@ -734,6 +771,28 @@ describe("Canvas node drag focus mode", () => {
 
     act(() => onSelectionDragStop?.());
     expect(document.body).not.toHaveClass("canvas-node-drag-focus");
+  });
+
+  it("does not record a move for a node removed before mouseup", async () => {
+    renderCanvas();
+    await waitFor(() => expect(capturedReactFlowProps).toBeTruthy());
+    const [node] = useCanvasStore.getState().nodes;
+    const start = capturedReactFlowProps?.onNodeDragStart as
+      (event: { altKey: boolean }, dragged: typeof node, nodes: (typeof node)[]) => void;
+    const change = capturedReactFlowProps?.onNodesChange as (changes: {
+      type: "position"; id: string; position: { x: number; y: number }; dragging: boolean;
+    }[]) => void;
+    const stop = capturedReactFlowProps?.onNodeDragStop as (event: object, dragged: typeof node) => void;
+
+    act(() => start({ altKey: false }, node, [node]));
+    act(() => useCanvasStore.getState().deleteNode(node.id));
+    const afterDeletion = useCanvasStore.getState().history;
+    act(() => {
+      change([{ type: "position", id: node.id, position: { x: 100, y: 100 }, dragging: false }]);
+      stop({}, node);
+    });
+    expect(useCanvasStore.getState().history).toBe(afterDeletion);
+    expect(useCanvasStore.getState().nodes.some((entry) => entry.id === node.id)).toBe(false);
   });
 });
 

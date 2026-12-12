@@ -21,6 +21,7 @@ import {
   defaultSceneOptimizeForModel, normalizeSceneOptimize,
 } from "./shared/videoGenerationOptions";
 import { useVideoContinuityMode } from "@/features/canvas/nodes/shared/useVideoContinuityMode";
+import { VideoAgentButton, VideoAgentRequestContext } from "@/features/canvas/nodes/shared/VideoAgentButton";
 import { ensureVideoContinuity, videoContinuitySources } from "@/features/canvas/application/videoContinuity";
 import { selectVideoModel } from "@/features/canvas/domain/catalogVideoModels";
 import { compileWorkflowNodePrompt } from "@/features/canvas/application/workflowRecipeRuntime";
@@ -29,6 +30,7 @@ import { selectNodeExclusively } from "@/features/canvas/application/nodeSelecti
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -194,6 +196,8 @@ import {
   CANVAS_NODE_INPUT_BODY_FRAME_CLASS,
   CANVAS_NODE_INPUT_BODY_SELECTED_FRAME_CLASS,
   CANVAS_NODE_INPUT_SURFACE_CLASS,
+  MEDIA_EMPTY_ACTION_CLASS,
+  MEDIA_RESOLUTION_CLASS,
   CANVAS_NODE_MEDIA_FRAME_CLASS,
   CANVAS_NODE_PANEL_SURFACE_CLASS,
   CANVAS_NODE_TOOLBAR_PILL_CLASS,
@@ -237,6 +241,7 @@ import {
 import { useFreezoneVideoCameraTemplates } from "@/features/canvas/hooks/useFreezoneVideoCameraTemplates";
 import { useFreezoneVideoModels } from "@/features/canvas/hooks/useFreezoneVideoModels";
 import { useCanvasStore, useIsBoxSelecting } from "@/stores/canvasStore";
+import { canvasIncomingEdges, canvasNodesById } from "../core/graphLookup";
 import { ReferenceValidationDialog, matchesReference, referenceIssueName, type ReferenceIssue } from "./shared/ReferenceValidationDialog";
 import { useCanvasPickStore } from "@/stores/canvasPickStore";
 import { commitVideoPickToNode } from "@/features/canvas/application/videoBreakdownLanding";
@@ -308,12 +313,7 @@ const MAX_HEIGHT = 1000;
 const IMAGE_GEN_NODE_WIDTH = 580;
 const IMAGE_GEN_NODE_HEIGHT = 360;
 
-// 与图片节点同理：参考素材那一行落地后，提示词的可写高度被压得偏小，往上加一截。
-export const OPERATIONS_PANEL_HEIGHT = 328;
 export const OPERATIONS_PANEL_GAP = 12;
-// Extend the ops panel beyond the node's left/right edges so the textarea +
-// chips have more room than the video frame itself.
-export const OPERATIONS_PANEL_OVERHANG = 120;
 
 // 空态 CTA 的图标 + 文案：具体展示哪几个模式由 `videoEmptyStateCtaModes(modelId)`
 // 按模型能力决定（见 shared/videoModelCapabilities.ts），这里只负责「模式 → 外观」。
@@ -565,6 +565,7 @@ function resolveDroppedVideoFile(event: DragEvent<HTMLElement>): File | null {
 export const VideoNode = memo(
   ({ id, data, selected, width, height }: VideoNodeProps) => {
     const { t } = useTranslation();
+    const askVideoAgent = useContext(VideoAgentRequestContext);
     const updateNodeInternals = useUpdateNodeInternals();
     const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
     // 故事片段「播放器形态」:故事组内的视频节点默认收起画布编辑 chrome,
@@ -873,7 +874,7 @@ export const VideoNode = memo(
     // so dragging unrelated nodes doesn't re-render this node. See useUpstreamGraph.
     // 节点被连线（存在入边）后：隐藏「试试」CTA，只在节点中间显示一个图标（对齐 libtv）。
     const isConnected = useCanvasStore((state) =>
-      state.edges.some((edge) => edge.target === id)
+      canvasIncomingEdges(state.edges, id).length > 0
     );
     const referenceImages = useMemo(() => {
       const upstream = sortUpstreamByReferenceOrder(
@@ -986,7 +987,7 @@ export const VideoNode = memo(
     // 删尾帧边时，旧副本会让被剥掉的 [FMV自动承接] 段复活（体感为“连线没了但文字还
     // 在，再切换一次才消失”）。与上游订阅同源订阅 store ⇒ 同一次渲染读到同一快照。
     const storePromptForMentionSync = useCanvasStore((state) => {
-      const node = state.nodes.find((candidate) => candidate.id === id);
+      const node = canvasNodesById(state.nodes).get(id);
       return typeof node?.data.prompt === "string" ? (node.data.prompt as string) : "";
     });
     useReferenceMentionSync(
@@ -1204,9 +1205,9 @@ export const VideoNode = memo(
       MIN_HEIGHT,
       Math.round(height ?? DEFAULT_HEIGHT),
     );
-    // 收起态浮动面板固定基础尺寸；放大用居中弹窗（见下方 OperationPanelShell）。
     const [panelExpanded, setPanelExpanded] = useState(false);
-    const panelOverhang = OPERATIONS_PANEL_OVERHANG;
+    // 剪辑和续写轨道需要为逐帧预览保留额外宽度。
+    const timelineOverhang = 120;
 
     // ── 叠卡画册（count > 1 的一组生成结果，与图片节点同构）──
     // 收拢时主视频后探出 N-1 张卡片边；hover 出现右上角数量徽标，点开展开成
@@ -2847,6 +2848,7 @@ export const VideoNode = memo(
               className={NODE_HEADER_FLOATING_POSITION_CLASS}
               icon={<VideoIcon className="h-4 w-4" />}
               titleText={resolvedTitle}
+              toneClassName={selected ? "text-[rgb(var(--accent-rgb))]" : undefined}
               editable
               onTitleChange={(nextTitle) =>
                 updateNodeData(id, { displayName: nextTitle })
@@ -2860,10 +2862,9 @@ export const VideoNode = memo(
             data.widthPx > 0 &&
             data.heightPx > 0 ? (
               <div
-                className="absolute -top-7 right-1 z-20 flex items-center gap-1 rounded-md border border-white/10 bg-black/55 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white/70 backdrop-blur-sm"
+                className={`${MEDIA_RESOLUTION_CLASS} ${selected ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
                 title={t("node.videoNode.resolution")}
               >
-                <VideoIcon className="h-3 w-3 text-white/45" />
                 {data.widthPx}×{data.heightPx}
               </div>
             ) : null}
@@ -3157,20 +3158,12 @@ export const VideoNode = memo(
                 )}
               </div>
             </div>
-          ) : isConnected ? (
-            // 已连线：不再显示文字 CTA，只在节点中间放一个图标（对齐 libtv）。
-            <div className="flex h-full w-full items-center justify-center">
-              <Play className="h-9 w-9 text-text-muted/46" />
-            </div>
           ) : (
-            <div className="flex h-full w-full items-center px-8">
-              {/* 空态（无入边）才走到这里。CTA 完全按媒体模型目录的 supportedModes
-                  决定；目录尚未加载时才使用模型族兜底，避免展示后端会拒绝的入口。 */}
-              <div className="flex min-h-0 flex-col justify-center gap-2 py-4">
-                <div className="text-xs text-[var(--canvas-node-input-helper)]">
-                  {t("node.videoNode.emptyState.tryLabel")}
-                </div>
-                <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col items-center gap-2 px-3">
+              <Play className="size-8 text-text-dark/35" aria-hidden />
+              {!isConnected && (
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                  {askVideoAgent && !showVideoOpsPanel && <VideoAgentButton nodeId={id} />}
                   {videoEmptyStateCtaModes(selectedVideoModel).map((mode) => {
                     const { Icon, labelKey } = VIDEO_EMPTY_STATE_CTA_META[mode];
                     return (
@@ -3181,7 +3174,7 @@ export const VideoNode = memo(
                           event.stopPropagation();
                           spawnFrameUploads(mode);
                         }}
-                        className="nodrag -mx-2 inline-flex items-center gap-3 rounded-lg px-2 py-2 text-sm text-text-dark transition-colors hover:bg-white/[0.08]"
+                        className={MEDIA_EMPTY_ACTION_CLASS}
                       >
                         <Icon className="h-4 w-4 text-text-muted/90" />
                         <span>{t(labelKey)}</span>
@@ -3189,8 +3182,7 @@ export const VideoNode = memo(
                     );
                   })}
                 </div>
-              </div>
-              <Play className="ml-auto mr-20 h-9 w-9 text-text-muted/46" />
+              )}
             </div>
           )}
 
@@ -3217,6 +3209,7 @@ export const VideoNode = memo(
             !isCropMode &&
             !subtitleEraseMode && (
               <VideoPlayerControls
+                pinned={Boolean(selected || isStoryClip)}
                 videoEl={videoEl}
                 isCapturingFrame={isCapturingFrame}
                 onCapture={handleCaptureFrame}
@@ -3437,11 +3430,11 @@ export const VideoNode = memo(
           <div
             // 剪辑条宽度由素材时长决定（见 VideoClipPanel 的 trackMinWidth），
             // 所以这里不能锁死 left-0/right-0：用 w-max 让面板自己顶开，居中挂在
-            // 节点下方，再用 min-width 兜到和操作面板同宽（两边各外挑一截）。
+            // 节点下方，两边各留出一段轨道空间。
             className="absolute left-1/2 z-10 flex w-max -translate-x-1/2 flex-col gap-1"
             style={{
               top: `calc(100% + ${OPERATIONS_PANEL_GAP}px)`,
-              minWidth: `calc(100% + ${panelOverhang * 2}px)`,
+              minWidth: `calc(100% + ${timelineOverhang * 2}px)`,
             }}
           >
             <VideoClipPanel
@@ -3501,11 +3494,11 @@ export const VideoNode = memo(
           !albumExpanded && (
           <div
             // 与剪辑条同一套定位：宽度由素材时长决定，所以用 w-max 让它自己顶开，
-            // 居中挂在节点下方，再用 min-width 兜到跟操作面板一样宽。
+            // 居中挂在节点下方，两边各留出一段轨道空间。
             className="absolute left-1/2 z-10 flex w-max -translate-x-1/2 flex-col gap-1"
             style={{
               top: `calc(100% + ${OPERATIONS_PANEL_GAP}px)`,
-              minWidth: `calc(100% + ${panelOverhang * 2}px)`,
+              minWidth: `calc(100% + ${timelineOverhang * 2}px)`,
             }}
           >
             <VideoExtendPanel
@@ -3637,6 +3630,7 @@ export type ReferenceMediaItem =
 // 不做自动隐藏，避免画布上看不到「这个视频还能控制」。
 
 interface VideoPlayerControlsProps {
+  pinned: boolean;
   videoEl: HTMLVideoElement | null;
   isCapturingFrame: boolean;
   onCapture: (mode: "first" | "last" | "current") => void;
@@ -3653,6 +3647,7 @@ function formatTime(seconds: number): string {
 }
 
 function VideoPlayerControls({
+  pinned,
   videoEl,
   isCapturingFrame,
   onCapture,
@@ -3729,7 +3724,9 @@ function VideoPlayerControls({
 
   return (
     <div
-      className="nodrag absolute bottom-0 left-0 z-20 flex items-center gap-2.5 bg-gradient-to-t from-black/75 via-black/45 to-transparent px-3 pb-2 pt-6 text-text-dark"
+      className={`nodrag absolute bottom-0 left-0 z-20 flex items-center gap-2.5 bg-gradient-to-t from-black/75 via-black/45 to-transparent px-3 pb-2 pt-6 text-white transition-opacity duration-[var(--duration-fast)] motion-reduce:transition-none ${
+        pinned || isPlaying || isHoveringFrame ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+      }`}
       style={{ right: `${rightInsetPercent}%` }}
     >
       <button
@@ -3739,7 +3736,7 @@ function VideoPlayerControls({
           event.stopPropagation();
           togglePlay();
         }}
-        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-dark/90 transition-colors hover:bg-white/[0.12] hover:text-text-dark"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-white/90 transition-colors hover:bg-white/[0.12] hover:text-white"
         title={
           isPlaying
             ? t("node.videoNode.player.pause")
@@ -3753,7 +3750,7 @@ function VideoPlayerControls({
         )}
       </button>
 
-      <span className="shrink-0 text-[11px] tabular-nums text-text-dark/85">
+      <span className="shrink-0 text-xs tabular-nums text-white/85">
         {formatTime(currentTime)}
       </span>
 
@@ -3769,14 +3766,14 @@ function VideoPlayerControls({
         style={{ background: sliderBg }}
       />
 
-      <span className="shrink-0 text-[11px] tabular-nums text-text-dark/85">
+      <span className="shrink-0 text-xs tabular-nums text-white/85">
         {formatTime(duration)}
       </span>
 
       <button
         type="button"
         onClick={toggleMute}
-        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-dark/90 transition-colors hover:bg-white/[0.12] hover:text-text-dark"
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-white/90 transition-colors hover:bg-white/[0.12] hover:text-white"
         title={
           isMuted
             ? t("node.videoNode.player.unmute")
@@ -3803,7 +3800,7 @@ function VideoPlayerControls({
           className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
             isCapturingFrame
               ? "cursor-not-allowed text-text-muted/60"
-              : "text-text-dark/90 hover:bg-white/[0.12] hover:text-text-dark"
+              : "text-white/90 hover:bg-white/[0.12] hover:text-white"
           }`}
         >
           {isCapturingFrame ? (
@@ -3818,14 +3815,14 @@ function VideoPlayerControls({
             <button
               type="button"
               onClick={() => onCapture("first")}
-              className="whitespace-nowrap rounded-md px-3 py-1.5 text-left text-text-dark transition-colors hover:bg-white/[0.08]"
+              className="whitespace-nowrap rounded-md px-3 py-1.5 text-left text-white transition-colors hover:bg-white/[0.08]"
             >
               {t("node.videoNode.frame.captureFirst")}
             </button>
             <button
               type="button"
               onClick={() => onCapture("last")}
-              className="whitespace-nowrap rounded-md px-3 py-1.5 text-left text-text-dark transition-colors hover:bg-white/[0.08]"
+              className="whitespace-nowrap rounded-md px-3 py-1.5 text-left text-white transition-colors hover:bg-white/[0.08]"
             >
               {t("node.videoNode.frame.captureLast")}
             </button>

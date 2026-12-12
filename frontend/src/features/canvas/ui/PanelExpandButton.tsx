@@ -3,8 +3,6 @@
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { CANVAS_NODE_INPUT_SURFACE_CLASS } from '@/features/canvas/ui/nodeFrameStyles';
-
 interface PanelExpandButtonProps {
   expanded: boolean;
   onToggle: () => void;
@@ -33,7 +31,7 @@ export function PanelExpandButton({ expanded, onToggle, className }: PanelExpand
       }}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
-      className={`nodrag flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${CANVAS_NODE_INPUT_SURFACE_CLASS} text-text-muted transition-colors hover:bg-white/[0.1] hover:text-text-dark ${className ?? ''}`}
+      className={`nodrag flex size-7 shrink-0 items-center justify-center rounded-full text-text-dark/75 transition-colors hover:bg-text-dark/[0.07] hover:text-text-dark focus-visible:ring-2 focus-visible:ring-[rgb(var(--accent-rgb))] ${className ?? ''}`}
     >
       {expanded ? (
         <Minimize2 className="h-3.5 w-3.5" />

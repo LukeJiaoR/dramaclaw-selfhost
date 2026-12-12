@@ -94,7 +94,7 @@ describe('image node form localization', () => {
     expect(screen.getByText('Asset library')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Camera' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Generate' })).toBeInTheDocument();
-    expect(screen.getByTitle('Copy node ID')).toHaveTextContent('Node ID');
+    expect(screen.getByTitle('Copy node ID')).toHaveTextContent('Copy node ID');
     expect(screen.getByRole('textbox', { name: 'Prompt' })).toHaveAttribute(
       'placeholder', 'Upstream content is wired in — add more prompt detail…',
     );

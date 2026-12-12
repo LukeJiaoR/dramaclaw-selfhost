@@ -234,6 +234,11 @@ def resolve_model_config(
     from novelvideo.config import get_newapi_runtime_credentials
     from novelvideo.model_gateway_settings import get_effective_llm_config
 
+    from novelvideo.model_providers.config import resolve_text
+
+    target = resolve_text("STAGING_PROP_MODEL", str(request.get("model") or ""))
+    if target:
+        return target.model, *target.credentials
     llm_config = get_effective_llm_config()
     if llm_config.is_brainclaw and llm_config.api_key:
         return "brainclaw", llm_config.api_key, llm_config.base_url

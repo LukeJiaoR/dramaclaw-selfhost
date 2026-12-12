@@ -4,8 +4,8 @@ import { useFreezoneVideoModels } from "../hooks/useFreezoneVideoModels";
 import { CreditCostInline } from "@/components/credit-cost-inline";
 import { useGenerationCreditCost } from "@/lib/queries/generation-credit-cost";
 import { BillingRuleNotConfiguredError } from "@/lib/api-errors";
-import { UiChipButton } from "@/components/ui";
-import { TOOLBAR_TEXT_BUTTON_CLASS } from "./nodeToolbarStyles";
+import { DropdownMenuItem } from "@/components/shadcn/dropdown-menu";
+import { TOOLBAR_MENU_ITEM_CLASS } from "./nodeToolbarStyles";
 import { NodeToolbar, Position } from "@xyflow/react";
 import { ZoomScaledToolbar } from "./ZoomScaledToolbar";
 import { NODE_TOOLBAR_CLASS } from "./nodeToolbarConfig";
@@ -65,17 +65,14 @@ export function ImageDerivedActions({
   return (
     <>
       {(["svg", "gif"] as const).map((kind) => (
-        <UiChipButton
+        <DropdownMenuItem
           key={kind}
-          className={TOOLBAR_TEXT_BUTTON_CLASS}
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpen(node.id, kind);
-          }}
+          className={TOOLBAR_MENU_ITEM_CLASS}
+          onSelect={() => onOpen(node.id, kind)}
         >
           {kind === "svg" ? <Shapes size={14} /> : <Film size={14} />}
           {kind === "svg" ? t('canvas.derivedMedia.vector') : t('canvas.derivedMedia.animated')}
-        </UiChipButton>
+        </DropdownMenuItem>
       ))}
     </>
   );

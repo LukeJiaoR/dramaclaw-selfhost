@@ -1,7 +1,7 @@
 """Guards for how the DramaClaw MCP server publishes the two canvas command tools.
 
 ``freezone_emit_canvas_command`` and ``freezone_validate_canvas_commands`` validate each
-command against an 18-branch ``oneOf`` in the plugin registry. Published as is, that
+command against a ``oneOf`` in the plugin registry. Published as is, that
 schema is about twice Codex's default ``tool_input_schema_max_bytes`` (5000). Codex then
 strips every description and, still over budget, collapses all nested structure, so the
 model would see ``commands`` with no fields at all. The server therefore publishes a flat
@@ -108,9 +108,14 @@ VALID_COMMANDS: dict[str, dict[str, Any]] = {
     },
     "layout_nodes": {"type": "layout_nodes", "mode": "grid", "node_ids": ["n1", "n2"]},
     "group_nodes": {"type": "group_nodes", "node_ids": ["n1", "n2"], "label": "Group"},
+    "duplicate_nodes": {"type": "duplicate_nodes", "node_ids": ["n1"]},
+    "ungroup_nodes": {"type": "ungroup_nodes", "node_ids": ["g1"]},
+    "reparent_nodes": {"type": "reparent_nodes", "node_ids": ["n1"], "group_id": "g1"},
+    "resize_node": {"type": "resize_node", "node_id": "n1", "width": 600, "height": 380},
     "move_nodes_to": {"type": "move_nodes", "positions": {"n1": {"x": 1, "y": 2}}},
     "move_nodes_by": {"type": "move_nodes", "deltas": {"n1": {"x": 1, "y": 2}}},
     "select_nodes": {"type": "select_nodes", "node_ids": ["n1"], "focus": True},
+    "canvas_control": {"type": "canvas_control", "action": "fit_view"},
     "run_node_action": {
         "type": "run_node_action",
         "node_id": "n1",

@@ -37,11 +37,17 @@ import '@xyflow/react/dist/style.css';
 
 import { useShallow } from 'zustand/react/shallow';
 import { canvasNodesById } from './core/graphLookup';
+import {
+  CANVAS_DEFAULT_EDGE_TYPE,
+  CanvasDragPreviewContext,
+  createCanvasDragPreview,
+} from './application/canvasDragPreview';
 
 import { CreditDisplayHiddenProvider } from '@/components/credits/credit-visual';
 import { isCeRuntime } from '@/lib/runtime-config';
 import { resolveAbsolutePosition, useCanvasStore } from '@/stores/canvasStore';
 import { useAppStore } from '@/stores/app-store';
+import { useSettingsStore } from '@/stores/settingsStore';
 import { getSkillRegistry } from '@/api/skills';
 import { SKILL_SCHEMA_VERSION, type SkillDefinition } from '@/features/freezone/context/skillRoles';
 import { translateSkillName } from '@/features/freezone/context/skillI18n';
@@ -128,7 +134,7 @@ import { nodeTypes as canvasNodeTypes } from './nodes';
 import { edgeTypes as canvasEdgeTypes } from './edges';
 import { NodeSelectionMenu } from './NodeSelectionMenu';
 import { isNodeStoryClip } from './story/storySelectors';
-import { storyReferenceVisibleEdges } from './story/storyReferenceVisibility';
+import { storyReferenceDimmedTargets, storyReferenceVisibleEdges } from './story/storyReferenceVisibility';
 import { CanvasPickBanner } from './ui/CanvasPickBanner';
 import { SelectedNodeOverlay } from './ui/SelectedNodeOverlay';
 import { LightEditorCanvasOverlay } from './ui/LightEditorCanvasOverlay';
@@ -167,6 +173,7 @@ import {
   type SnapAlignDragSession,
 } from './snap-align/resolveSnapAlignDrag';
 import { computeAutoLayout } from './application/autoLayout';
+import { selectionCamera } from './core/selection';
 import { StoryPlayerOverlay } from '@/components/canvas/StoryPlayerOverlay';
 import { StoryGroupToolbar } from './ui/StoryGroupToolbar';
 import { StoryVariablesPanel } from '@/components/canvas/StoryVariablesPanel';
@@ -180,7 +187,7 @@ import {
 } from './application/crossProjectAssets';
 
 const DEFAULT_VIEWPORT: Viewport = { x: 0, y: 0, zoom: 1 };
-const DEFAULT_EDGE_OPTIONS = { type: 'disconnectableEdge' };
+const DEFAULT_EDGE_OPTIONS = { type: CANVAS_DEFAULT_EDGE_TYPE };
 const REACT_FLOW_PRO_OPTIONS = { hideAttribution: true };
 const CANVAS_NODE_DRAG_FOCUS_CLASS = 'canvas-node-drag-focus';
 // 节点的 click 容差必须与拖拽阈值一致（屏幕像素）：小于它会留下「click 被吞、
@@ -781,6 +788,7 @@ export function Canvas({
   const { t } = useTranslation();
   const reactFlowInstance = useReactFlow();
   const reactFlowStore = useStoreApi();
+  const nodeDragPreview = useMemo(() => createCanvasDragPreview(reactFlowStore), [reactFlowStore]);
   const nodeTypes = useMemo(() => canvasNodeTypes, []);
   const edgeTypes = useMemo(() => canvasEdgeTypes, []);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -893,6 +901,7 @@ export function Canvas({
 
   const [showNodeMenu, setShowNodeMenu] = useState(false);
   const [isNodeDragFocusActive, setIsNodeDragFocusActive] = useState(false);
+  const activeNodeDragRef = useRef<{ controlled: boolean; cancelled: boolean } | null>(null);
   const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
   const [flowPosition, setFlowPosition] = useState({ x: 0, y: 0 });
   const [pendingNodePlacement, setPendingNodePlacement] =
@@ -921,6 +930,7 @@ export function Canvas({
     canUndo: boolean;
     canRedo: boolean;
     canPaste: boolean;
+    nodeId?: string;
     storyNodeId?: string;
   } | null>(null);
   const [previewConnectionVisual, setPreviewConnectionVisual] =
@@ -967,6 +977,7 @@ export function Canvas({
   }, [clearHoveredNodeTimer]);
 
   const enterNodeDragFocus = useCallback(() => {
+    activeNodeDragRef.current = { controlled: false, cancelled: false };
     document.body.classList.add(CANVAS_NODE_DRAG_FOCUS_CLASS);
     setIsNodeDragFocusActive(true);
     clearHoveredNodeTimer();
@@ -976,13 +987,20 @@ export function Canvas({
     setContextMenu(null);
   }, [clearHoveredNodeTimer, setHoveredNodeId]);
 
-  const exitNodeDragFocus = useCallback(() => {
+  const clearNodeDragFocus = useCallback(() => {
     document.body.classList.remove(CANVAS_NODE_DRAG_FOCUS_CLASS);
     setIsNodeDragFocusActive(false);
   }, []);
 
+  const exitNodeDragFocus = useCallback(() => {
+    activeNodeDragRef.current = null;
+    nodeDragPreview.cancel();
+    clearNodeDragFocus();
+  }, [clearNodeDragFocus, nodeDragPreview]);
+
   const handleNodeMouseEnter = useCallback(
     (_event: ReactMouseEvent, node: CanvasNode) => {
+      if (activeNodeDragRef.current && !activeNodeDragRef.current.cancelled) return;
       clearHoveredNodeTimer();
       setHoveredNodeId(node.id);
     },
@@ -990,10 +1008,12 @@ export function Canvas({
   );
 
   const handleNodeMouseLeave = useCallback(() => {
+    if (activeNodeDragRef.current && !activeNodeDragRef.current.cancelled) return;
     scheduleHoveredNodeClear();
   }, [scheduleHoveredNodeClear]);
 
   const handleCanvasPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (activeNodeDragRef.current && !activeNodeDragRef.current.cancelled) return;
     const wrapperElement = wrapperRef.current;
     if (!wrapperElement) {
       return;
@@ -1060,6 +1080,50 @@ export function Canvas({
   // 单节点拖动期间其它节点不动：缓存绝对坐标索引、父级坐标偏移和磁滞锁，避免每帧
   // 重扫节点，也保证组内相对坐标能正确换算到统一 Flow 坐标系。
   const snapAlignSessionRef = useRef<SnapAlignDragSession | null>(null);
+  useEffect(() => {
+    let timer: number | null = null;
+    const disconnectPreview = nodeDragPreview.connect();
+    const clearSnap = () => {
+      snapAlignSessionRef.current = null;
+      useSnapAlignStore.getState().clearGuides();
+    };
+    const cancelPreview = (event: Event) => {
+      if (event.type === 'blur' && event.target !== window) return;
+      if (event.type === 'keydown' && (event as KeyboardEvent).key !== 'Escape') return;
+      const active = activeNodeDragRef.current;
+      if (!active || !nodeDragPreview.hasPending()) return;
+      // D3 may still deliver a final position (touchcancel counts as an end).
+      active.cancelled = true;
+      nodeDragPreview.cancel();
+      groupFitDragRef.current = null;
+      clearSnap();
+      clearNodeDragFocus();
+    };
+    const onRelease = () => {
+      const active = activeNodeDragRef.current;
+      if (active === null) return;
+      if (timer !== null) window.clearTimeout(timer);
+      // D3 skips its drag-end callback if the node was deleted or a second
+      // touch aborted the gesture. Normal releases commit synchronously.
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (activeNodeDragRef.current !== active) return;
+        clearSnap();
+        exitNodeDragFocus();
+      }, 0);
+    };
+    const releases = ['mouseup', 'touchend', 'touchcancel'] as const;
+    const cancellations = ['touchcancel', 'blur', 'keydown'] as const;
+    for (const event of releases) window.addEventListener(event, onRelease, true);
+    for (const event of cancellations) window.addEventListener(event, cancelPreview, true);
+    return () => {
+      disconnectPreview();
+      for (const event of releases) window.removeEventListener(event, onRelease, true);
+      for (const event of cancellations) window.removeEventListener(event, cancelPreview, true);
+      if (timer !== null) window.clearTimeout(timer);
+      nodeDragPreview.cancel();
+    };
+  }, [clearNodeDragFocus, exitNodeDragFocus, nodeDragPreview]);
   const marqueeSelectionRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -1168,6 +1232,7 @@ export function Canvas({
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const selectedNodeId = useCanvasStore((state) => state.selectedNodeId);
   const pendingFocusNodeId = useCanvasStore((state) => state.pendingFocusNodeId);
+  const pendingFitNodeIds = useCanvasStore((state) => state.pendingFitNodeIds);
   const clearPendingFocus = useCanvasStore((state) => state.clearPendingFocus);
   const requestFocusNode = useCanvasStore((state) => state.requestFocusNode);
   const deleteEdge = useCanvasStore((state) => state.deleteEdge);
@@ -1219,9 +1284,12 @@ export function Canvas({
   }, [nodes, placementConfirmNodeId]);
 
   // 影游素材线按端点选中状态显示；隐藏仅用于渲染，不写回画布关系。
+  const dimmedReferenceTargets = useCanvasStore(
+    useShallow((state) => storyReferenceDimmedTargets(state.nodes)),
+  );
   const renderedEdges = useMemo(
-    () => storyReferenceVisibleEdges(nodes, edges, edgesHidden),
-    [nodes, edges, edgesHidden],
+    () => storyReferenceVisibleEdges(dimmedReferenceTargets, edges, edgesHidden),
+    [dimmedReferenceTargets, edges, edgesHidden],
   );
 
   const clearMarqueeSelection = useCallback(() => {
@@ -1320,6 +1388,16 @@ export function Canvas({
     };
   }, [openToolDialog, closeToolDialog]);
 
+  useEffect(() => canvasEventBus.subscribe('freezone/canvas-view', ({ action, projectId: targetProject, canvasId: targetCanvas, accept }) => {
+    if (suspendedRef.current || (targetProject && targetProject !== projectId) || (targetCanvas && targetCanvas !== canvasId)) return;
+    const transition = action === 'fit_view'
+      ? reactFlowInstance.fitView({ padding: 0.2, duration: 200 })
+      : action === 'zoom_in'
+        ? reactFlowInstance.zoomIn({ duration: 180 })
+        : reactFlowInstance.zoomOut({ duration: 180 });
+    accept(transition);
+  }), [reactFlowInstance, projectId, canvasId]);
+
   useEffect(() => {
     isRestoringCanvasRef.current = true;
     if (useCanvasStore.getState().nodes.length === 0) {
@@ -1404,11 +1482,33 @@ export function Canvas({
     }
   }, [nodesInitialized, nodes, reactFlowInstance]);
 
+  // Wait for the command executor's measured layout pass. Read the final positions
+  // once, so subsequent manual pans and resizes never trigger another camera move.
+  useEffect(() => {
+    if (!pendingFitNodeIds) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const current = useCanvasStore.getState();
+        if (current.pendingFitNodeIds !== pendingFitNodeIds) return;
+        const viewport = wrapperRef.current?.getBoundingClientRect();
+        const camera = viewport && selectionCamera(current.nodes, pendingFitNodeIds, viewport);
+        if (camera && !suspendedRef.current) {
+          reactFlowInstance.setCenter(camera.x, camera.y, {
+            zoom: camera.zoom,
+            duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 320,
+          });
+        }
+        clearPendingFocus();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingFitNodeIds, reactFlowInstance, clearPendingFocus]);
+
   // 处理外部（左侧资源面板等）发起的「聚焦节点」请求：
   // setCenter 到节点中心，并保留当前 zoom（让用户能看清新加进来的资源）。
   // 节点刚 add 完时 measured 还没到，回退到 DEFAULT_NODE_WIDTH / 240 估算。
   useEffect(() => {
-    if (!pendingFocusNodeId) return;
+    if (!pendingFocusNodeId || pendingFitNodeIds) return;
     const target = nodes.find((node) => node.id === pendingFocusNodeId);
     if (!target) {
       clearPendingFocus();
@@ -1432,7 +1532,7 @@ export function Canvas({
       duration: 320,
     });
     clearPendingFocus();
-  }, [pendingFocusNodeId, nodes, reactFlowInstance, clearPendingFocus]);
+  }, [pendingFocusNodeId, pendingFitNodeIds, nodes, reactFlowInstance, clearPendingFocus]);
 
   // 低缩放档（10% 之类）下新节点在屏幕上只有几十像素、深色面板贴深色背景，
   // 创建成功也近乎不可见，用户会以为「没创建上」。所有「凭空新建节点」的入口
@@ -1684,9 +1784,15 @@ export function Canvas({
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<CanvasNode>[]) => {
-      // 拖拽时 applyNodeChanges 每帧重建 nodes 数组。这里只在事件回调里「读一次」当前快照,
-      // 不把 nodes 列进依赖,避免该回调每帧重建、进而打穿下游 memo。
-      const nodes = useCanvasStore.getState().nodes;
+      const activeDrag = activeNodeDragRef.current;
+      const { nodes, activeOverlayNodeId, activeLightEditorNodeId } = useCanvasStore.getState();
+      if (activeDrag?.cancelled) {
+        changes = changes.filter((change) => change.type !== 'position' || change.dragging === undefined);
+      } else if (activeDrag && changes.some((change) => change.type === 'position' && change.dragging === false)) {
+        // A node removed during the gesture can still be in D3's final batch.
+        const byId = canvasNodesById(nodes);
+        changes = changes.filter((change) => change.type !== 'position' || byId.has(change.id));
+      }
       const unlockedChanges = changes.some((change) => change.type === 'remove')
         ? changes.filter((change) => {
           if (change.type !== 'remove') return true;
@@ -1697,6 +1803,12 @@ export function Canvas({
       if (unlockedChanges.length === 0) {
         return;
       }
+      const hasDragMove = unlockedChanges.some((change) =>
+        change.type === 'position' && change.dragging === true,
+      );
+      const hasDragEnd = unlockedChanges.some((change) =>
+        change.type === 'position' && change.dragging === false,
+      );
       // 吸附对齐：仅在用户启用、且只有一个节点正在被拖动时介入；结束帧也要沿用
       // 活动会话，否则 React Flow 的原始 pointer 坐标会覆盖已经吸附的最终位置。
       // 多选拖动暂不做吸附 —— 各节点单独算 snap delta 会导致它们之间出现错位。
@@ -1749,20 +1861,23 @@ export function Canvas({
           useSnapAlignStore.getState().clearGuides();
         }
       }
+      if (hasDragMove && activeDrag && !activeDrag.controlled) {
+        if (
+          !altDragCopyRef.current &&
+          !linkedDragRef.current &&
+          useSettingsStore.getState().canvasEdgeRoutingMode !== 'smartOrthogonal' &&
+          nodeDragPreview.move(effectiveChanges, !minimapVisible && !activeOverlayNodeId && !activeLightEditorNodeId)
+        ) {
+          return;
+        }
+        activeDrag.controlled = true;
+        nodeDragPreview.cancel();
+      }
+      // Drop transient offsets before the controlled graph adopts the final
+      // coordinates. The store records this single move in undo history.
+      if (hasDragEnd) nodeDragPreview.commit();
       applyNodesChange(effectiveChanges);
 
-      const hasDragMove = unlockedChanges.some(
-        (change) =>
-          change.type === 'position' &&
-          'dragging' in change &&
-          Boolean(change.dragging)
-      );
-      const hasDragEnd = unlockedChanges.some(
-        (change) =>
-          change.type === 'position' &&
-          'dragging' in change &&
-          change.dragging === false
-      );
       const hasResizeMove = unlockedChanges.some(
         (change) =>
           change.type === 'dimensions' &&
@@ -1789,7 +1904,7 @@ export function Canvas({
 
       scheduleCanvasPersist();
     },
-    [applyNodesChange, reactFlowInstance, scheduleCanvasPersist]
+    [applyNodesChange, minimapVisible, nodeDragPreview, reactFlowInstance, scheduleCanvasPersist]
   );
 
   const handleEdgesChange = useCallback(
@@ -2323,8 +2438,7 @@ export function Canvas({
 
   const handleNodeContextMenu = useCallback((event: ReactMouseEvent, node: CanvasNode) => {
     const state = useCanvasStore.getState();
-    if (!isNodeStoryClip(state.nodes, node.id)) return;
-    if ((event.target as Element).closest('input, textarea, [contenteditable="true"]')) return;
+    if (event.defaultPrevented || (event.target as Element).closest('input, textarea, [contenteditable="true"]')) return;
     event.preventDefault();
     const rect = wrapperRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -2336,7 +2450,8 @@ export function Canvas({
       canUndo: state.history.past.length > 0,
       canRedo: state.history.future.length > 0,
       canPaste: (copiedSnapshotRef.current?.nodes.length ?? 0) > 0,
-      storyNodeId: node.id,
+      nodeId: node.id,
+      storyNodeId: isNodeStoryClip(state.nodes, node.id) ? node.id : undefined,
     });
   }, []);
 
@@ -4768,7 +4883,7 @@ export function Canvas({
   // Selected source-capable nodes + the downstream types valid for ALL of them
   // + the right-center of their bounding box (where a spawned node is anchored).
   const getBatchConnectContext = useCallback(() => {
-    const sources = nodes.filter(
+    const sources = useCanvasStore.getState().nodes.filter(
       (node) => Boolean(node.selected) && nodeHasSourceHandle(node.type),
     );
     if (sources.length < 2) {
@@ -4795,7 +4910,7 @@ export function Canvas({
       allowedTypes: allowed,
       bboxRightCenter: { x: maxX, y: (minY + maxY) / 2 },
     };
-  }, [nodes]);
+  }, []);
 
   // Open the spawn menu pre-armed to fan all selected sources into the new node.
   const openBatchSpawnMenu = useCallback(
@@ -4914,11 +5029,12 @@ export function Canvas({
 
       // Dropped on an existing node → fan every valid source straight into it.
       if (dropNodeId && !sourceIdSet.has(dropNodeId)) {
-        const targetNode = nodes.find((node) => node.id === dropNodeId);
+        const byId = canvasNodesById(useCanvasStore.getState().nodes);
+        const targetNode = byId.get(dropNodeId);
         if (targetNode && nodeHasTargetHandle(targetNode.type)) {
           let connected = 0;
           for (const sourceId of drag.sourceIds) {
-            const sourceNode = nodes.find((node) => node.id === sourceId);
+            const sourceNode = byId.get(sourceId);
             if (
               sourceNode &&
               nodeHasSourceHandle(sourceNode.type) &&
@@ -4957,7 +5073,6 @@ export function Canvas({
     [
       connectGraphNodes,
       getBatchConnectContext,
-      nodes,
       openBatchSpawnMenu,
       reactFlowInstance,
       scheduleCanvasPersist,
@@ -5016,6 +5131,7 @@ export function Canvas({
   }, [nodePlacementClientPosition, pendingNodePlacement, t]);
 
   return (
+    <CanvasDragPreviewContext.Provider value={nodeDragPreview}>
     <CanvasZoomContext.Provider value={reactFlowStore}>
     <CreditDisplayHiddenProvider value={isCeRuntime()}>
     <div className="relative flex h-full min-h-0 w-full flex-col">
@@ -5092,7 +5208,7 @@ export function Canvas({
         proOptions={REACT_FLOW_PRO_OPTIONS}
         className="bg-background"
       >
-        <Background variant={BackgroundVariant.Dots} gap={20} size={2} color="#4a4a4a" />
+        <Background variant={BackgroundVariant.Dots} gap={24} size={1.5} color="var(--ui-border-strong)" />
         {minimapVisible && (
           <MiniMap
             position={controlsPlacement === 'top-right' ? 'top-right' : 'bottom-right'}
@@ -5196,6 +5312,7 @@ export function Canvas({
       {contextMenu && (
         <CanvasContextMenu
           position={{ x: contextMenu.x, y: contextMenu.y }}
+          nodeId={contextMenu.nodeId}
           onClose={() => setContextMenu(null)}
           sections={[
             ...(contextMenu.storyNodeId ? [[{
@@ -5385,5 +5502,6 @@ export function Canvas({
     </div>
     </CreditDisplayHiddenProvider>
     </CanvasZoomContext.Provider>
+    </CanvasDragPreviewContext.Provider>
   );
 }

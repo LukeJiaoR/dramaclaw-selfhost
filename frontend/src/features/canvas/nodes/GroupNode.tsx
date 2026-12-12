@@ -402,8 +402,7 @@ export const GroupNode = memo(({ id, data, selected }: GroupNodeProps) => {
       : null;
   const projectionStatus = useCanvasProjectionStatus(projectionKey);
   const projectionIsStale = projectionStatus?.stale === true;
-  // 黄色呼吸边框是「这个组来自主线」的常驻标识，不是只有待更新时才亮；有更新时
-  // 换成更亮更快的那一档。两个 class 都动 border-color，只能二选一。
+  // 主线组用静态边框；待更新状态由标题旁的标记承接。
   const projectionFrameClass = projectionIsStale
     ? 'projection-stale-frame'
     : projectionKey
@@ -416,7 +415,7 @@ export const GroupNode = memo(({ id, data, selected }: GroupNodeProps) => {
       style={{
         backgroundColor:
           (!isStoryboard && groupColorBackground(data.backgroundColor)) ||
-          'var(--group-node-bg)',
+          (projectionKey ? undefined : 'var(--group-node-bg)'),
         // 选中时让选中高亮边框生效，未选中时用组配色描边。
         borderColor:
           !isStoryboard && !selected
@@ -611,8 +610,8 @@ export const GroupNode = memo(({ id, data, selected }: GroupNodeProps) => {
       ) : null}
 
       {projectionIsStale ? (
-        <div className="projection-stale-banner pointer-events-none absolute left-3 top-3 z-20 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border border-amber-300/45 bg-[#241806]/90 px-3 py-1.5 text-xs font-semibold text-amber-100 shadow-[0_10px_28px_rgba(0,0,0,0.28)] backdrop-blur-md">
-          <RefreshCw className="h-3.5 w-3.5 shrink-0 text-amber-200" />
+        <div className="projection-stale-banner pointer-events-none absolute right-2 -top-7 z-20 inline-flex max-w-[38%] items-center gap-1 text-xs font-medium text-text-muted">
+          <RefreshCw className="size-3.5 shrink-0" />
           <span className="truncate">{t('freezone.projections.staleBadge')}</span>
         </div>
       ) : null}

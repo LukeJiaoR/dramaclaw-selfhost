@@ -38,7 +38,8 @@ _KIND_ORDER = ("delete_nodes", "clear_canvas", "paid_generation")
 _FREE_COMMAND_TYPES = {
     "create_node", "add_next_node", "create_edge", "delete_edges", "update_node_data",
     "move_nodes", "layout_nodes", "group_nodes", "select_nodes", "html_artifact",
-    "open_mainline_projection",
+    "open_mainline_projection", "duplicate_nodes", "ungroup_nodes", "reparent_nodes", "resize_node",
+    "canvas_control",
 }
 _FREE_NODE_ACTIONS = {
     "update_source", "select_version", "restore", "open", "export", "upload",

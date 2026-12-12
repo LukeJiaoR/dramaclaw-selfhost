@@ -3,21 +3,88 @@
 
 # 配置模型
 
-DramaClaw CE 通过 NewAPI 兼容网关调用文本、视觉理解、Embedding、图片、视频和音频模型。模型设置保存在 CE 的本地 `settings.db` 中；密钥不会回传到浏览器，只会显示脱敏后的保存状态。
+自托管源码版在 **功能设置 → 模型配置** 中统一使用内置直连。应用后端直接请求你选择的服务，无需额外启动 Provider Hub 或 New API。已发布的旧镜像界面可能不同。
 
-启动后打开 `http://localhost:8080`，进入 **设置 → 模型与渠道**。页面顶部的“当前生效”表示实际运行模式，不是当前正在查看的标签。
+## 连接服务并选择模型
 
-## 选择运行模式
+1. 首次打开时进入 **模型服务**。填写服务名称、协议、Base URL 和所需的 API Key。OpenAI 兼容地址通常以 `/v1` 结尾。容器部署时，地址需要能从 API 容器访问。
+2. 点击 **连接并获取模型**，勾选想使用的模型，再点 **加入列表**。也可以在下一步手填模型 ID。**全选新模型** 只选当前搜索结果中的新模型。已在列表中的模型会保留，之前移除的模型需要单独勾选才能恢复。取消同步不会改动列表。
+3. 在 **默认模型** 中给需要的用途选择服务和模型。Agent 对话也在这里配置。协议不适用的服务会标灰。分镜图留空会沿用图片模型，其他用途留空则停用该用途。
+4. 在 **按功能覆盖** 中可以为特定功能指定不同的服务和模型。选择 **沿用默认** 即可取消覆盖。
+5. 点击底部的 **保存更改**。从旧模式首次切换时，点击 **保存并启用**。三个页签共用一份草稿。保存不会发起推理。**测试 Agent** 会发送一次可能计费的请求，检查服务是否支持 Responses 流式工具调用。
 
-| 模式 | 适用场景 | 需要配置的内容 |
+密钥保存在本机 `settings.db`。浏览器只显示已保存状态。更换服务地址或协议后需要重新填写或清除密钥。切换到直连会保留原网关配置。请妥善保管本地数据库和备份。
+
+## 移除和恢复候选模型
+
+在 **模型服务** 选中服务，展开 **管理模型**。可逐个移除、勾选后批量移除，或点击 **全部移除**。正在搜索时，批量按钮会显示 **移除匹配项**。点击 **保存更改** 后，下次同步会跳过这些模型。同名模型在其他服务中仍可用。已配置的默认模型、功能覆盖和媒体映射继续生效。需要切换时，另选一个模型并保存。
+
+需要恢复时，在 **管理模型 → 已移除** 中点击 **恢复** 或 **全部恢复** 并保存。
+
+## 常见问题
+
+- **服务列表缺少模型**。展开 **管理模型** 查看已保存的模型，再次连接时勾选缺少的模型并加入列表。若上游不支持列出模型，可在默认模型中直接填写名称。
+- **修改默认模型后某个功能仍使用原模型**。检查该功能是否有单独的覆盖设置。
+- **项目向量模型切换失败**。已有项目保留创建时的向量空间。更换服务、模型或维度后，旧项目仍需要原来的配置。
+- **ComfyUI 无法连接**。`127.0.0.1` 指向后端所在环境。检查地址是否可达，并为每个服务填写一份 API 格式工作流。
+
+视频兼容接口使用 `/video/generations` 异步任务，也可选择火山引擎、Veo 或 ComfyUI。语音可选 OpenAI 兼容协议或 MiMo Chat Audio。参考音频克隆和音乐需要上游支持相应扩展。详见[协议说明](../../../SELFHOST.md)。
+
+## 参考媒体存储
+
+图生图、视频首帧、首尾帧、参考图片和身份图等功能需要让上游模型读取本地文件。进入 **设置 → 媒体存储**，配置公网可访问的临时媒体 relay。
+
+保存前会实际上传一张微小测试图片并读取校验；失败不会覆盖原有配置。CE 发起付费图片、视频或音频调用前，也会检查已配置的媒体存储，成功结果最多复用 60 秒，配置变化后重新检查。未配置媒体存储且不需要素材中转的本地流程不受影响。
+
+测试对象使用正常中转目录下的随机路径。OSS 对象会尽力删除，没有删除权限不影响验证成功；无法删除的对象及 Cloudinary 测试对象需由存储生命周期规则清理。预检不能保证后续网络持续正常，也不会增加自动退款或结果恢复功能。
+
+### 阿里云 OSS
+
+需要 Bucket 和拥有该 Bucket 读写权限的 AccessKey。推荐使用只授权该 Bucket 的 RAM 子账号。
+
+| 网页字段 | 环境变量 | 示例或说明 |
 |---|---|---|
-| 官方 | 直接使用 RelayClaw（虾驿）提供的模型 | 只需 DC Key |
-| 自定义 | 所有模型都通过自定义 NewAPI 配置 | 初始化 NewAPI、供应商渠道、业务模型、Embedding、媒体模型 |
-| 本地 + 官方混合 | 图片和视频使用官方目录；同名视频模型可路由到本地 ComfyUI | 官方 DC Key、本地 NewAPI、ComfyUI URL 和 Workflow |
+| Endpoint | `OSS_RELAY_ENDPOINT` | `oss-cn-chengdu.aliyuncs.com`，不要带 `https://` |
+| Bucket | `OSS_RELAY_BUCKET` | 临时媒体 Bucket 名称 |
+| AccessKey ID | `OSS_RELAY_AK` | Bucket 有限权限的 AK |
+| AccessKey Secret | `OSS_RELAY_SK` | 对应 SK |
+| 有效期 | `MEDIA_RELAY_TTL_SECONDS` | 默认 1800 秒 |
 
-配置完成后点击对应模式的启用按钮。更换模式、Key 或模型后，新任务会读取新配置；正在运行的任务不会中途切换。
+Bucket 无需公开读；DramaClaw 使用临时签名 URL 授权上游读取。
 
-## Agent 模型
+### S3 兼容存储
+
+在媒体存储中选择 **S3 兼容存储**。这仅配置参考媒体中转，不迁移项目文件、备份或 OSS 下载加速。
+
+| 网页字段 | 环境变量 | 示例或说明 |
+|---|---|---|
+| Endpoint | `S3_RELAY_ENDPOINT` | 完整源站 URL，例如 `https://s3.us-east-1.amazonaws.com`，不带桶名或路径 |
+| Bucket | `S3_RELAY_BUCKET` | 已创建的私有桶 |
+| AccessKey ID / Secret | `S3_RELAY_AK` / `S3_RELAY_SK` | 显式长期凭据，不使用宿主机 AWS 凭据 |
+| Region / 地域 | `S3_RELAY_REGION` | 默认 `us-east-1`，按存储服务要求填写 |
+| Path-style | `S3_RELAY_PATH_STYLE` | 默认 `0`（virtual-hosted）；服务要求时设为 `1`，例如本地 MinIO |
+| 有效期 | `MEDIA_RELAY_TTL_SECONDS` | 1–604800 秒；部分媒体调用会提升到至少 7200 秒 |
+
+仅使用环境变量时设置 `MEDIA_RELAY_PROVIDER=s3`。保存的 CE 数据库配置整体优先，不会从环境变量补混凭据。S3 凭据与 OSS、Cloudinary 分别保存；已保存密钥留空即可保留，完整密钥不会回传或持久化到浏览器存储。
+
+凭据需要 `relay/*` 下的 `PutObject` 和 `GetObject` 权限。`DeleteObject` 仅用于尽力清理测试对象，不要求公开读 ACL 或 `ListBucket` 权限。请配置桶生命周期清理：签名 URL 过期不等于对象删除。不支持临时 session token、自动发现/刷新凭据或内外网双 endpoint。
+
+推荐 HTTPS；本地 MinIO 测试允许 HTTP。返回的签名 URL 必须能被上游模型访问，本地预检成功不代表外部可访问。不同 S3 兼容服务存在差异，请实际验证目标服务，不承诺支持所有 S3 扩展。
+
+### Cloudinary
+
+填写 Cloud name、API Key、API Secret 和可选文件夹。可在 Cloudinary 控制台的 **Product environment settings → API Keys** 查看这些值。保存后本地数据库配置优先于环境变量，完整密钥不会返回前端。
+
+## 相关文件
+
+- [模型协议和部署](../../../SELFHOST.md)
+- [自托管手册](../guides/self-hosting.md)
+- [环境变量参考](../reference/environment-variables.md)
+
+<details>
+<summary>旧版镜像的网关设置（仅供查阅，当前源码版已移除这些入口）</summary>
+
+## 其他渠道的 Agent 模型
 
 虾导 Agent 可以跟随当前模型渠道，也可以单独使用第三方服务。在 **Agent 模型** 中选择 **第三方**，填写兼容 OpenAI 的 Base URL、API Key 和模型名称。第三方服务必须支持 OpenAI Responses API 和工具调用。该配置只影响 Agent，图片、视频、音频、Embedding 和其他业务模型仍使用当前选择的模型渠道。
 
@@ -71,15 +138,15 @@ DramaClaw CE 通过 NewAPI 兼容网关调用文本、视觉理解、Embedding�
 
 ### 1. 启动本地服务
 
-使用仓库的 compose 文件（内置 NewAPI 始终包含在内）：
+此模式需要在 `.env` 中设置 `NEWAPI_PROVISIONER_ENABLED=true`。源码构建还需把网关源码放在 `../dramaclaw-gateway`，或设置 `DRAMACLAW_GATEWAY_SRC`。
 
 ```bash
-docker compose up -d
+docker compose --profile newapi up -d --build
 ```
 
 它会启动 DramaClaw API、Web 和内置 NewAPI。默认情况下 DramaClaw 在容器网络中访问 NewAPI；浏览器访问的宿主机端口可以不同，不需要把内部地址改成浏览器地址。
 
-仓库编排已经启用设置页所需的初始化和渠道管理能力。内置 NewAPI 的 SQLite 数据保存在 Compose 的 `newapi-data` 卷中；NewAPI 容器内路径是 `/data/one-api.db`，DramaClaw API 通过共享卷中的 `/newapi-data/one-api.db` 管理它。通常不需要手动填写 SQLite 路径或数据库 DSN。
+内置 NewAPI 的 SQLite 数据保存在 Compose 的 `newapi-data` 卷中；NewAPI 容器内路径是 `/data/one-api.db`，DramaClaw API 通过共享卷中的 `/newapi-data/one-api.db` 管理它。通常不需要手动填写 SQLite 路径或数据库 DSN。
 
 ### 2. 初始化本地 NewAPI
 
@@ -277,51 +344,6 @@ ComfyUI 渠道存在时，MiniMax H3 模板按钮会保留在该渠道的 **Comf
 
 混合模式按模型 ID 路由，不改变图片和视频节点的官方列表、简介或标签。同名官方视频模型可交给本地 ComfyUI 执行；要在画布选择仅本地存在的模型，请使用纯自定义模式。保存视频配置时，DramaClaw 会先保存 ComfyUI 渠道，再保存对应媒体模型。DramaClaw 不会在本地生成失败后自动回退官方，是否重试或改选官方模型由用户决定。混合模式只管理本地视频模型，不要求再次配置 OpenRouter、火山等官方上游渠道。
 
-## 参考媒体存储
-
-图生图、视频首帧、首尾帧、参考图片和身份图等功能需要让上游模型读取本地文件。进入 **设置 → 媒体存储**，配置公网可访问的临时媒体 relay。
-
-保存前会实际上传一张微小测试图片并读取校验；失败不会覆盖原有配置。CE 发起付费图片、视频或音频调用前，也会检查已配置的媒体存储，成功结果最多复用 60 秒，配置变化后重新检查。未配置媒体存储且不需要素材中转的本地流程不受影响。
-
-测试对象使用正常中转目录下的随机路径。OSS 对象会尽力删除，没有删除权限不影响验证成功；无法删除的对象及 Cloudinary 测试对象需由存储生命周期规则清理。预检不能保证后续网络持续正常，也不会增加自动退款或结果恢复功能。
-
-### 阿里云 OSS
-
-需要 Bucket 和拥有该 Bucket 读写权限的 AccessKey。推荐使用只授权该 Bucket 的 RAM 子账号。
-
-| 网页字段 | 环境变量 | 示例或说明 |
-|---|---|---|
-| Endpoint | `OSS_RELAY_ENDPOINT` | `oss-cn-chengdu.aliyuncs.com`，不要带 `https://` |
-| Bucket | `OSS_RELAY_BUCKET` | 临时媒体 Bucket 名称 |
-| AccessKey ID | `OSS_RELAY_AK` | Bucket 有限权限的 AK |
-| AccessKey Secret | `OSS_RELAY_SK` | 对应 SK |
-| 有效期 | `MEDIA_RELAY_TTL_SECONDS` | 默认 1800 秒 |
-
-Bucket 无需公开读；DramaClaw 使用临时签名 URL 授权上游读取。
-
-### S3 兼容存储
-
-在媒体存储中选择 **S3 兼容存储**。这仅配置参考媒体中转，不迁移项目文件、备份或 OSS 下载加速。
-
-| 网页字段 | 环境变量 | 示例或说明 |
-|---|---|---|
-| Endpoint | `S3_RELAY_ENDPOINT` | 完整源站 URL，例如 `https://s3.us-east-1.amazonaws.com`，不带桶名或路径 |
-| Bucket | `S3_RELAY_BUCKET` | 已创建的私有桶 |
-| AccessKey ID / Secret | `S3_RELAY_AK` / `S3_RELAY_SK` | 显式长期凭据，不使用宿主机 AWS 凭据 |
-| Region / 地域 | `S3_RELAY_REGION` | 默认 `us-east-1`，按存储服务要求填写 |
-| Path-style | `S3_RELAY_PATH_STYLE` | 默认 `0`（virtual-hosted）；服务要求时设为 `1`，例如本地 MinIO |
-| 有效期 | `MEDIA_RELAY_TTL_SECONDS` | 1–604800 秒；部分媒体调用会提升到至少 7200 秒 |
-
-仅使用环境变量时设置 `MEDIA_RELAY_PROVIDER=s3`。保存的 CE 数据库配置整体优先，不会从环境变量补混凭据。S3 凭据与 OSS、Cloudinary 分别保存；已保存密钥留空即可保留，完整密钥不会回传或持久化到浏览器存储。
-
-凭据需要 `relay/*` 下的 `PutObject` 和 `GetObject` 权限。`DeleteObject` 仅用于尽力清理测试对象，不要求公开读 ACL 或 `ListBucket` 权限。请配置桶生命周期清理：签名 URL 过期不等于对象删除。不支持临时 session token、自动发现/刷新凭据或内外网双 endpoint。
-
-推荐 HTTPS；本地 MinIO 测试允许 HTTP。返回的签名 URL 必须能被上游模型访问，本地预检成功不代表外部可访问。不同 S3 兼容服务存在差异，请实际验证目标服务，不承诺支持所有 S3 扩展。
-
-### Cloudinary
-
-填写 Cloud name、API Key、API Secret 和可选文件夹。可在 Cloudinary 控制台的 **Product environment settings → API Keys** 查看这些值。保存后本地数据库配置优先于环境变量，完整密钥不会返回前端。
-
 ## 常见问题
 
 | 现象 | 检查方法 |
@@ -339,10 +361,4 @@ Bucket 无需公开读；DramaClaw 使用临时签名 URL 授权上游读取。
 | ComfyUI 无法连接 `127.0.0.1:8188` | `127.0.0.1` 指 DramaClaw 后端所在环境。容器或远程部署时改为后端可访问的宿主机名或局域网地址。 |
 | MiniMax H3 Workflow 执行时报节点或模型缺失 | 确认 ComfyUI 已安装推荐 Workflow 使用的自定义节点和模型文件，并按本机安装情况修改 Workflow。 |
 
-## 相关文件
-
-- `src/novelvideo/official_media_models.json`：CE 官方媒体模型与能力。
-- `.env.example`：环境变量参考。
-- `docker-compose.yml`（源码构建）/ `docker-compose.release.yml`（镜像）：部署文件（api + 内置 NewAPI + web），网关模式在设置页选择。
-- [自托管手册](../guides/self-hosting.md)
-- [环境变量参考](../reference/environment-variables.md)
+</details>

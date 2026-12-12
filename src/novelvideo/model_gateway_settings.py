@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from novelvideo.media_model_request_schema import MEDIA_MODEL_CATALOG_TYPES
+from novelvideo.model_providers.config import MODE_BUILTIN, from_settings
 from novelvideo.official_defaults import (
     DEFAULT_COGNEE_EMBEDDING_DIM,
     DEFAULT_COGNEE_EMBEDDING_MODEL,
@@ -40,7 +41,7 @@ _MEDIA_MAPPING_TYPES = frozenset(MEDIA_MODEL_CATALOG_TYPES)
 MODE_OFFICIAL = "official"
 MODE_CUSTOM = "custom"
 MODE_HYBRID = "hybrid"
-VALID_MODES = {MODE_OFFICIAL, MODE_CUSTOM, MODE_HYBRID}
+VALID_MODES = {MODE_OFFICIAL, MODE_CUSTOM, MODE_HYBRID, MODE_BUILTIN}
 CUSTOM_LLM_MODE_RELAYCLAW_BRAINCLAW = "relayclaw_brainclaw"
 CUSTOM_LLM_MODE_ADVANCED = "advanced"
 VALID_CUSTOM_LLM_MODES = {
@@ -933,6 +934,67 @@ def _media_model_catalog(
     return sorted(result, key=lambda entry: (int(entry["sortOrder"]), str(entry["id"])))
 
 
+def get_builtin_media_model_catalog(media_type: str) -> list[dict[str, Any]]:
+    """Only advertise assigned models. /models often mixes unrelated capabilities."""
+    from novelvideo.model_providers.config import active_config
+
+    config = active_config()
+    capability = {"audio": "tts", "image": "image", "video": "video"}.get(media_type)
+    if not config or not capability:
+        return []
+    choices = {}
+    default = config.bindings.get(capability)
+    if default:
+        choices[default.model] = default
+    for alias, binding in config.aliases.items():
+        if binding.capability == capability:
+            choices.setdefault(alias, binding)
+
+    catalog = {}
+    for model, binding in choices.items():
+        provider = config.by_id()[binding.provider_id]
+        options: dict[str, Any] = {}
+        if capability == "video":
+            modes = ["text_to_video", "first_frame"]
+            if provider.protocol in {"openai", "volcengine_omni"}:
+                modes.extend(["first_last_frame", "all_reference"])
+            if provider.protocol == "autodl_comfyui_h3":
+                modes.append("all_reference")
+            options = {
+                "supportedModes": modes,
+                "ratioOptions": ["16:9", "9:16"],
+                "resolutionOptions": ["720p", "1080p"],
+                "referenceImageMax": 9 if "all_reference" in modes else 1,
+                "minDuration": 4, "maxDuration": 15,
+            }
+            if provider.protocol == "autodl_comfyui_h3":
+                options.update(resolutionOptions=["480p", "768p"], minDuration=1)
+            if binding.video_options:
+                options.update(binding.video_options.model_dump(by_alias=True))
+        elif capability == "tts":
+            if binding is not default or len(choices) == 1:
+                options = {"voiceDesignMode": "prompted_speech"}
+        elif capability == "image":
+            options = {
+                "ratioOptions": ["1:1", "16:9", "9:16", "4:3", "3:4"],
+                "resolutionOptions": ["1K", "2K", "4K"],
+            }
+        aliases = {
+            "image": ["provider_hub_image", "DC-image", "newapi_gpt_image2"],
+            "video": ["newapi_seedance-2.0-fast"],
+        }.get(media_type, [])
+        catalog[model] = {
+            "provider": provider.id, "mediaType": media_type, "config": options,
+            "upstreamModel": binding.model, "label": model,
+            "aliases": aliases if binding is default else [],
+            "sortOrder": 1 if binding is default else 100,
+        }
+    rows = _media_model_catalog(catalog, media_type)
+    if capability == "image" and rows:
+        rows[0].update(providerId="openai", provider="openai")
+    return rows
+
+
 def get_official_media_model_catalog(media_type: str) -> list[dict[str, Any]]:
     return _media_model_catalog(get_official_media_model_mappings(), media_type)
 
@@ -1153,6 +1215,9 @@ def get_ce_newapi_config_for_mode(mode: str) -> EffectiveNewApiConfig:
 
     settings = get_model_gateway_settings()
     mode = normalize_gateway_mode(mode)
+    if mode == MODE_BUILTIN:
+        # There is no shared credential. Callers must resolve a specific capability.
+        return EffectiveNewApiConfig(mode=mode, source=mode, base_url="", api_key="")
     if mode == MODE_CUSTOM:
         return EffectiveNewApiConfig(
             mode=MODE_CUSTOM,
@@ -1182,6 +1247,17 @@ def _is_official_relay_url(base_url: str) -> bool:
     )
 
 
+def _builtin_llm(settings: dict[str, str], capability: str) -> EffectiveLlmConfig:
+    config = from_settings(settings)
+    target = config.target(capability) if capability in config.bindings else None
+    key, url = target.credentials if target else ("", "")
+    return EffectiveLlmConfig(
+        mode=MODE_BUILTIN,
+        source=MODE_BUILTIN, base_url=url, api_key=key,
+        model=target.model if target else "", is_brainclaw=False,
+    )
+
+
 def get_effective_llm_config() -> EffectiveLlmConfig:
     """Resolve LLM independently from media and embedding gateways."""
     if not _uses_ce_gateway_settings():
@@ -1202,6 +1278,8 @@ def get_effective_llm_config() -> EffectiveLlmConfig:
     settings = get_model_gateway_settings()
     gateway_mode = normalize_gateway_mode(settings.get("model_gateway_mode"))
     custom_llm_mode = normalize_custom_llm_mode(settings.get("custom_llm_mode"))
+    if gateway_mode == MODE_BUILTIN:
+        return _builtin_llm(settings, "text")
     if gateway_mode in {MODE_OFFICIAL, MODE_HYBRID}:
         return EffectiveLlmConfig(
             mode=gateway_mode,
@@ -1257,6 +1335,8 @@ def get_effective_agent_llm_config() -> EffectiveLlmConfig:
         return get_effective_llm_config()
 
     settings = get_model_gateway_settings()
+    if settings.get("model_gateway_mode") == MODE_BUILTIN:
+        return _builtin_llm(settings, "agent")
     agent_llm_mode = normalize_agent_llm_mode(settings.get("agent_llm_mode"))
     if agent_llm_mode != AGENT_LLM_MODE_THIRD_PARTY:
         return get_effective_llm_config()
@@ -1411,6 +1491,15 @@ def get_effective_cognee_embedding_config(
     saved: dict[str, Any] = {}
     if _uses_ce_gateway_settings():
         gateway = get_effective_newapi_config()
+        if gateway.mode == MODE_BUILTIN:
+            builtin = from_settings(get_model_gateway_settings())
+            target = builtin.target("embedding") if "embedding" in builtin.bindings else None
+            return EffectiveCogneeEmbeddingConfig(
+                source=MODE_BUILTIN, provider="openai", model=target.model if target else "",
+                dimensions=str(builtin.embedding_dimensions),
+                upstream_provider=target.provider.id if target else "",
+                upstream_model=target.model if target else "", batch_size=DEFAULT_EMBEDDING_BATCH_SIZE,
+            )
         if gateway.mode == MODE_CUSTOM:
             saved = get_newapi_embedding_model_config()
     if saved:
@@ -1513,12 +1602,19 @@ def build_model_gateway_status(
         official_api_key=official_api_key,
     )
     effective_llm = get_effective_llm_config()
+    builtin = from_settings(settings)
     agent_llm_mode = normalize_agent_llm_mode(settings.get("agent_llm_mode"))
     agent_llm_base_url = normalize_relay_base_url(
         settings.get("agent_llm_base_url", "")
     )
     agent_llm_api_key = normalize_api_key(settings.get("agent_llm_api_key", ""))
     agent_llm_model = str(settings.get("agent_llm_model", "")).strip()
+    if effective.mode == MODE_BUILTIN:
+        agent = _builtin_llm(settings, "agent")
+        agent_llm_mode = agent.mode
+        agent_llm_base_url = agent.base_url
+        agent_llm_api_key = agent.api_key
+        agent_llm_model = agent.model
     custom_llm_mode = normalize_custom_llm_mode(settings.get("custom_llm_mode"))
     brainclaw_base_url = normalize_relay_base_url(
         settings.get("brainclaw_newapi_base_url", "") or OFFICIAL_NEWAPI_BASE_URL
@@ -1533,17 +1629,19 @@ def build_model_gateway_status(
     )
     return {
         "mode": effective.mode,
+        **({"builtin": builtin.public()} if uses_ce_settings else {}),
         "effective": {
             "source": effective.source,
             "baseUrl": effective.base_url,
             "apiKeyPreview": mask_secret(effective.api_key),
-            "configured": bool(effective.base_url and effective.api_key),
+            "configured": bool(builtin.bindings) if effective.mode == MODE_BUILTIN
+            else bool(effective.base_url and effective.api_key),
         },
         "llmEffective": {
             "mode": effective_llm.mode,
             "source": effective_llm.source,
             "baseUrl": effective_llm.base_url,
-            "apiKeyPreview": mask_secret(effective_llm.api_key),
+            "apiKeyPreview": "" if effective.mode == MODE_BUILTIN else mask_secret(effective_llm.api_key),
             "configured": bool(effective_llm.base_url and effective_llm.api_key),
             "model": effective_llm.model,
             "brainclaw": effective_llm.is_brainclaw,
@@ -1551,7 +1649,7 @@ def build_model_gateway_status(
         "agent": {
             "mode": agent_llm_mode,
             "baseUrl": agent_llm_base_url,
-            "apiKeyPreview": mask_secret(agent_llm_api_key),
+            "apiKeyPreview": "" if effective.mode == MODE_BUILTIN else mask_secret(agent_llm_api_key),
             "model": agent_llm_model,
             "configured": bool(
                 agent_llm_base_url and agent_llm_api_key and agent_llm_model

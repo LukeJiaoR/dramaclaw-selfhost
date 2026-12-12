@@ -43,6 +43,8 @@ import { generateWorkflowText } from '@/features/canvas/application/workflowReci
 import { isSystemManagedNodeData } from '@/features/canvas/domain/mainlineNodeFlags';
 import { localizeNodeDisplayName } from '@/features/canvas/domain/nodeDisplay';
 import { NodeHeader, NODE_HEADER_FLOATING_POSITION_CLASS } from '@/features/canvas/ui/NodeHeader';
+import { NodeSummaryCard } from '@/features/canvas/ui/NodeSummaryCard';
+import { PROMPT_SUMMARY_SIZE } from '@/features/canvas/domain/summarySizes';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { NodeGenerationOverlay } from '@/features/canvas/ui/NodeGenerationOverlay';
 import {
@@ -53,6 +55,7 @@ import {
   CANVAS_NODE_INPUT_SURFACE_CLASS,
 } from '@/features/canvas/ui/nodeFrameStyles';
 import { useCanvasStore, useIsBoxSelecting } from '@/stores/canvasStore';
+import { canvasIncomingEdges, canvasNodesById } from '../core/graphLookup';
 import {
   ensureBackendImageUrl,
   fetchFreezoneReversePromptResult,
@@ -291,9 +294,9 @@ export const TextAnnotationNode = memo(({
   // Reactive lookup of the upstream image URL (e.g. uploaded reference image
   // for `imageToPrompt` mode). Re-evaluates whenever edges/nodes change.
   const upstreamImageUrl = useCanvasStore((state) => {
-    const edge = state.edges.find((e) => e.target === id);
+    const [edge] = canvasIncomingEdges(state.edges, id);
     if (!edge) return null;
-    const node = state.nodes.find((n) => n.id === edge.source);
+    const node = canvasNodesById(state.nodes).get(edge.source);
     return resolveUpstreamImageUrl(node?.data);
   });
 
@@ -301,7 +304,7 @@ export const TextAnnotationNode = memo(({
   // 才显示，所以这里删第一条 target===id 的边即对应当前展示的素材）。
   const handleDetachUpstreamImage = useCallback(() => {
     const state = useCanvasStore.getState();
-    const edge = state.edges.find((e) => e.target === id);
+    const [edge] = canvasIncomingEdges(state.edges, id);
     if (edge) {
       deleteEdge(edge.id);
     }
@@ -670,6 +673,37 @@ export const TextAnnotationNode = memo(({
     selected ? CANVAS_NODE_INPUT_BODY_SELECTED_FRAME_CLASS : CANVAS_NODE_INPUT_BODY_FRAME_CLASS
   }`;
   const inputPanelToneClass = `${CANVAS_NODE_INPUT_SURFACE_CLASS} ${CANVAS_NODE_INPUT_FRAME_CLASS}`;
+
+  // Preset prompts are read-only and may contain thousands of words. Keep the
+  // full Markdown available for inspection without rendering it on every card.
+  if (isSystemManaged && hasUserContent && !isGenerating) {
+    return (
+      <NodeSummaryCard
+        nodeId={id}
+        size={PROMPT_SUMMARY_SIZE}
+        selected={selected}
+        icon={<FileText className="size-4" />}
+        title={resolvedTitle}
+        renderDetails={() => (
+          <div className="select-text break-words p-4 text-sm leading-6">
+            <TextNodeMarkdown content={content} />
+          </div>
+        )}
+      >
+        <Handle type="target" position={Position.Left} id="target" />
+        <Handle type="source" position={Position.Right} id="source" />
+        <NodeResizeHandle
+          minWidth={PROMPT_SUMMARY_SIZE.width}
+          minHeight={PROMPT_SUMMARY_SIZE.height}
+          maxWidth={MAX_WIDTH}
+          maxHeight={MAX_HEIGHT}
+        />
+        <div className="line-clamp-2 break-words text-sm leading-5 text-text-dark/70">
+          {content.slice(0, 300)}
+        </div>
+      </NodeSummaryCard>
+    );
+  }
 
   return (
     <div

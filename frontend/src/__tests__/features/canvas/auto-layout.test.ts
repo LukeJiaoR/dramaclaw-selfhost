@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { computeAutoLayout } from '@/features/canvas/application/autoLayout';
+import { canvasNodeRect, layoutCanvasNodes, validLayoutRequest } from '@/features/canvas/application/canvasLayout';
+import { selectionCamera } from '@/features/canvas/core/selection';
 import {
   CANVAS_NODE_TYPES,
   type CanvasEdge,
@@ -28,6 +30,14 @@ function edge(source: string, target: string): CanvasEdge {
 
 function centerY(pos: { x: number; y: number }): number {
   return pos.y + NODE_H / 2;
+}
+
+function expectDisjoint(nodes: CanvasNode[]) {
+  const boxes = nodes.map(canvasNodeRect);
+  const hasOverlap = boxes.some((a, i) => boxes.slice(i + 1).some((b) =>
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y,
+  ));
+  expect(hasOverlap).toBe(false);
 }
 
 describe('computeAutoLayout', () => {
@@ -108,5 +118,100 @@ describe('computeAutoLayout', () => {
       expect(Number.isFinite(positions[id].x)).toBe(true);
       expect(Number.isFinite(positions[id].y)).toBe(true);
     }
+  });
+});
+
+describe('canvas command layout', () => {
+  it('chooses flow order for dependencies and aligned columns for independent cards', () => {
+    const cards = [node('output', 0, 0), node('source', 0, 30), node('next', 0, 80), node('last', 0, 120)];
+    cards[2].measured = { width: 660, height: 160 };
+    const grid = layoutCanvasNodes(cards, [], undefined, 'auto');
+    expect(grid[1].position.x).toBe(660 + 64);
+    expect(grid[3].position.x).toBe(grid[1].position.x);
+    expect(grid[0].position.y).toBe(grid[1].position.y);
+    expect(grid[2].position.y).toBe(grid[3].position.y);
+    expectDisjoint(grid);
+    expect(layoutCanvasNodes(grid, [], undefined, 'auto')).toBe(grid);
+    const flow = layoutCanvasNodes(cards, [edge('source', 'output')], undefined, 'auto');
+    expect(flow[1].position.x + NODE_W).toBeLessThan(flow[0].position.x);
+    expectDisjoint(flow);
+  });
+
+  it('uses equal gaps on the main axis and aligns unequal cards on the cross axis', () => {
+    const cards = [node('a', 0, 0), { ...node('b', 0, 20), measured: { width: 160, height: 100 } }, node('c', 0, 30)];
+    const row = layoutCanvasNodes(cards, [], undefined, 'horizontal', { align: 'center' });
+    expect(row[1].position).toEqual({ x: 384, y: 50 });
+    expect(row[2].position).toEqual({ x: 608, y: 0 });
+    expect(layoutCanvasNodes(row, [], undefined, 'horizontal', { align: 'center' })).toBe(row);
+    const column = layoutCanvasNodes(cards, [], undefined, 'vertical', { align: 'end' });
+    expect(column[1].position).toEqual({ x: 160, y: 248 });
+    expect(column[2].position).toEqual({ x: 0, y: 396 });
+    expect(layoutCanvasNodes(cards, [], [], 'grid')).toBe(cards);
+    expect(validLayoutRequest({ mode: 'grid', node_ids: [] })).toBe(false);
+    expect(validLayoutRequest({ mode: 'grid', columns: 1.5 })).toBe(false);
+    expect(validLayoutRequest({ mode: 'auto', columns: 2 })).toBe(false);
+    expect(validLayoutRequest({ mode: 'grid', align: 'center' })).toBe(false);
+  });
+
+  it('frames multiple nodes in absolute coordinates without including unrelated nodes', () => {
+    const cards = [
+      node('unrelated', -9000, 100), node('group', 100, 400),
+      { ...node('child', 30, 50), parentId: 'group' }, node('end', 1410, 550),
+    ];
+    const size = { width: 800, height: 600 };
+    const camera = selectionCamera(cards, ['child', 'end'], size)!;
+    expect(camera.x).toBe(930);
+    expect(camera.y).toBe(600);
+    expect(1600 * camera.zoom).toBeLessThan(size.width);
+    expect(selectionCamera(cards, ['child'], size)).toEqual({ x: 290, y: 550, zoom: 1 });
+    expect(selectionCamera(cards, ['removed'], size)).toBeNull();
+  });
+
+  it('reserves the rendered width of unmeasured panorama cards', () => {
+    const cards: CanvasNode[] = ['pano-a', 'pano-b'].map((id) => ({
+      id, type: CANVAS_NODE_TYPES.pano360Viewer, position: { x: 0, y: 0 }, data: {},
+    }));
+    const [left, right] = layoutCanvasNodes(cards, [], undefined, 'horizontal');
+    expect(right.position.x - left.position.x).toBeGreaterThan(900);
+  });
+
+  it('packs a 110-card workflow inside a tight group frame', () => {
+    const group: CanvasNode = {
+      id: 'workflow', type: CANVAS_NODE_TYPES.group, data: { label: 'Workflow' },
+      position: { x: 100, y: 100 }, width: 24000, height: 19000,
+      measured: { width: 24000, height: 19000 },
+    };
+    const cards: CanvasNode[] = Array.from({ length: 110 }, (_, index) => ({
+      id: `card-${index}`, type: index % 2 ? CANVAS_NODE_TYPES.video : CANVAS_NODE_TYPES.textAnnotation,
+      parentId: group.id, position: { x: index * 23, y: index * 13 }, data: {},
+      measured: { width: 420 + (index % 4) * 100, height: 220 + (index % 6) * 60 },
+    }));
+    const [frame, ...members] = layoutCanvasNodes([group, ...cards], [], [group.id], 'grid');
+
+    expectDisjoint(members);
+    expect(frame.width).toBeLessThan(8000);
+    expect(frame.height).toBeLessThan(6500);
+    expect(frame.width).toBe(Math.max(...members.map(canvasNodeRect).map((box) => box.x + box.width)) + 20);
+    expect(frame.height).toBe(Math.max(...members.map(canvasNodeRect).map((box) => box.y + box.height)) + 20);
+    const result = [frame, ...members];
+    expect(layoutCanvasNodes(result, [], [group.id], 'grid')).toBe(result);
+  });
+
+  it('arranges a subset in parent coordinates and avoids fixed cards at both levels', () => {
+    const group: CanvasNode = {
+      id: 'group', type: CANVAS_NODE_TYPES.group, data: { label: 'Group' },
+      position: { x: 100, y: 100 }, width: 410, height: 280,
+    };
+    const fixed = node('inside', 20, 34);
+    const children = [fixed, node('a', 20, 34), node('b', 24, 40)].map((card) => ({ ...card, parentId: group.id }));
+    const outside = node('outside', 530, 100);
+    const [frame, obstacle, ...laidOut] = layoutCanvasNodes([group, outside, ...children], [], ['a', 'b'], 'horizontal');
+
+    expect(obstacle).toBe(outside);
+    expect(laidOut[0]).toBe(children[0]);
+    expect(laidOut[1].parentId).toBe(group.id);
+    expectDisjoint([frame, outside]);
+    expectDisjoint(laidOut);
+    expect(laidOut[2].position.x - laidOut[1].position.x).toBeGreaterThan(NODE_W);
   });
 });

@@ -189,6 +189,11 @@ def _resolve_gate_backend() -> tuple[str, str, str]:
        route the gate through OpenRouter (gemini via OpenAI-compatible API)
     3. Otherwise use Google direct with `GOOGLE_AI_API_KEY`/`GOOGLE_API_KEY`
     """
+    from novelvideo.model_providers.config import resolve_text
+
+    direct = resolve_text("SKETCH_GATE_MODEL")
+    if direct:
+        return "builtin", direct.credentials[0], direct.model
     explicit_provider = (os.environ.get("SKETCH_GATE_PROVIDER") or "").strip().lower()
     explicit_key = (os.environ.get("SKETCH_GATE_API_KEY") or "").strip()
     explicit_model = (os.environ.get("SKETCH_GATE_MODEL") or "").strip()
@@ -347,14 +352,18 @@ async def _ask_vlm_once(
     model: str,
     max_tokens: int = 512,
 ) -> str:
-    if provider == "provider_hub":
+    if provider in {"provider_hub", "builtin"}:
         from novelvideo.llm_gateway import call_llm_gateway
+        from novelvideo.model_providers.config import resolve_text
+
+        direct = resolve_text("SKETCH_GATE_MODEL") if provider == "builtin" else None
 
         return await call_llm_gateway(
             prompt=prompt,
             image_inputs=[(image_bytes, "image/png")],
             model=model,
-            api_key_override=api_key,
+            api_key_override=direct.credentials[0] if direct else api_key,
+            base_url_override=direct.provider.url if direct else None,
             temperature=0.0,
             max_tokens=max_tokens,
             response_format={"type": "json_object"},

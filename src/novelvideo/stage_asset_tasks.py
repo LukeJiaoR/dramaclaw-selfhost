@@ -225,6 +225,10 @@ def _confirm_scene_360_model_call(
 
 def resolve_scene_360_image_provider(provider: str = "") -> str:
     """Return the provider used by scene 360 image generation."""
+    from novelvideo.model_providers.config import active_config
+
+    if active_config():
+        return "openai"
     return (
         (
             provider
@@ -259,6 +263,11 @@ class Scene360CatalogModelAuthority:
 
 def resolve_scene_360_image_model(provider: str = "", model: str = "") -> str:
     """Return the model used by scene 360 image generation."""
+    from novelvideo.model_providers.config import resolve
+
+    direct = resolve("image", requested=model)
+    if direct:
+        return direct.model
     resolved_provider = resolve_scene_360_image_provider(provider)
     resolved_model = str(model or "").strip()
     if resolved_model:

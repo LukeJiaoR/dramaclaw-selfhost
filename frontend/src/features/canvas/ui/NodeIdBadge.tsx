@@ -2,42 +2,41 @@ import { memo, useCallback } from "react";
 import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { NODE_FLOATING_TOOLBAR_SURFACE_CLASS } from "./nodeToolbarStyles";
 
 interface NodeIdBadgeProps {
   nodeId: string;
+  onClose?: () => void;
 }
 
-export const NodeIdBadge = memo(({ nodeId }: NodeIdBadgeProps) => {
+export const NodeIdBadge = memo(({ nodeId, onClose }: NodeIdBadgeProps) => {
   const { t } = useTranslation();
 
   const handleCopy = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(nodeId);
       toast.success(t("nodeToolbar.copied"));
-    } catch (error) {
-      console.warn("[canvas] failed to copy node id", error);
+    } catch {
+      toast.error(t("nodeToolbar.copyFailed"));
     }
   }, [nodeId, t]);
 
   return (
     <button
       type="button"
-      className={`flex h-9 max-w-[260px] items-center gap-1.5 px-2.5 text-xs text-text-dark/50 transition-colors hover:text-text-dark ${NODE_FLOATING_TOOLBAR_SURFACE_CLASS}`}
+      className="flex w-full items-center gap-2 px-4 py-2 text-sm text-text-dark hover:bg-text-dark/[0.07] focus-visible:bg-text-dark/[0.07]"
       onClick={(event) => {
         event.stopPropagation();
         void handleCopy();
+        onClose?.();
       }}
       onPointerDown={(event) => event.stopPropagation()}
       title={t("nodeToolbar.copyNodeId")}
     >
-      <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.08em]">
-        {t("nodeToolbar.nodeId")}
-      </span>
-      <span className="min-w-0 max-w-[160px] truncate font-mono text-[11px]">
+      <Copy className="size-4 shrink-0" aria-hidden />
+      <span>{t("nodeToolbar.copyNodeId")}</span>
+      <span title={nodeId} className="ml-auto max-w-36 truncate font-mono text-xs text-text-dark/70">
         {nodeId}
       </span>
-      <Copy className="h-3.5 w-3.5 shrink-0" />
     </button>
   );
 });

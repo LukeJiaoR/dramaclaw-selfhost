@@ -2,10 +2,18 @@
 // Copyright (c) 2026 ClaymoreLab
 
 type IdentifiedNode = { id: string };
-type DirectedEdge = { target: string };
+type DirectedEdge = { source: string; target: string };
 
 const nodeLookupCache = new WeakMap<readonly IdentifiedNode[], ReadonlyMap<string, IdentifiedNode>>();
 const incomingEdgeCache = new WeakMap<readonly DirectedEdge[], ReadonlyMap<string, readonly DirectedEdge[]>>();
+const connectedEdgeCache = new WeakMap<readonly DirectedEdge[], ReadonlyMap<string, readonly DirectedEdge[]>>();
+const EMPTY_EDGES: readonly never[] = [];
+
+function addToEdgeIndex<T>(index: Map<string, T[]>, nodeId: string, edge: T): void {
+  const bucket = index.get(nodeId);
+  if (bucket) bucket.push(edge);
+  else index.set(nodeId, [edge]);
+}
 
 /** Index each immutable node array once for all subscribers to the same snapshot. */
 export function canvasNodesById<T extends IdentifiedNode>(nodes: readonly T[]): ReadonlyMap<string, T> {
@@ -27,13 +35,27 @@ export function canvasIncomingEdges<T extends DirectedEdge>(
   let lookup = incomingEdgeCache.get(edges);
   if (!lookup) {
     const index = new Map<string, T[]>();
-    for (const edge of edges) {
-      const incoming = index.get(edge.target);
-      if (incoming) incoming.push(edge);
-      else index.set(edge.target, [edge]);
-    }
+    for (const edge of edges) addToEdgeIndex(index, edge.target, edge);
     incomingEdgeCache.set(edges, index);
     lookup = index;
   }
-  return (lookup.get(targetId) ?? []) as readonly T[];
+  return (lookup.get(targetId) ?? EMPTY_EDGES) as readonly T[];
+}
+
+/** Edges touching a node, in the original connection order. */
+export function canvasConnectedEdges<T extends DirectedEdge>(
+  edges: readonly T[],
+  nodeId: string,
+): readonly T[] {
+  let lookup = connectedEdgeCache.get(edges);
+  if (!lookup) {
+    const index = new Map<string, T[]>();
+    for (const edge of edges) {
+      addToEdgeIndex(index, edge.target, edge);
+      if (edge.source !== edge.target) addToEdgeIndex(index, edge.source, edge);
+    }
+    connectedEdgeCache.set(edges, index);
+    lookup = index;
+  }
+  return (lookup.get(nodeId) ?? EMPTY_EDGES) as readonly T[];
 }

@@ -3529,7 +3529,7 @@ def test_workflow_graph_can_run_validated_nodes_after_create():
     assert layout_command == {
         "type": "layout_nodes",
         "node_ids": ["brief", "image"],
-        "mode": "grid",
+        "mode": "auto",
     }
     assert built["commands"][-1] == {
         "type": "run_workflow",
@@ -10712,6 +10712,34 @@ def test_freezone_canvas_command_slim_result_reports_node_action_submission():
     assert "run nodes manually" not in summary["agent_instruction"]
 
 
+def test_node_detail_forwards_source_text_cursor(monkeypatch):
+    plugin = _load_plugin_module()
+    monkeypatch.setattr(plugin, "_request_canvas_context_from_frontend", lambda **kwargs: kwargs)
+
+    result = plugin._handle_node_detail({
+        "project_id": "project-a", "canvas_id": "canvas-a",
+        "node_id": "script", "source_text_offset": 0,
+    })
+
+    assert result["requests"] == [{"type": "node_detail", "node_id": "script", "source_text_offset": 0}]
+
+
+@pytest.mark.parametrize("output", [
+    {"started": False}, {"started": True, "task_key": "video-task"},
+])
+def test_video_action_receipt_preserves_actual_submission_state(output):
+    plugin = _load_plugin_module()
+    command = {"type": "run_node_action", "action": "run_video_breakdown", "node_id": "video"}
+    summary = plugin._summarize_canvas_command_result(
+        {"ok": True, "applied": True, "canvas_apply_status": "applied", "command_results": [{
+            **command, "status": "success", "createdNodeId": "breakdown", "output": output,
+        }]},
+        bridge_key="bridge-video",
+        commands=[command],
+    )
+    assert summary["command_results"][0]["output"] == output
+
+
 def test_freezone_canvas_command_slim_result_reports_open_node_action_as_opened_panel():
     plugin = _load_plugin_module()
 
@@ -10921,7 +10949,7 @@ def test_canvas_command_tools_expose_discriminated_minimal_schema():
     assert set(emit["properties"]) == {"project_id", "canvas_id", "commands"}
 
     variants = emit["properties"]["commands"]["items"]["oneOf"]
-    assert len(variants) == 18
+    assert len(variants) == 23
     by_type = {}
     for variant in variants:
         by_type.setdefault(variant["properties"]["type"]["enum"][0], []).append(variant)
@@ -11178,6 +11206,35 @@ def test_update_node_data_rejects_aliases_and_empty_payloads():
     assert empty_result["status"] == "data_required"
 
 
+def test_layout_tool_preserves_scope_alignment_and_camera_options(monkeypatch):
+    plugin = _load_plugin_module()
+    monkeypatch.setattr(plugin, "_single_write_command", lambda _args, command: command)
+    for args in (
+        {"mode": "auto"},
+        {"mode": "grid", "node_ids": ["b", "a"], "columns": 2, "focus": False},
+        {"mode": "vertical", "align": "center", "node_ids": ["group"]},
+    ):
+        command = plugin._handle_layout_nodes(args)
+        assert command == {"type": "layout_nodes", **args}
+        assert plugin._validate_write_commands_shape("p", "c", [command]) is None
+
+
+@pytest.mark.parametrize("args", [
+    {"mode": "grid", "node_ids": []},
+    {"mode": "grid", "node_ids": "one"},
+    {"mode": "grid", "columns": 0},
+    {"mode": "grid", "columns": True},
+    {"mode": "auto", "columns": 3},
+    {"mode": "graph", "align": "center"},
+    {"mode": "horizontal", "align": "invalid"},
+    {"mode": "horizontal", "focus": "false"},
+])
+def test_malformed_layout_never_expands_to_the_entire_canvas(args):
+    plugin = _load_plugin_module()
+    error = plugin._validate_write_commands_shape("p", "c", [{"type": "layout_nodes", **args}])
+    assert error and error["status"] == "invalid_command_schema"
+
+
 def test_canvas_command_schema_accepts_minimal_variants_and_rejects_union_shell():
     from jsonschema import Draft202012Validator
     from jsonschema.exceptions import ValidationError
@@ -11213,7 +11270,9 @@ def test_canvas_command_schema_accepts_minimal_variants_and_rejects_union_shell(
             "target": "node-2",
             "link_type": "context_for",
         },
-        {"type": "layout_nodes", "mode": "grid"},
+        {"type": "layout_nodes", "mode": "auto"},
+        {"type": "layout_nodes", "mode": "grid", "columns": 3, "focus": False},
+        {"type": "layout_nodes", "mode": "horizontal", "align": "center"},
         {"type": "group_nodes", "node_ids": ["node-1", "node-2"]},
         {"type": "move_nodes", "positions": {"node-1": {"x": 1, "y": 2}}},
         {"type": "move_nodes", "deltas": {"node-1": {"x": 1, "y": -1}}},

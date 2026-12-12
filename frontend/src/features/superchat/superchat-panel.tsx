@@ -11463,11 +11463,21 @@ function canvasCommandPlanLabel(command: CanvasChatCommand): string {
     case "layout_nodes":
       return "整理布局";
     case "group_nodes":
-      return "创建普通组";
+      return command.group_kind === "storyboard" ? "创建分镜组" : command.group_kind === "story" ? "创建故事组" : "创建普通组";
+    case "duplicate_nodes":
+      return "复制节点";
+    case "ungroup_nodes":
+      return "解散分组";
+    case "reparent_nodes":
+      return command.group_id ? "移入分组" : "移出分组";
+    case "resize_node":
+      return "调整节点尺寸";
     case "move_nodes":
       return "移动节点";
     case "select_nodes":
       return "选中节点";
+    case "canvas_control":
+      return { undo: "撤销", redo: "重做", fit_view: "适应画布", zoom_in: "放大画布", zoom_out: "缩小画布" }[command.action];
     case "run_node_action":
       if (command.action === "generate_image") return "生成图片";
       if (command.action === "generate_video") return "生成视频";
@@ -11490,6 +11500,7 @@ function canvasCommandPlanPrimary(command: CanvasChatCommand): string | undefine
     case "add_next_node":
       return command.source_node_id;
     case "update_node_data":
+    case "resize_node":
     case "run_node_action":
       return command.node_id;
     case "open_mainline_projection":
@@ -11499,6 +11510,9 @@ function canvasCommandPlanPrimary(command: CanvasChatCommand): string | undefine
     case "delete_nodes":
     case "select_nodes":
     case "group_nodes":
+    case "duplicate_nodes":
+    case "ungroup_nodes":
+    case "reparent_nodes":
       return command.node_ids.join(", ");
     case "layout_nodes":
       return command.node_ids?.length ? command.node_ids.join(", ") : "当前画布";
@@ -11546,11 +11560,24 @@ function canvasCommandPlanDetails(command: CanvasChatCommand): string[] {
   } else if (command.type === "create_edge") {
     details.push(`link_type：${command.link_type}`);
   } else if (command.type === "layout_nodes") {
-    details.push(`模式：${command.mode}`);
+    const modes = { auto: "自动排列", graph: "按连线排列", grid: "网格", horizontal: "水平等距", vertical: "垂直等距" };
+    details.push(modes[command.mode]);
+    if (command.columns) details.push(`${command.columns} 列`);
+    if (command.align) {
+      const labels = command.mode === "horizontal"
+        ? { start: "顶部对齐", center: "垂直居中", end: "底部对齐" }
+        : { start: "左对齐", center: "水平居中", end: "右对齐" };
+      details.push(labels[command.align]);
+    }
+    if (command.focus === false) details.push("保留视角");
     details.push(command.node_ids?.length ? `数量：${command.node_ids.length}` : "范围：当前画布全部节点");
   } else if (command.type === "group_nodes") {
     details.push(`数量：${command.node_ids.length}`);
     if (command.label) details.push(`名称：${command.label}`);
+  } else if (command.type === "resize_node") {
+    details.push(`${command.width} × ${command.height}`);
+  } else if (command.type === "reparent_nodes") {
+    details.push(command.group_id ? `目标组：${command.group_id}` : "目标：画布根层");
   } else if (command.type === "move_nodes") {
     const moveCount = new Set([
       ...Object.keys(command.positions ?? {}),

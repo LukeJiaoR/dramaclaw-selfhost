@@ -512,3 +512,33 @@ async def test_live_frame_records_delivery_metrics(scoped_canvas, monkeypatch):
     replay_before = before.get("canvas_push.replay_age_ms", {})
     replay_after = after.get("canvas_push.replay_age_ms", {})
     assert replay_after.get("count", 0) == replay_before.get("count", 0)
+
+
+@pytest.mark.parametrize("signal_name", ["changes.signal", "canvas_command.signal"])
+async def test_macos_detects_fast_signal_replacement(tmp_path, monkeypatch, signal_name):
+    from types import SimpleNamespace
+
+    from watchfiles import Change
+
+    from novelvideo.freezone import canvas_signal_watch as watch
+
+    path = tmp_path / signal_name
+
+    async def coarse_poll(*directories, **options):
+        assert directories == (tmp_path,)
+        assert options["force_polling"] and options["yield_on_timeout"]
+        for _ in range(2):
+            pending = tmp_path / "next"
+            pending.touch()
+            os.utime(pending, (100, 100))
+            pending.replace(path)
+            yield set()  # Same mtime, so a coarse watcher reports no changes.
+            yield set()  # An idle tick must not wake the subscriber again.
+
+    monkeypatch.setattr(watch, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(watch, "awatch", coarse_poll)
+    events = [
+        changes
+        async for changes in watch.watch_canvas_signals(tmp_path, signal_name=signal_name)
+    ]
+    assert events == [{(Change.modified, str(path))}] * 2

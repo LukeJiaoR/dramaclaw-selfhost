@@ -1977,8 +1977,19 @@ class NewApiVideoGenerator(VideoGeneratorBase):
             NEWAPI_VIDEO_RESOLUTION,
         )
 
+        from novelvideo.model_providers.config import resolve
+
         self.egress_context = _video_egress_context(egress_context)
-        if self.egress_context is not None and self.egress_context.is_organization:
+        self._direct = (
+            resolve("video", requested=model or "")
+            if not (self.egress_context and self.egress_context.is_organization)
+            and api_key is None and endpoint is None
+            else None
+        )
+        if self._direct:
+            self.api_key, self.base_url = self._direct.credentials
+            model = self._direct.model
+        elif self.egress_context is not None and self.egress_context.is_organization:
             # Organization egress is request-scoped: the credential never lands on
             # the instance, so there is no local gateway to select a mode from.
             self.api_key = ""
@@ -2074,6 +2085,8 @@ class NewApiVideoGenerator(VideoGeneratorBase):
 
     @property
     def headers(self) -> dict[str, str]:
+        if self._direct:
+            return self._direct.provider.headers
         return {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -2126,7 +2139,8 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         timeout = self._client_timeout()
         request_headers = {**(headers or self.headers), "Accept-Encoding": "identity"}
         async with aiohttp.ClientSession(timeout=timeout, auto_decompress=False) as session:
-            async with session.get(url, headers=request_headers) as resp:
+            redirect = {"allow_redirects": False} if self._direct else {}
+            async with session.get(url, headers=request_headers, **redirect) as resp:
                 if resp.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
                     raise ValueError("Unsupported video status response encoding")
                 if (resp.content_length or 0) > _STATUS_MAX_BYTES:
@@ -2154,6 +2168,10 @@ class NewApiVideoGenerator(VideoGeneratorBase):
     async def _download_video(self, url: str, output_path: str) -> VideoDeliveryReceipt:
         from novelvideo.utils.media_download import download_to_path
 
+        if self._direct:
+            from novelvideo.model_providers.video import download_headers
+
+            return await download_to_path(url, output_path, headers=download_headers(self._direct, url))
         return await download_to_path(url, output_path)
 
     @staticmethod
@@ -2291,6 +2309,10 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         if normalized_mode == "text_to_video":
             return
 
+        frame_input = self._relay_frame_input
+        if self._direct and self._direct.provider.protocol in {"comfyui_native", "veo3", "volcengine_omni", "autodl_comfyui_h3"}:
+            from novelvideo.model_providers.video import frame_input
+
         if normalized_mode == "first_frame":
             first_frame_path = image_path
             if not first_frame_path:
@@ -2305,7 +2327,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 )
             if not first_frame_path:
                 raise ValueError("first frame is required for first_frame mode")
-            metadata["image_url"] = await self._relay_frame_input(first_frame_path)
+            metadata["image_url"] = await frame_input(first_frame_path)
             return
 
         if normalized_mode == "first_last_frame":
@@ -2314,11 +2336,11 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     "at least one keyframe is required for first_last_frame mode"
                 )
             if image_path:
-                metadata["first_frame_image"] = await self._relay_frame_input(
+                metadata["first_frame_image"] = await frame_input(
                     image_path
                 )
             if last_frame_path:
-                metadata["last_frame_image"] = await self._relay_frame_input(
+                metadata["last_frame_image"] = await frame_input(
                     str(last_frame_path)
                 )
             return
@@ -2345,7 +2367,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 continue
             seen.add(identity)
             if media_type == "image":
-                url = await self._relay_frame_input(path)
+                url = await frame_input(path)
             elif media_type == "link":
                 parsed = urllib.parse.urlsplit(path)
                 if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -3581,6 +3603,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     payload, media_type="video"
                 )
                 payload = enforce_newapi_video_duration_contract(payload)
+                submit_url = f"{request_base_url}/video/generations"
+                submit_payload = payload
+                if self._direct and not organization_request:
+                    from novelvideo.model_providers import video
+
+                    submit_url, submit_payload = await video.submission(self._direct, payload)
                 if claim is not None:
                     claim.write({"state": "submitting", "route": route, **binding})
                 reservation_id = await _reserve_video_model_call(
@@ -3621,9 +3649,12 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         headers=request_headers,
                     )
                 else:
-                    submitted = await self._post_json(
-                        f"{request_base_url}/video/generations", payload
-                    )
+                    submitted = await self._post_json(submit_url, submit_payload)
+                    if self._direct:
+                        submitted = {
+                            **video.normalize_task(self._direct, submitted),
+                            "_newapi_request_id": submitted.get("_newapi_request_id", ""),
+                        }
                 task_id = self._task_id_from_submit_response(submitted)
                 provider_request_id = str(submitted.get("_newapi_request_id") or "").strip()
                 if claim is not None:
@@ -3724,6 +3755,10 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     _renew_receipt_hold(claim)
                 poll_url = f"{request_base_url}/video/generations/{task_id}"
                 try:
+                    if self._direct and not organization_request:
+                        from novelvideo.model_providers import video
+
+                        poll_url = video.poll_url(self._direct, task_id)
                     if organization_request:
                         polled = await self._get_json(poll_url, headers=request_headers)
                     elif kwargs.get("recovery_poll_once"):
@@ -3731,6 +3766,8 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                             polled = await self._get_json(poll_url)
                     else:
                         polled = await self._get_json(poll_url)
+                    if self._direct and not organization_request:
+                        polled = video.normalize_task(self._direct, polled, task_id)
                 except (aiohttp.ClientError, OSError, ValueError, RecursionError, NewApiVideoError):
                     if claim is not None:
                         raise VideoSubmissionUnknown(
@@ -4897,6 +4934,16 @@ def newapi_video_backend_options(
     from novelvideo.config import NEWAPI_VIDEO_MODELS
     from novelvideo.shared.runtime_env import is_ce_effective
 
+    from novelvideo.model_providers.config import active_config
+
+    builtin = active_config()
+    if builtin:
+        from novelvideo.model_gateway_settings import get_builtin_media_model_catalog
+
+        return {
+            f"newapi_{entry['id']}": entry["label"]
+            for entry in get_builtin_media_model_catalog("video")
+        }
     models = [
         model
         for model in NEWAPI_VIDEO_MODELS

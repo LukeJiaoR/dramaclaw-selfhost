@@ -5,6 +5,7 @@
 # 还使用导入和生成命令，灾备恢复手册则依赖 backup restore-cell。
 
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -376,6 +377,33 @@ def ui(
     api(port=port, host=host, reload=reload)
 
 
+@contextmanager
+def _ce_api_instance():
+    """Prevent two inline CE schedulers from owning the same state directory."""
+    from novelvideo.shared.runtime_env import is_ce_effective
+
+    if not is_ce_effective():
+        yield
+        return
+
+    import portalocker
+    from novelvideo.config import STATE_DIR
+
+    state = Path(STATE_DIR).resolve()
+    pinned = os.environ.get("DRAMACLAW_LOCAL_CE_ROOT")
+    if pinned and state != (Path(pinned) / "state").resolve():
+        raise typer.BadParameter("本机数据目录与已固定的实例不一致，请使用 ./scripts/start-ce.sh")
+    state.mkdir(parents=True, exist_ok=True)
+    with (state / ".ce-api.lock").open("a+b") as handle:
+        try:
+            portalocker.lock(handle, portalocker.LOCK_EX | portalocker.LOCK_NB)
+        except portalocker.exceptions.AlreadyLocked:
+            raise typer.BadParameter(
+                f"{state} 已有运行中的 API。请使用 ./scripts/start-ce.sh --status 查看当前实例。"
+            ) from None
+        yield
+
+
 @app.command()
 def api(
     port: int = typer.Option(8780, "--port", "-p", help="API 服务端口"),
@@ -395,13 +423,14 @@ def api(
 
     api_host = host or os.environ.get("NOVELVIDEO_API_HOST", "0.0.0.0")
     api_port = port or int(os.environ.get("NOVELVIDEO_API_PORT", "8780"))
-    console.print(f"[green]访问: http://{api_host}:{api_port}/api/v1[/green]")
-    uvicorn.run(
-        "novelvideo.api.app:app",
-        host=api_host,
-        port=api_port,
-        reload=reload,
-    )
+    with _ce_api_instance():
+        console.print(f"[green]访问: http://{api_host}:{api_port}/api/v1[/green]")
+        uvicorn.run(
+            "novelvideo.api.app:app",
+            host=api_host,
+            port=api_port,
+            reload=reload,
+        )
 
 
 @app.command("migrate-scene-names")

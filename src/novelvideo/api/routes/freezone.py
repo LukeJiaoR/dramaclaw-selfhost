@@ -9687,8 +9687,10 @@ async def _ee_media_model_catalog(media_type: str) -> list[dict[str, Any]] | Non
         catalog = get_port("media_model_catalog")
     except PortNotRegistered:
         from novelvideo.model_gateway_settings import (
+            MODE_BUILTIN,
             MODE_CUSTOM,
             MODE_HYBRID,
+            get_builtin_media_model_catalog,
             get_ce_media_model_catalog,
             get_effective_newapi_config,
             get_official_media_model_catalog,
@@ -9697,6 +9699,8 @@ async def _ee_media_model_catalog(media_type: str) -> list[dict[str, Any]] | Non
 
         if is_ce_effective():
             mode = get_effective_newapi_config().mode
+            if mode == MODE_BUILTIN:
+                return get_builtin_media_model_catalog(media_type)
             if media_type in {"image", "video"}:
                 # Canvas choices and picker guides belong to a single catalog.
                 # Hybrid may route an official video ID locally, not add new choices.
@@ -12522,6 +12526,7 @@ async def _audio_clone_choices(ctx: ProjectContext) -> list[dict]:
             or entry.get("enabled") is False
             or (entry.get("request") or {}).get("endpoint") != "audio/speech"
             or "lingshan-mu-11" in ids
+            or "dc-voice-design" in ids
         ):
             continue
         requires_voice_id = bool(ids & design_targets) or any(
@@ -18984,6 +18989,7 @@ async def create_canvas_confirmation(
         structural_types = {
             "create_node", "add_next_node", "create_edge", "delete_edges", "update_node_data",
             "move_nodes", "layout_nodes", "group_nodes", "select_nodes",
+            "duplicate_nodes", "ungroup_nodes", "reparent_nodes", "resize_node",
         }
         structural = [
             command for command in commands_in if command.get("type") in structural_types

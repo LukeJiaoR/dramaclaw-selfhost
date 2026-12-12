@@ -127,9 +127,9 @@ function makeData(
   };
 }
 
-function renderNode(data: BeatContextNodeData = makeData()) {
+function renderNode(data: BeatContextNodeData = makeData(), open = true) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <BeatContextNode
         id="context_beat"
@@ -147,7 +147,22 @@ function renderNode(data: BeatContextNodeData = makeData()) {
       />
     </QueryClientProvider>,
   );
+  if (open) fireEvent.click(view.getByRole("button", { name: "查看详情" }));
+  return view;
 }
+
+it("keeps a compact preview and the source handle until details are requested", async () => {
+  const view = renderNode(makeData(), false);
+  const preview = view.container.querySelector('[data-slot="node-summary"]');
+  expect(preview).toHaveTextContent("全景镜头，兰州拉面馆内。");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const handle = screen.getByTestId("handle-source-source");
+  fireEvent.doubleClick(preview!);
+  expect(await screen.findByRole("textbox")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "收起" }));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByTestId("handle-source-source")).toBe(handle);
+});
 
 beforeEach(() => {
   updateBeat.mockClear();
@@ -313,7 +328,7 @@ describe("BeatContextNode", () => {
       }),
     );
 
-    expect(screen.getByText("自定义镜头上下文")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "自定义镜头上下文" })).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "同步到主线" }),
     ).not.toBeInTheDocument();

@@ -48,7 +48,8 @@ import {
 } from '@/features/canvas/domain/canvasNodes';
 import { isSystemManagedNodeData } from '@/features/canvas/domain/mainlineNodeFlags';
 import { BackgroundCropperDialog } from '@/features/canvas/ui/BackgroundCropperDialog';
-import { NodeHeader, NODE_HEADER_FLOATING_POSITION_CLASS } from '@/features/canvas/ui/NodeHeader';
+import { NodeSummaryCard } from '@/features/canvas/ui/NodeSummaryCard';
+import { SKILL_SUMMARY_SIZE } from '@/features/canvas/domain/summarySizes';
 import { NODE_INLINE_ERROR_MESSAGE_CLASS } from '@/features/canvas/ui/nodeControlStyles';
 import {
   normalizedSkillParameters,
@@ -102,7 +103,6 @@ type SkillNodeProps = NodeProps & {
 
 type DirectorWorldDestination = 'selected_background' | 'director_combined';
 
-const DEFAULT_WIDTH = 380;
 const OUTPUT_X_OFFSET = 460;
 const OUTPUT_Y_SPACING = 260;
 const RESULT_POLL_DELAY_MS = 700;
@@ -542,7 +542,7 @@ function SourceActionButton({
   return (
     <button
       type="button"
-      className={`min-h-[58px] rounded-[8px] border border-white/10 bg-black/20 px-3 py-2 text-left transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+      className={`min-h-[58px] rounded-[8px] border border-[var(--ui-border-soft)] bg-text-dark/[0.03] px-3 py-2 text-left transition hover:bg-text-dark/[0.08] disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
       disabled={disabled}
       onClick={onClick}
     >
@@ -563,33 +563,7 @@ const EMPHASIZED_INPUT_ROLES = new Set<string>([
   'scene_reverse_master',
   'background',
 ]);
-const SKILL_INPUT_HANDLE_LEFT = -17;
-const SKILL_ROW_INPUT_HANDLE_LEFT = -30;
-const SKILL_CARD_CLASS = 'rounded-[8px] border border-white/10 bg-white/[0.04] px-3 py-2';
-
-function SkillInputHandle({
-  id,
-  emphasized = false,
-  leftOffset = SKILL_INPUT_HANDLE_LEFT,
-}: {
-  id: string;
-  emphasized?: boolean;
-  leftOffset?: number;
-}) {
-  const className = emphasized
-    ? 'skill-node-input-handle !h-2.5 !w-2.5 !border-0 !bg-cyan-300'
-    : 'skill-node-input-handle !h-2.5 !w-2.5 !border-0 !bg-cyan-300';
-
-  return (
-    <Handle
-      type="target"
-      position={Position.Left}
-      id={id}
-      className={className}
-      style={{ left: leftOffset, top: '50%' }}
-    />
-  );
-}
+const SKILL_CARD_CLASS = 'rounded-lg bg-text-dark/[0.04] px-3 py-2';
 
 function assertCurrentRunContext(
   projectId: string,
@@ -662,7 +636,6 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
   const [directorWorldDestination, setDirectorWorldDestination] = useState<DirectorWorldDestination | null>(null);
   const [submitInFlight, setSubmitInFlight] = useState(false);
   const [taskRecordGraceUntil, setTaskRecordGraceUntil] = useState(0);
-  void selected;
 
   useEffect(() => {
     let cancelled = false;
@@ -808,10 +781,9 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
     && (!taskCenterHydrated || taskRecordGraceActive);
   const isBusy = data.generationOwner === 'server' || submitInFlight || taskIsActive || waitingForTaskRecord;
   const submitLabel = t(taskStatusLabelKey(trackedTask, submitInFlight, waitingForTaskRecord));
-  const resolvedWidth = typeof width === 'number' ? width : DEFAULT_WIDTH;
+  const title = (skill && translateSkillName(skill, t)) || data.displayName || t('viewer.threeD.skillFallbackTitle');
   const isSetSelectedBackgroundSkill = data.skill_id === 'freezone.set_selected_background';
   const isSetDirectorCombinedSkill = data.skill_id === 'freezone.set_director_combined';
-  const localizedSkillName = skill ? translateSkillName(skill, t) : null;
   const localizedSkillDescription = skill ? translateSkillDescription(skill, t) : null;
   const mainlineManaged = isSystemManagedNodeData(data);
   const embeddedSceneAssets = useMemo(
@@ -1034,7 +1006,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
 
   useEffect(() => {
     updateNodeInternals(id);
-  }, [id, inputHandleIds, outputHandleIds, resolvedWidth, updateNodeInternals]);
+  }, [id, inputHandleIds, outputHandleIds, width, updateNodeInternals]);
 
   const materializeOutputs = (
     outputs: SkillRunOutput[],
@@ -1447,54 +1419,17 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
     });
   }, [handleSubmit, id]);
 
-  return (
-    <div
-      className="group relative w-full overflow-visible"
-      style={{ width: resolvedWidth }}
-    >
-      {outputHandleIds.map((handleId, index) => (
-        <Handle
-          key={handleId}
-          type="source"
-          position={Position.Right}
-          id={handleId}
-          className="!h-2.5 !w-2.5 !border-0 !bg-emerald-300"
-          style={{ top: handleTop(index, outputHandleIds.length) }}
-        />
-      ))}
-      <NodeHeader
-        className={NODE_HEADER_FLOATING_POSITION_CLASS}
-        icon={<Boxes className="h-4 w-4" />}
-        titleText={
-          localizedSkillName ?? data.displayName ?? t('viewer.threeD.skillFallbackTitle')
-        }
-        editable={false}
-      />
-
-      <div className="flex min-h-[240px] flex-col overflow-visible rounded-[var(--node-radius)] border border-cyan-200/25 bg-[rgba(12,22,30,0.94)] text-text-dark shadow-[0_16px_44px_rgba(0,0,0,0.36)]">
-        <div className="border-b border-white/10 px-4 py-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-white">
-                {localizedSkillName ??
-                  (isLoading
-                    ? t('viewer.threeD.skillLoading')
-                    : t('viewer.threeD.skillUnknown'))}
-              </div>
-              <div className="mt-1 line-clamp-2 text-xs leading-5 text-text-muted">
-                {localizedSkillDescription ?? loadError ?? data.skill_id}
-              </div>
-            </div>
-            <div className="shrink-0 rounded-full border border-cyan-200/20 bg-cyan-300/10 px-2 py-1 text-[10px] font-medium text-cyan-100">
-              {skill ? translateSkillProviderLabel(skill.provider, t) : 'skill'}
-            </div>
+  const renderDetails = () => (
+      <div className="flex shrink-0 flex-col">
+        {localizedSkillDescription && skill && (
+          <div className="px-4 pt-3 text-xs leading-5 text-text-muted">
+            {translateSkillProviderLabel(skill.provider, t)} · {localizedSkillDescription}
           </div>
-        </div>
-
+        )}
         {isLoading ? (
           <div className="flex flex-1 items-center justify-center gap-2 text-xs text-text-muted">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            loading registry
+            {t('viewer.threeD.skillLoading')}
           </div>
         ) : skill ? (
           <div className="flex flex-1 flex-col gap-3 p-4">
@@ -1519,7 +1454,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                         className={SKILL_CARD_CLASS}
                       >
                         <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 text-xs font-medium text-white">
+                          <div className="min-w-0 text-xs font-medium text-text-dark">
                             {parameterLabel}
                           </div>
                           <button
@@ -1534,8 +1469,8 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                             className={[
                               'relative h-6 w-11 shrink-0 rounded-full border transition',
                               isSelected
-                                ? 'border-cyan-300 bg-cyan-300'
-                                : 'border-white/15 bg-black/30 hover:bg-white/10',
+                                ? 'border-transparent bg-[rgb(var(--accent-rgb))]'
+                                : 'border-[var(--ui-border-strong)] bg-text-dark/[0.08] hover:bg-text-dark/[0.08]',
                               isBusy ? 'cursor-not-allowed opacity-60' : '',
                             ].join(' ')}
                           >
@@ -1557,7 +1492,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                       key={entry.key}
                       className={SKILL_CARD_CLASS}
                     >
-                      <div className="mb-2 text-xs font-medium text-white">{parameterLabel}</div>
+                      <div className="mb-2 text-xs font-medium text-text-dark">{parameterLabel}</div>
                       <div
                         className="nodrag nopan grid gap-1 rounded-[6px] bg-black/35 p-1"
                         style={{
@@ -1587,8 +1522,8 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                               className={[
                                 'min-h-8 rounded-[5px] px-2 text-xs font-semibold transition active:scale-[0.99]',
                                 isSelected
-                                  ? 'bg-cyan-300 text-slate-950 shadow-sm'
-                                  : 'cursor-pointer text-white/55 hover:bg-white/10 hover:text-white',
+                                  ? 'bg-text-dark text-bg-dark'
+                                  : 'cursor-pointer text-text-dark/60 hover:bg-text-dark/[0.08] hover:text-text-dark',
                                 isBusy ? 'cursor-not-allowed opacity-60' : '',
                               ].join(' ')}
                             >
@@ -1605,7 +1540,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
 
             <div className="space-y-2">
               <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-text-muted">
-                Inputs
+                {t('viewer.threeD.skillStatus.inputs')}
               </div>
               {skill.inputs.map((input) => {
                 const boundEdges = findBoundEdges(incomingEdges, input.role).filter(
@@ -1614,7 +1549,6 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                 const referenceHandles = isReferenceInputRole(input.role)
                   ? referenceInputHandlesByRole[input.role]
                   : [];
-                const usesRowHandles = referenceHandles.length > 0;
                 const emphasizedInput = EMPHASIZED_INPUT_ROLES.has(input.role);
                 const noReferenceLabel = input.role === 'identity' && beatContextReferences.noCharacter
                   ? t('viewer.threeD.skillInputNoCharacter')
@@ -1645,45 +1579,13 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                     </div>
                   );
                 };
-                const renderAnchoredChipRow = (edge: CanvasEdge, forcedHandleId?: string) => {
-                  const handleId = forcedHandleId ?? (
-                    referenceHandles.length > 0
-                      ? nonEmptyHandleId(edge.targetHandle)
-                      : input.role
-                  );
-                  return (
-                    <div
-                      key={edge.id}
-                      className="relative flex max-w-full"
-                    >
-                      {usesRowHandles && handleId ? (
-                        <SkillInputHandle
-                          id={handleId}
-                          leftOffset={SKILL_ROW_INPUT_HANDLE_LEFT}
-                        />
-                      ) : null}
-                      {renderBoundChip(edge)}
-                    </div>
-                  );
-                };
                 const renderContextReferenceRow = (handleId: string) => (
-	                  <div
-	                    key={handleId}
-	                    className="relative flex max-w-full"
-	                  >
-	                    <SkillInputHandle
-	                      id={handleId}
-	                      leftOffset={SKILL_ROW_INPUT_HANDLE_LEFT}
-	                    />
-	                    <div className="flex max-w-full items-center gap-2 text-xs text-text-dark">
-	                      <div className="flex h-6 w-6 items-center justify-center rounded-[5px] border border-white/10 bg-white/[0.04] text-text-muted">
-	                        <FileText className="h-3.5 w-3.5" />
-	                      </div>
-	                      <span className="truncate">
-	                        {t('viewer.threeD.skillInputFromBeatContext')} · {labelFromReferenceHandle(handleId)}
-	                      </span>
-	                    </div>
-	                  </div>
+                  <div key={handleId} className="flex max-w-full items-center gap-2 text-xs text-text-dark">
+                    <FileText className="size-3.5 shrink-0 text-text-muted" />
+                    <span className="truncate">
+                      {t('viewer.threeD.skillInputFromBeatContext')} · {labelFromReferenceHandle(handleId)}
+                    </span>
+                  </div>
                 );
                 const renderReferenceRows = () => {
                   const renderedEdgeIds = new Set<string>();
@@ -1693,13 +1595,13 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                     );
                     if (edge) {
                       renderedEdgeIds.add(edge.id);
-                      return renderAnchoredChipRow(edge, handleId);
+                      return renderBoundChip(edge);
                     }
                     return renderContextReferenceRow(handleId);
                   });
                   for (const edge of boundEdges) {
                     if (!renderedEdgeIds.has(edge.id)) {
-                      rows.push(renderAnchoredChipRow(edge));
+                      rows.push(renderBoundChip(edge));
                     }
                   }
                   return rows;
@@ -1709,14 +1611,11 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                     key={input.role}
                     className={`relative ${SKILL_CARD_CLASS}`}
                   >
-                    {!usesRowHandles ? (
-                      <SkillInputHandle id={input.role} emphasized={emphasizedInput} />
-                    ) : null}
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-white">
+                      <span className="font-medium text-text-dark">
                         {translateSkillInputLabel(input.role, input.label, t)}
                       </span>
-                      <span className={input.required ? 'text-amber-200' : 'text-text-muted'}>
+                      <span className={input.required ? 'text-text-dark/75' : 'text-text-muted'}>
                         {translateSkillRequirement(input.required, t)} · {translateSkillCardinality(input.cardinality, t)}
                       </span>
                     </div>
@@ -1735,7 +1634,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                         </span>
                       ) : boundEdges.length === 0 ? (
                         <span
-                          className={`text-xs ${emphasizedInput ? 'text-cyan-200/80' : 'text-text-muted'}`}
+                          className={`text-xs ${emphasizedInput ? 'text-text-dark/80' : 'text-text-muted'}`}
                         >
                           {t('viewer.threeD.skillInputUnbound')}
                           {emphasizedInput
@@ -1743,7 +1642,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                             : null}
                         </span>
                       ) : (
-                        boundEdges.map((edge) => renderAnchoredChipRow(edge))
+                        boundEdges.map((edge) => renderBoundChip(edge))
                       )}
                     </div>
                   </div>
@@ -1752,16 +1651,16 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
             </div>
 
             {isSetSelectedBackgroundSkill && (
-              <div className="rounded-[8px] border border-amber-300/20 bg-amber-300/[0.06] p-3">
+              <div className="rounded-[8px] border border-[var(--ui-border-soft)] p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-amber-100">
+                  <div className="text-xs font-semibold text-text-dark">
                     {t('viewer.threeD.currentBackgroundSource')}
                   </div>
                   {sourcePickerBusy && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-100/70" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-text-muted" />
                   )}
                 </div>
-                <div className="mb-3 rounded-[8px] border border-white/10 bg-black/20 p-2">
+                <div className="mb-3 rounded-[8px] border border-[var(--ui-border-soft)] bg-text-dark/[0.03] p-2">
                   <div className="mb-1 text-[11px] text-text-muted">
                     {t('viewer.threeD.savedEnvOnlyBackground')}
                   </div>
@@ -1819,13 +1718,13 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
             )}
 
             {isSetDirectorCombinedSkill && (
-              <div className="rounded-[8px] border border-cyan-300/20 bg-cyan-300/[0.06] p-3">
+              <div className="rounded-[8px] border border-[var(--ui-border-soft)] p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-cyan-100">
+                  <div className="text-xs font-semibold text-text-dark">
                     {t('viewer.threeD.directorCombinedSourceTitle')}
                   </div>
                   {sourcePickerBusy && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-100/70" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-text-muted" />
                   )}
                 </div>
                 <SourceActionButton
@@ -1855,7 +1754,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
                 {skill.outputs.map((output) => (
                   <span
                     key={output.role}
-                    className="rounded-full border border-emerald-200/20 bg-emerald-300/10 px-2 py-1 text-[11px] text-emerald-100"
+                    className="rounded-full border border-[var(--ui-border-soft)] bg-text-dark/[0.04] px-2 py-1 text-[11px] text-text-dark"
                   >
                     {translateSkillOutputLabel(output.role, output.label, t)}
                   </span>
@@ -1867,7 +1766,7 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
               type="button"
               disabled={!ready || isBusy}
               onClick={handleSubmit}
-              className="mt-auto inline-flex items-center justify-center gap-2 rounded-[8px] bg-cyan-300 px-3 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-200 disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-text-muted"
+              className="mt-auto inline-flex items-center justify-center gap-2 rounded-lg bg-text-dark px-3 py-2 text-sm font-medium text-bg-dark transition hover:bg-text-dark/90 disabled:cursor-not-allowed disabled:bg-text-dark/[0.07] disabled:text-text-muted"
             >
               {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
               {submitLabel}
@@ -1884,6 +1783,70 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
               id: data.skill_id || t('viewer.threeD.skillStatus.emptySkillId'),
             })}
           </div>
+        )}
+      </div>
+  );
+
+  // Keep one visible anchor per role (including named prop/identity handles).
+  // Their positions are independent of the detail panel and its scroll offset.
+  const status = isBusy
+    ? (trackedTask ? submitLabel : t('viewer.threeD.skillStatus.generating'))
+    : data.generationError || sourcePickerError || loadError
+      || (isLoading ? t('viewer.threeD.skillLoading') : !skill ? t('viewer.threeD.skillUnknown') : null);
+  const rows = Math.max(1, inputHandleIds.length + (status ? 1 : 0));
+  return (
+    <NodeSummaryCard
+      nodeId={id}
+      selected={selected}
+      icon={<Boxes className="size-4" />}
+      title={title}
+      size={{ width: SKILL_SUMMARY_SIZE.width, height: 56 + rows * 28 }}
+      renderDetails={renderDetails}
+    >
+      {outputHandleIds.map((handleId, index) => (
+        <Handle
+          key={handleId}
+          type="source"
+          position={Position.Right}
+          id={handleId}
+          style={{ top: handleTop(index, outputHandleIds.length) }}
+        />
+      ))}
+      <div className="min-w-0 text-xs">
+        {inputHandleIds.map((handleId) => {
+          const role = handleId.split(':', 1)[0];
+          const input = skill?.inputs.find((item) => item.role === role);
+          const label = input ? translateSkillInputLabel(input.role, input.label, t) : role;
+          const bound = incomingEdges.find((edge) =>
+            (nonEmptyHandleId(edge.targetHandle) ?? roleFromEdge(edge)) === handleId,
+          );
+          const source = bound
+            ? resolveSourceLabel(nodeById.get(bound.source), t('viewer.threeD.skillStatus.missingSource'))
+            : handleId.includes(':') ? labelFromReferenceHandle(handleId) : null;
+          return (
+            <div key={handleId} className="relative flex h-7 items-center justify-between gap-3">
+              <Handle
+                type="target"
+                position={Position.Left}
+                id={handleId}
+                title={source ? `${label} · ${source}` : label}
+                className="skill-node-input-handle !size-2 !border-0 !bg-text-dark/50 hover:!bg-[rgb(var(--accent-rgb))]"
+                style={{ left: -13, top: '50%' }}
+              />
+              <span className="max-w-[55%] truncate text-text-dark/85">{label}</span>
+              <span className="min-w-0 truncate text-text-muted" title={source ?? undefined}>
+                {source ?? (input?.required ? t('viewer.threeD.skillInputUnbound') : translateSkillRequirement(false, t))}
+              </span>
+            </div>
+          );
+        })}
+        {status ? (
+          <div role="status" className="flex h-7 items-center gap-1.5" title={status}>
+            {isBusy && <Loader2 className="size-3.5 shrink-0 animate-spin" />}
+            <span className={isBusy || isLoading ? 'truncate text-text-muted' : 'truncate text-destructive'}>{status}</span>
+          </div>
+        ) : !inputHandleIds.length && (
+          <div className="truncate leading-7 text-text-muted">{localizedSkillDescription || data.skill_id}</div>
         )}
       </div>
       {isSetSelectedBackgroundSkill && beatTarget && cropSource && (
@@ -1907,16 +1870,6 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
           onError={(message) => setSourcePickerError(message)}
         />
       )}
-      {inputHandleIds.map((handleId, index) => (
-        <Handle
-          key={`fallback-${handleId}`}
-          type="target"
-          position={Position.Left}
-          id={handleId}
-          className="!pointer-events-none !h-2.5 !w-2.5 !border-0 !bg-cyan-300 !opacity-0"
-          style={{ top: handleTop(index, inputHandleIds.length) }}
-        />
-      ))}
       {(isSetSelectedBackgroundSkill || isSetDirectorCombinedSkill) && beatTarget && (
         <ThreeDDirectorDialog
           open={directorStageOpen}
@@ -1938,6 +1891,6 @@ export const SkillNode = memo(({ id, data, width, selected }: SkillNodeProps) =>
           }
         />
       )}
-    </div>
+    </NodeSummaryCard>
   );
 });

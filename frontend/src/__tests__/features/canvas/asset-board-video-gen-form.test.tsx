@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { submitFreezoneVideoGen } from '@/api/ops';
 import { CANVAS_NODE_TYPES, type CanvasNode } from '@/features/canvas/domain/canvasNodes';
+import { VideoAgentRequestContext } from '@/features/canvas/nodes/shared/VideoAgentButton';
 import { AssetBoardView } from '@/features/canvas/ui/asset-board/AssetBoardView';
 import { useCanvasStore } from '@/stores/canvasStore';
 
@@ -109,6 +110,25 @@ describe('故事板详情 · 视频生成表单', () => {
       detail.querySelector('[data-placeholder="根据文字描述生成视频。"]'),
     ).not.toBeNull();
     expect(within(detail).getByRole('button', { name: '提交' })).toBeInTheDocument();
+    expect(within(detail).queryByRole('button', { name: '让虾导生成' })).not.toBeInTheDocument();
+  });
+
+  it('将未填写提示词的视频节点交给虾导准备生成', () => {
+    seed([emptyVideoNode()]);
+    const askAgent = vi.fn();
+    render(
+      <VideoAgentRequestContext.Provider value={askAgent}>
+        <AssetBoardView visible onLocateNode={() => {}} />
+      </VideoAgentRequestContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '视频节点 1' }));
+
+    const detail = within(detailPanel());
+    expect(detail.getByRole('button', { name: '提交' })).toBeDisabled();
+    fireEvent.click(detail.getByRole('button', { name: '让虾导生成' }));
+
+    expect(askAgent).toHaveBeenCalledExactlyOnceWith('vid-1');
+    expect(submitFreezoneVideoGen).not.toHaveBeenCalled();
   });
 
   it('提示词为空且无上游文本 → 提交按钮禁用', () => {

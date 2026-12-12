@@ -2172,6 +2172,9 @@
       "configureHint": "Configure o estilo do projeto na página de importação"
     },
     "voiceSamples": {
+      "aiGenerate": "Gerar voz com IA",
+      "aiGenerateTitle": "Gerar voz com IA para «{{slot}}»",
+      "generated": "Voz gerada com IA e guardada",
       "title": "Amostras de voz (IndexTTS2)",
       "hint": "Normalmente, carregue apenas a voz predefinida. Substitua as faixas etárias apenas quando as variantes precisarem de um som diferente.",
       "defaultRequired": "Predefinida (obrigatória)",
@@ -3163,6 +3166,7 @@
       "drama": "Drama premium"
     },
     "visualStyles": {
+      "epicScifiLiveAction": "Ficção científica épica em imagem real",
       "anime": "Anime",
       "chinesePeriodDrama": "Drama do Período Chinês",
       "guomanFantasy": "Xianxia Guoman 3D",
@@ -3868,6 +3872,8 @@
       "video": "Vídeo"
     },
     "script": {
+      "aiSuggestSettings": "Sugestão da IA",
+      "aiSuggestionApplied": "Sugestão da IA aplicada: {{reason}}",
       "rhythmDuration": "Duração",
       "rhythmLiteral": "Linha a linha",
       "rhythmDurationHint": "Dividir as cenas pela duração pretendida",
@@ -4152,6 +4158,9 @@
         "prereqHintVoices": ". Aceda a Ativos > Vozes para carregar ou aparar uma voz predefinida para o narrador."
       },
       "video": {
+        "narratorVoiceAiGenerate": "Gerar com IA",
+        "narratorVoiceAiGenerateTitle": "Gerar voz de narração",
+        "narratorVoiceGenerated": "Voz de narração gerada com IA e guardada",
         "started": "Vídeo da batida n.º {{n}} iniciado",
         "regenFailed": "Falha na regeneração",
         "model": "Modelo",
@@ -6315,6 +6324,8 @@
     "annotateResultTitle": "Resultado da anotação"
   },
   "nodeToolbar": {
+    "moreActions": "Mais ações",
+    "copyFailed": "Falha ao copiar",
     "aiEdit": "Edição com IA",
     "panorama": "Panorama",
     "generateDirectorWorld": "Gerar mundo 3DGS",
@@ -7000,6 +7011,8 @@
       "generateFailed": "A geração falhou"
     },
     "operationPanel": {
+      "details": "Ver detalhes",
+      "options": "Definições avançadas",
       "expand": "Expandir",
       "collapse": "Recolher"
     },
@@ -7063,6 +7076,8 @@
       }
     },
     "videoNode": {
+      "askAgent": "Gerar com Xia Director",
+      "askAgentDraft": "Gera um vídeo em {{node}}. Usa a instrução, as referências e as definições existentes e escolhe valores predefinidos adequados para o restante.",
       "uploading": "A carregar...",
       "generating": "A gerar...",
       "noVideo": "Sem vídeo",
@@ -8042,6 +8057,7 @@
         }
       },
       "skillStatus": {
+        "inputs": "Entradas",
         "generating": "A gerar...",
         "submit": "Submeter",
         "queued": "Em fila...",
@@ -8160,7 +8176,7 @@
     "secretSavedBadge": "Guardado",
     "secretSavedPlaceholder": "Guardado · {{preview}} (introduza um novo valor para substituir)",
     "pages": {
-      "models": "Modelos e canais",
+      "models": "Modelos",
       "storage": "Armazenamento de multimédia",
       "freezoneSkills": "Competências da Freezone",
       "freezoneRecipes": "Receitas da Freezone",
@@ -8461,7 +8477,93 @@
       "statusActive": "Ativo",
       "gatewayWarningIconLabel": "O gateway de modelos não está configurado",
       "gatewayNotConfiguredImpact": "O gateway de modelos ativo não está configurado. As chamadas a modelos de texto, imagem, vídeo e áudio irão falhar; configure o canal oficial ou inicialize a NewAPI local antes de gerar conteúdo.",
+      "builtin": {
+        "activate": "Guardar e ativar",
+        "loading": "Carregando configurações de modelos",
+        "select": "Selecionar modelo",
+        "intro": "Adicione um serviço e escolha os modelos. O servidor local envia as solicitações diretamente.",
+        "purpose": "Uso",
+        "feature": "Função",
+        "other": "Outras funções",
+        "hint": "Escolha o serviço e o modelo de cada uso ou digite o nome do modelo. Por padrão, o storyboard usa o modelo de imagem.",
+        "overrideHint": "Estas escolhas têm prioridade. Escolha o padrão para voltar ao modelo desse uso.",
+        "retry": "Recarregar configurações de modelo",
+        "features": {
+          "COGNEE_LLM_MODEL": "Extração de conhecimento",
+          "KEYFRAME_PROMPT_MODEL": "Prompts de quadro-chave",
+          "SCENE_OVERLAP_ANALYSIS_MODEL": "Sobreposição de cenas",
+          "SCENE_SPATIAL_CONTRACT_MODEL": "Restrições espaciais de cena"
+        },
+        "search": "Buscar serviço ou modelo",
+        "models": "Modelos",
+        "noMatch": "Nenhum serviço encontrado",
+        "unsupported": "Protocolo incompatível com este uso",
+        "tooManyModels": "A combinação excederia 4.096 modelos. A lista original foi mantida.",
+        "provider": "Serviços",
+        "name": "Nome do serviço",
+        "protocol": "Protocolo",
+        "add": "Adicionar serviço",
+        "remove": "Remover",
+        "confirm": "Limpar também as seleções desse serviço ao salvar?",
+        "test": "Conectar e listar modelos",
+        "selectAll": "Selecionar tudo",
+        "selectNew": "Selecionar novos",
+        "removeAll": "Remover tudo",
+        "restoreAll": "Restaurar tudo",
+        "removeSelected": "Remover seleção",
+        "restoreSelected": "Restaurar seleção",
+        "removeMatches": "Remover resultados",
+        "restoreMatches": "Restaurar resultados",
+        "syncTitle": "Escolher modelos para sincronizar",
+        "listed": "Já na lista",
+        "addSelected": "Adicionar à lista",
+        "cancel": "Cancelar",
+        "connectedEmpty": "Ligado. Nenhum modelo devolvido. Pode introduzir um nome manualmente.",
+        "syncHint": "Os modelos atuais mantêm-se. A seleção de novos modelos aplica-se aos resultados da pesquisa. Marque os removidos individualmente para os restaurar e guarde as alterações.",
+        "manageModels": "Gerir modelos",
+        "findModel": "Pesquisar modelos",
+        "removed": "Removidos",
+        "restore": "Restaurar",
+        "inUse": "Em uso",
+        "noModels": "Sem modelos para mostrar",
+        "removeHint": "Os modelos removidos ficam fora da lista nas próximas sincronizações. As escolhas existentes mantêm-se ativas.",
+        "removeService": "Remover serviço",
+        "listLimit": "A lista de destino atingiu o limite de 4096 modelos.",
+        "connected": "Ligado · {{total}} disponíveis · {{added}} adicionados",
+        "optional": "Opcional para serviços locais",
+        "retained": "Salvo, deixe em branco para manter",
+        "clearKey": "Limpar chave salva",
+        "keyChanged": "Insira ou limpe a chave após mudar a URL ou o protocolo.",
+        "defaults": "Modelos padrão",
+        "agent": "Agente",
+        "text": "Texto",
+        "vision": "Visão",
+        "image": "Imagem",
+        "storyboard_image": "Storyboard",
+        "video": "Vídeo",
+        "tts": "Voz",
+        "music": "Música",
+        "embedding": "Embeddings",
+        "dimensions": "Dimensões",
+        "model": "Nome do modelo",
+        "inherit": "Usar padrão",
+        "unset": "Sem modelo",
+        "incompatible": "Escolha novamente",
+        "probe": "Testar agente",
+        "cost": "Uma solicitação será enviada e poderá gerar custos.",
+        "agentOk": "Teste de ferramentas do agente concluído.",
+        "advanced": "Ajustes por função",
+        "reset": "Redefinir",
+        "save": "Salvar alterações",
+        "saved": "Conexão direta salva e ativada.",
+        "invalid": "Verifique nomes, URLs, protocolos e parâmetros.",
+        "incomplete": "Defina um modelo padrão e preencha os nomes selecionados.",
+        "workflow": "Cole o fluxo ComfyUI em JSON no formato API.",
+        "stale": "As configurações mudaram. Redefina antes de editar.",
+        "failed": "Verifique a URL, a chave e o protocolo. Você pode digitar o modelo manualmente."
+      },
       "modes": {
+        "builtin": "Direto",
         "official": "Oficial",
         "custom": "Personalizado",
         "hybrid": "Híbrido local + oficial"
@@ -8687,6 +8789,8 @@
           "novelImport": "XiaLiao · Base de conhecimento de romances (Cognee)"
         },
         "features": {
+          "SKETCH_GATE": "Verificar a qualidade visual do esboço",
+          "VIDEO_PROMPT_TRANSLATOR": "Otimizar as instruções de vídeo em inglês",
           "HERMES": "Modelo de conversação do AI Director",
           "GLOBAL_VIDEO_OPTIMIZER": "Otimizar prompts de vídeo a partir de elementos visuais",
           "SEEDANCE2_PROMPT_COMPOSER": "Compor prompts de geração de vídeo",

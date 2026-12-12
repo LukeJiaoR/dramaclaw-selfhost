@@ -202,7 +202,10 @@ DramaClaw 是一条**可自托管的 AI 漫剧生产线**：从原稿到成片�
 
 ## <a name="quick-start"></a>🚀 快速开始
 
-只需要 Docker 和 `docker compose`。不需要 GPU、数据库或消息队列 —— 模型跑在网关后面，状态存在本地磁盘。
+**已有本机源码实例**请运行 `./scripts/start-ce.sh`，打开 <http://127.0.0.1:5173>。
+运行 `./scripts/start-ce.sh --status` 可查看当前地址和数据目录。详见[本地安装](../docs/zh/getting-started/installation.md)。
+
+**新建 Docker 部署**请使用独立目录。Docker 按 Compose 项目名分配数据卷，项目和模型配置与本机源码实例分开存储。
 
 ```bash
 git clone https://github.com/dramaclaw/dramaclaw.git
@@ -213,7 +216,7 @@ docker compose -f docker-compose.release.yml pull
 docker compose -f docker-compose.release.yml up -d
 ```
 
-打开 <http://localhost:8080>，进入**设置 → 模型与渠道**，粘贴 DC key（到 <https://relayclaw.cdnfg.com> 获取）—— 或切到**自定义**接入你自己的供应商。就这样。
+使用自托管源码版时，打开 <http://localhost:8080>，在**功能设置 → 模型配置**中添加模型服务并选择默认模型。
 
 Release Compose 文件运行已发布的 **v2.2.0** 多架构镜像（`DRAMACLAW_VERSION=2.2.0`、`DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.5`）。中国大陆用户可通过 `DRAMACLAW_IMAGE_PREFIX` 切换到阿里云 ACR 镜像。
 
@@ -225,8 +228,8 @@ Release Compose 文件运行已发布的 **v2.2.0** 多架构镜像（`DRAMACLAW
 | 方式 | 适用场景 | 命令 | 指南 |
 |---|---|---|---|
 | **发布镜像** | 试用或自托管某个发布版本 | `docker compose -f docker-compose.release.yml up -d` | [快速开始](../docs/zh/getting-started/quickstart.md) |
-| **源码 Docker** | 运行自己修改过的代码 | 把 [dramaclaw-gateway](https://github.com/dramaclaw/dramaclaw-gateway) clone 到本仓库旁边，然后 `docker compose up -d --build` | [自托管](../docs/zh/guides/self-hosting.md) |
-| **本地开发** | 热重载开发 DramaClaw | `scripts/start-ce.sh`（API `:8780` + 界面 `:5173`；需要 Python 3.11–3.12、`uv`、Node/pnpm、`ffmpeg`） | [安装](../docs/zh/getting-started/installation.md) |
+| **源码 Docker** | 运行自己修改过的代码 | `docker compose up -d --build` | [自托管](../docs/zh/guides/self-hosting.md) |
+| **本地开发** | 使用 Vite 热更新开发界面 | `./scripts/start-ce.sh`（界面 `127.0.0.1:5173`，API `127.0.0.1:8780`） | [安装](../docs/zh/getting-started/installation.md) |
 
 `scripts/start-ce.sh` 会为 macOS 或 Linux 下载打过补丁的 Codex **0.164.0** Agent 运行时，校验固定的 SHA256 后缓存到 `runtime/codex/bin/`。如需使用自己打过补丁的版本，在 `.env` 中设置 `CODEX_BIN`；Windows 用户请使用 WSL2 或 Docker。
 
@@ -334,17 +337,9 @@ Release Compose 文件运行已发布的 **v2.2.0** 多架构镜像（`DRAMACLAW
 
 ## <a name="models"></a>🔌 模型与供应商
 
-所有文本、图片、视频、音频模型都通过 **OpenAI 兼容网关**接入。在**设置 → 模型与渠道**中选择模式：
+自托管源码版只提供内置直连。打开**功能设置 → 模型配置**，在**模型服务**中添加服务，在**默认模型**中为 Agent、文本、图像等用途选择服务和模型。需要为某个功能单独选模型时，使用**按功能覆盖**。
 
-| 模式 | 你需要做的 | 适合 |
-|---|---|---|
-| **官方**（推荐） | 粘贴从 [RelayClaw](https://relayclaw.cdnfg.com) 获取的 DC key，所有模型映射已预置。 | 快速上手 |
-| **自定义** | 一键初始化内置的 [dramaclaw-gateway](https://github.com/dramaclaw/dramaclaw-gateway)，添加你自己的供应商渠道。 | 完全掌控供应商与成本 |
-| **本地 + 官方混合** | 主流水线走官方模型，另加你自己的渠道（如本地 ComfyUI 工作流）。 | 混用本地或小众模型 |
-
-内置网关是 DramaClaw 基于 [New API](https://github.com/QuantumNous/new-api) 的分支，使用 DC-Media 协议，已内置以下适配器：**ComfyUI · MiniMax / 海螺 · 火山引擎豆包 / Seedance · fal.ai · 阿里云 · 可灵 · 即梦 · Vertex AI · Gemini · OpenAI / Sora · Suno**（[支持矩阵](https://github.com/dramaclaw/dramaclaw-gateway/blob/main/docs/providers/en/README.md)、[新增供应商](https://github.com/dramaclaw/dramaclaw-gateway/blob/main/CONTRIBUTING.md)）。
-
-智能体模型在**模型与渠道 → Agent 模型**中单独配置，可以跟随当前渠道，也可以使用任意支持 OpenAI Responses API 与工具调用的接口。详见[配置模型](../docs/zh/getting-started/configuring-models.md)。
+Agent 对话要求服务支持 OpenAI Responses 流式工具调用。直连无需再启动 Provider Hub 或 New API。详见[配置模型](../docs/zh/getting-started/configuring-models.md)。
 
 <br/>
 

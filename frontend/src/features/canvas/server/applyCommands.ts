@@ -32,7 +32,7 @@ export interface ApplyCommandsEnvironment {
   ids?: IdGenerator;
   now?: () => number;
 }
-const HOST_COMMANDS = new Set(['html_artifact', 'run_node_action', 'open_mainline_projection', 'run_workflow']);
+const HOST_COMMANDS = new Set(['html_artifact', 'canvas_control', 'run_node_action', 'open_mainline_projection', 'run_workflow']);
 
 export function applyCommands(canvas: SavedCanvas, envelopes: CanvasChatCommandEnvelope[], env: ApplyCommandsEnvironment) {
   return runServerRequest(env.locale, () => applyCommandsSerial(canvas, envelopes, env));

@@ -12,7 +12,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import anyio
-from watchfiles import awatch
+
+from novelvideo.freezone.canvas_signal_watch import watch_canvas_signals as awatch
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ class CanvasChangeWatchHub:
                 debounce=150,
                 step=50,
                 rust_timeout=250,
+                signal_name="changes.signal",
                 watch_filter=lambda change, path: Path(path).name == "changes.signal",
             ):
                 for _, path in changes:

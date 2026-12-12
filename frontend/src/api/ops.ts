@@ -2575,6 +2575,10 @@ export async function submitFreezoneAnalyzeShots(
 
 // /freezone/analyze-video-story ------------------------------------------ //
 
+export type FreezoneVideoAnalysisJobRef = Omit<FreezoneJobRef, "task_type"> & {
+  task_type: "freezone_video_story" | "freezone_video_breakdown";
+};
+
 export interface FreezoneAnalyzeVideoStoryPayload {
   /** /static/... URL inside the project. */
   videoUrl: string;
@@ -2589,14 +2593,14 @@ export interface FreezoneAnalyzeVideoStoryPayload {
 export async function submitFreezoneAnalyzeVideoStory(
   project: string,
   payload: FreezoneAnalyzeVideoStoryPayload,
-): Promise<FreezoneJobRef> {
+): Promise<FreezoneVideoAnalysisJobRef> {
   const body: Record<string, unknown> = {
     video_url: payload.videoUrl,
   };
   if (payload.maxFrames != null) body.max_frames = payload.maxFrames;
   if (payload.sceneThreshold != null) body.scene_threshold = payload.sceneThreshold;
   if (payload.durationSec != null) body.duration_sec = payload.durationSec;
-  return await apiCall<FreezoneJobRef>(
+  return await apiCall<FreezoneVideoAnalysisJobRef>(
     `projects/${encodeURIComponent(project)}/freezone/analyze-video-story`,
     { method: "POST", json: body },
   );
@@ -2698,7 +2702,7 @@ export interface FreezoneVideoBreakdownResult {
 export async function submitFreezoneVideoBreakdown(
   project: string,
   payload: FreezoneVideoBreakdownPayload,
-): Promise<FreezoneJobRef> {
+): Promise<FreezoneVideoAnalysisJobRef> {
   const body: Record<string, unknown> = {
     video_url: payload.videoUrl,
   };
@@ -2712,7 +2716,7 @@ export async function submitFreezoneVideoBreakdown(
   if (payload.maxMotionClips != null) body.max_motion_clips = payload.maxMotionClips;
   if (payload.motionClipMaxSec != null) body.motion_clip_max_sec = payload.motionClipMaxSec;
   if (payload.musicClipSec != null) body.music_clip_sec = payload.musicClipSec;
-  return await apiCall<FreezoneJobRef>(
+  return await apiCall<FreezoneVideoAnalysisJobRef>(
     `projects/${encodeURIComponent(project)}/freezone/video-breakdown`,
     { method: "POST", json: body },
   );

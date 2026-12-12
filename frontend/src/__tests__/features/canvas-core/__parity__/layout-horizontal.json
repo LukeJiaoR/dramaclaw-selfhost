@@ -20,7 +20,7 @@
       "id": "generated",
       "type": "imageGenNode",
       "position": {
-        "x": 378,
+        "x": 514,
         "y": 20
       },
       "data": {
@@ -48,7 +48,7 @@
       "id": "spare",
       "type": "textAnnotationNode",
       "position": {
-        "x": 746,
+        "x": 1158,
         "y": 20
       },
       "data": {

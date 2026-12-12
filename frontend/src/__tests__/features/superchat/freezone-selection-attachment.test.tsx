@@ -11,6 +11,7 @@ import {
   isCanvasNodeReferenceAttachment,
 } from "@/features/freezone/chatNodeReferences";
 import type { ChatAttachment, ChatMessage } from "@/features/superchat/types";
+import { insertFreezoneNodeMention } from "@/features/superchat/freezone-node-suggestions";
 import * as canvasChatCommands from "@/features/freezone/canvasChatCommands";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { enT } from "@/__tests__/helpers/i18n-fixtures";
@@ -499,6 +500,44 @@ describe("SuperChatPanel Freezone selection attachment state", () => {
     expect(canvasNodeReferenceAttachmentNodes(attachments[0])).toEqual(expect.arrayContaining([
       expect.objectContaining({ nodeId: node.id }),
     ]));
+  });
+
+  it("keeps the video generation draft editable and sends its node reference with the request", async () => {
+    const node = {
+      id: "video-node-1",
+      type: "videoNode",
+      position: { x: 0, y: 0 },
+      data: { displayName: "雨夜", prompt: "长镜头跟拍雨中的出租车" },
+    } as CanvasNode;
+    useCanvasStore.getState().setCanvasData([node], []);
+    const props = { variant: "freezone", canvasId: "canvas-a", workflowStatusEnabled: false } as const;
+    const view = render(<SuperChatPanel {...props} />);
+    setFreezoneComposerText(getFreezoneComposerTextbox(), "请保持 16:9。");
+
+    const mention = insertFreezoneNodeMention("", node.id, node.data.displayName!).trimEnd();
+    const draft = zhT("node.videoNode.askAgentDraft", { node: mention });
+    view.rerender(
+      <SuperChatPanel
+        {...props}
+        pendingExternalSubmit={{ id: "video-generation:1", text: draft, mode: "draft" }}
+      />,
+    );
+
+    const input = getFreezoneComposerTextbox();
+    expect(input).toHaveFocus();
+    expect(input).toHaveTextContent("请保持 16:9。");
+    expect(input.querySelector("[data-freezone-node-id]")).toHaveAttribute("data-freezone-node-id", node.id);
+    expect(superChatMocks.send).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(superChatMocks.send).toHaveBeenCalledTimes(1));
+    const [text, attachments] = superChatMocks.send.mock.calls[0] as unknown as [string, ChatAttachment[]];
+    expect(text).toContain("请在 [雨夜] 生成视频。");
+    const reference = attachments.find(isCanvasNodeReferenceAttachment);
+    expect(reference).toBeDefined();
+    expect(JSON.parse(reference!.content ?? "{}").nodes).toEqual([
+      expect.objectContaining({ node_id: node.id, text_content: node.data.prompt }),
+    ]);
   });
 
   it("opens message search with focus, filters messages and clears it with Escape", () => {

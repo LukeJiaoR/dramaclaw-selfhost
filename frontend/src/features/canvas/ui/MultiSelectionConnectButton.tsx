@@ -4,6 +4,7 @@ import { memo, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { NodeToolbar as ReactFlowNodeToolbar, Position } from '@xyflow/react';
 import { Plus } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useCanvasStore } from '@/stores/canvasStore';
 import type { CanvasNodeType } from '@/features/canvas/domain/canvasNodes';
@@ -45,44 +46,37 @@ export const MultiSelectionConnectButton = memo(
     onBatchDragEnd,
   }: MultiSelectionConnectButtonProps) => {
     const { t } = useTranslation();
-    const nodes = useCanvasStore((state) => state.nodes);
-
     // Anchor to the full selection box (all selected nodes) so the "+" sits on
     // its right edge, matching the dashed frame / top toolbar.
-    const selectedIds = useMemo(
-      () => nodes.filter((node) => Boolean(node.selected)).map((node) => node.id),
-      [nodes],
+    const selectedIds = useCanvasStore(
+      useShallow((state) => state.nodes.filter((node) => node.selected).map((node) => node.id)),
     );
 
     // Only the source-capable selected nodes can actually be fanned out.
-    const selectedSourceIds = useMemo(
-      () =>
-        nodes
+    const selectedSourceTypes = useCanvasStore(
+      useShallow((state) =>
+        state.nodes
           .filter((node) => Boolean(node.selected) && nodeHasSourceHandle(node.type))
-          .map((node) => node.id),
-      [nodes],
+          .map((node) => node.type),
+      ),
     );
 
     // Downstream types valid for EVERY selected source — intersection so the
     // spawned/target node is a legal downstream of all of them.
     const allowedTypes = useMemo<CanvasNodeType[]>(() => {
-      if (selectedSourceIds.length < 2) {
+      if (selectedSourceTypes.length < 2) {
         return [];
       }
-      const idSet = new Set(selectedSourceIds);
       let acc: CanvasNodeType[] | null = null;
-      for (const node of nodes) {
-        if (!idSet.has(node.id)) {
-          continue;
-        }
-        const downstream = getDownstreamSpawnTypes(node.type);
+      for (const type of selectedSourceTypes) {
+        const downstream = getDownstreamSpawnTypes(type);
         acc = acc === null ? downstream : acc.filter((type) => downstream.includes(type));
         if (acc.length === 0) {
           break;
         }
       }
       return acc ?? [];
-    }, [nodes, selectedSourceIds]);
+    }, [selectedSourceTypes]);
 
     const dragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
     const draggedRef = useRef(false);
@@ -142,7 +136,7 @@ export const MultiSelectionConnectButton = memo(
       [onBatchDragEnd, onBatchDragMove, onBatchDragStart],
     );
 
-    if (selectedSourceIds.length < 2 || allowedTypes.length === 0) {
+    if (selectedSourceTypes.length < 2 || allowedTypes.length === 0) {
       return null;
     }
 

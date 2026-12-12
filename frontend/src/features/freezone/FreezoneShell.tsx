@@ -5,6 +5,7 @@ import {
   CANVAS_COMMAND_VALIDATION_FAILURE_MESSAGE,
 } from "./canvasCommandValidationFailure";
 import { combineMainlineProjectionAssets } from "@/features/canvas/domain/mainlineProjectionAssets";
+import { CANVAS_NODE_TYPES } from "@/features/canvas/domain/canvasNodes";
 import { createBrowserCanvasContextPorts } from "./browserCanvasContextPorts";
 import { canvasContextFailureErrors } from "./context/canvasContextResult";
 import { browserNodeDataDefaults } from "@/features/canvas/infrastructure/browserNodeDataDefaults";
@@ -32,6 +33,7 @@ import {
 import { Canvas } from "@/features/canvas/Canvas";
 import { selectNodeExclusively } from "@/features/canvas/application/nodeSelection";
 import { VideoComposeWorkspace } from "@/features/canvas/compose/VideoComposeWorkspace";
+import { VideoAgentRequestContext } from "@/features/canvas/nodes/shared/VideoAgentButton";
 import { NodeReplaceDragPreview } from "@/features/canvas/ui/NodeReplaceDragPreview";
 import { AssetBoardView } from "@/features/canvas/ui/asset-board/AssetBoardView";
 import { CANVAS_PANEL_SURFACE_CLASS } from "@/features/canvas/ui/canvasControlStyles";
@@ -141,6 +143,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { CanvasEdge, CanvasNode } from "@/stores/canvasStore";
+import { resolveNodeDisplayName } from "@/features/canvas/domain/nodeDisplay";
 import { extractCanvasChatCommandEnvelopes } from "@/features/freezone/canvasCommandEnvelope";
 import {
   CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
@@ -184,6 +187,7 @@ import {
 } from "@/features/canvas/ontology/canvasOntology";
 import type { ServerFrame } from "@/features/superchat/types";
 import { initializeEmptyFreezoneAgentChat } from "@/features/superchat/freezoneChatScopeCache";
+import { insertFreezoneNodeMention } from "@/features/superchat/freezone-node-suggestions";
 import { WorkflowRunRecoveryBar } from "./WorkflowRunRecoveryBar";
 import { PendingOutlineCard } from "./PendingOutlineCard";
 import { StoryStageNav } from "./StoryStageNav";
@@ -245,8 +249,9 @@ function canvasChatSelection(nodes: CanvasNode[], selectedNodeId: string | null)
 const PROJECTION_STATUS_REFRESH_MS = 30_000;
 const FREEZONE_CHAT_WIDTH_STORAGE_KEY = "freezone.chatDock.chatWidth";
 const FREEZONE_AGENT_HISTORY_WIDTH_STORAGE_KEY = "freezone.chatDock.agentHistoryWidth";
-const FREEZONE_CHAT_WIDTH_DEFAULT = 540;
-const FREEZONE_CHAT_WIDTH_MIN = 420;
+const FREEZONE_CHAT_WIDTH_DEFAULT = 384;
+const FREEZONE_CHAT_WIDTH_MIN = 352;
+const FREEZONE_COMPOSE_CHAT_WIDTH_MIN = 420;
 const FREEZONE_CHAT_WIDTH_MAX = 760;
 /**
  * 视频合成页单独记住聊天宽度：默认按视口 26% 取 420–500，保证 1550 宽时左侧
@@ -314,10 +319,10 @@ function storePanelWidth(key: string, value: number): void {
 }
 
 function composeChatWidthDefault(): number {
-  if (typeof window === "undefined") return FREEZONE_CHAT_WIDTH_MIN;
+  if (typeof window === "undefined") return FREEZONE_COMPOSE_CHAT_WIDTH_MIN;
   return clampNumber(
     Math.round(window.innerWidth * 0.26),
-    FREEZONE_CHAT_WIDTH_MIN,
+    FREEZONE_COMPOSE_CHAT_WIDTH_MIN,
     FREEZONE_COMPOSE_CHAT_WIDTH_DEFAULT_MAX,
   );
 }
@@ -899,6 +904,19 @@ export function FreezoneShell({
   const showChatDock = Boolean(
     surfaceAccess(productSurfaces.data, "freezone_assistant")?.available,
   );
+  const handleVideoAgentRequest = useCallback((nodeId: string) => {
+    const node = useCanvasStore.getState().nodes.find((candidate) => candidate.id === nodeId);
+    if (node?.type !== CANVAS_NODE_TYPES.video) return;
+    const title = resolveNodeDisplayName(node.type, node.data);
+    const mention = insertFreezoneNodeMention("", node.id, title).trimEnd();
+    setPendingChatExternalSubmit({
+      id: `video-generation:${uuidGenerator.next()}`,
+      text: t("node.videoNode.askAgentDraft", { node: mention }),
+      mode: "draft",
+    });
+    setChatOpen(true);
+  }, [setChatOpen, t]);
+  const askVideoAgent = showChatDock ? handleVideoAgentRequest : null;
   // Re-entrancy guard for in-flight projection sync/remove lives in the refs;
   // there is no UI bound to a syncing/removing value, so no state is kept.
   const syncingProjectionRef = useRef<string | null>(null);
@@ -1877,6 +1895,8 @@ export function FreezoneShell({
   const showBlockingLoading =
     !hasRenderedCanvas && sync.status !== "error" && sync.status !== "conflict";
   const showLoadingOverlay = sync.status === "loading" && hasRenderedCanvas;
+  const canvasSuspended = !active || viewMode === "board" || Boolean(htmlTarget) || composeActive;
+  const boardVisible = active && viewMode === "board" && !htmlTarget && !composeActive;
   // Autosave moves ready -> saving -> ready for every persisted node edit.
   // Keep read-only canvas chrome mounted through that transition so dragging a
   // node does not make the outline/stage UI disappear and remount. Mutating
@@ -1893,17 +1913,19 @@ export function FreezoneShell({
           {showBlockingLoading ? (
             <CanvasLoadingScreen />
           ) : (
-            <Canvas
-              projectId={projectId}
-              canvasId={canvasId}
-              onBlankPaneClick={handleBlankPaneClick}
-              controlsPlacement="bottom-right"
-              // 保活到虾集时也算 suspended：Canvas 的 6 处 window/document 键盘
-              // 监听（含 capture 阶段）都读这个开关，否则在虾集的输入框里打字会
-              // 被画布快捷键截走。
-              suspended={!active || viewMode === "board" || Boolean(htmlTarget) || composeActive}
-              assistantActive={active && chatOpen && viewMode === "workflow" && !composeActive}
-            />
+            <VideoAgentRequestContext.Provider value={canvasSuspended ? null : askVideoAgent}>
+              <Canvas
+                projectId={projectId}
+                canvasId={canvasId}
+                onBlankPaneClick={handleBlankPaneClick}
+                controlsPlacement="bottom-right"
+                // 保活到虾集时也算 suspended：Canvas 的 6 处 window/document 键盘
+                // 监听（含 capture 阶段）都读这个开关，否则在虾集的输入框里打字会
+                // 被画布快捷键截走。
+                suspended={canvasSuspended}
+                assistantActive={active && chatOpen && viewMode === "workflow" && !composeActive}
+              />
+            </VideoAgentRequestContext.Provider>
           )}
           {showLoadingOverlay && <CanvasLoadingOverlay />}
           {sync.status === "error" && (
@@ -1986,15 +2008,17 @@ export function FreezoneShell({
           )}
           {/* 故事板视图：懒挂载 + 保活（对标 liblib，秒切且滚动/筛选状态保留）。 */}
           {!showBlockingLoading && boardMounted && (
-            <AssetBoardView
-              rightInset={`var(${BOARD_CHAT_WIDTH_VAR}, 0px)`}
-              // 必须带上 active：故事板保活用的是 `visibility: visible`
-              // （AssetBoardView.tsx:435），会穿透宿主容器上的 invisible ——
-              // 不接这个开关，故事板视图下切到虾集，它会浮在虾集页面上。
-              // 顺带也停掉它对 canvas store 的订阅和媒体播放（paused={!visible}）。
-              visible={active && viewMode === "board" && !htmlTarget && !composeActive}
-              onLocateNode={handleLocateNode}
-            />
+            <VideoAgentRequestContext.Provider value={boardVisible ? askVideoAgent : null}>
+              <AssetBoardView
+                rightInset={`var(${BOARD_CHAT_WIDTH_VAR}, 0px)`}
+                // 必须带上 active：故事板保活用的是 `visibility: visible`
+                // （AssetBoardView.tsx:435），会穿透宿主容器上的 invisible ——
+                // 不接这个开关，故事板视图下切到虾集，它会浮在虾集页面上。
+                // 顺带也停掉它对 canvas store 的订阅和媒体播放（paused={!visible}）。
+                visible={boardVisible}
+                onLocateNode={handleLocateNode}
+              />
+            </VideoAgentRequestContext.Provider>
           )}
           {htmlTarget && active && <HtmlArtifactEditor key={htmlTarget.artifactId} {...htmlTarget} onClose={() => setHtmlTarget(null)} />}
           {composeActive && composeNodeId && hasRenderedCanvas && (
@@ -2159,11 +2183,12 @@ function FreezoneChatDock({
     compose: loadStoredPanelWidth(
       FREEZONE_COMPOSE_CHAT_WIDTH_STORAGE_KEY,
       composeChatWidthDefault(),
-      FREEZONE_CHAT_WIDTH_MIN,
+      FREEZONE_COMPOSE_CHAT_WIDTH_MIN,
       FREEZONE_COMPOSE_CHAT_WIDTH_MAX,
     ),
   }));
   const chatWidth = compose ? chatWidths.compose : chatWidths.standard;
+  const chatWidthMin = compose ? FREEZONE_COMPOSE_CHAT_WIDTH_MIN : FREEZONE_CHAT_WIDTH_MIN;
   const chatWidthMax = compose
     ? FREEZONE_COMPOSE_CHAT_WIDTH_MAX
     : FREEZONE_CHAT_WIDTH_MAX;
@@ -2329,7 +2354,7 @@ function FreezoneChatDock({
   // At narrow desktop widths the chat keeps its usable minimum; the board can
   // scroll horizontally rather than having its third column hidden beneath it.
   const minContentWidth = pushesBoard
-    ? Math.min(FREEZONE_BOARD_MIN_CONTENT_WIDTH, viewportSize.width - FREEZONE_CHAT_WIDTH_MIN)
+    ? Math.min(FREEZONE_BOARD_MIN_CONTENT_WIDTH, viewportSize.width - chatWidthMin)
     : FREEZONE_CHAT_MIN_CONTENT_WIDTH;
 
   const startPaneResize = useCallback((
@@ -2356,12 +2381,12 @@ function FreezoneChatDock({
     const reservedWidth = floating ? FREEZONE_CHAT_FLOAT_MARGIN * 2 : minContentWidth;
     const clampChatWidth = (value: number) => {
       const maxByViewport = Math.max(
-        FREEZONE_CHAT_WIDTH_MIN,
+        chatWidthMin,
         window.innerWidth - reservedWidth - (agentHistoryOpen ? agentHistoryWidth : 0),
       );
       return clampNumber(
         value,
-        FREEZONE_CHAT_WIDTH_MIN,
+        chatWidthMin,
         Math.min(chatWidthMax, maxByViewport),
       );
     };
@@ -2464,7 +2489,7 @@ function FreezoneChatDock({
     window.addEventListener("blur", cleanup);
     target.addEventListener("lostpointercapture", cleanup);
     dragCleanupRef.current = cleanup;
-  }, [agentHistoryOpen, agentHistoryWidth, chatWidth, chatWidthMax, compose, floating, minContentWidth]);
+  }, [agentHistoryOpen, agentHistoryWidth, chatWidth, chatWidthMax, chatWidthMin, compose, floating, minContentWidth]);
 
   const toggleDockMode = useCallback(() => {
     setDockMode((current) => {

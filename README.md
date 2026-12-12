@@ -69,11 +69,9 @@ Why, and the FAQ: <a href="https://github.com/dramaclaw/dramaclaw/issues/475">#4
 
 <br/>
 
-> **Selfhost edition:** this repository adds a pluggable, visual Provider Hub,
-> OpenAI-compatible model routing, native local/remote ComfyUI workflows, and
-> AI voice design. See [SELFHOST.md](./SELFHOST.md) for the credential-free
-> deployment path using host ports above 10000. The original NewAPI deployment
-> remains available for upstream compatibility.
+> **Selfhost edition** — Build this checkout to connect directly to model
+> providers from Settings. The default stack runs the API and web UI. Provider
+> Hub and New API remain optional. See [SELFHOST.md](./SELFHOST.md).
 
 <br/>
 
@@ -210,7 +208,11 @@ An in-browser previs stage that lives on the canvas as a node. Lock down space, 
 
 ## <a name="quick-start"></a>🚀 Quick Start
 
-You need Docker with `docker compose`. No GPU, database or queue is required — models run behind the gateway, state lives on local disk.
+**Existing native checkout** — run `./scripts/start-ce.sh` and open <http://127.0.0.1:5173>.
+Run `./scripts/start-ce.sh --status` to check the current URL and data directory.
+See [native installation](docs/en/getting-started/installation.md) for setup.
+
+**New Docker deployment** — use a separate directory. Docker stores projects and model settings in a volume scoped to the Compose project name.
 
 ```bash
 git clone https://github.com/dramaclaw/dramaclaw.git
@@ -221,7 +223,7 @@ docker compose -f docker-compose.release.yml pull
 docker compose -f docker-compose.release.yml up -d
 ```
 
-Open <http://localhost:8080>, go to **Settings → Models & Channels**, and paste your DC key (get one at <https://relayclaw.cdnfg.com>) — or switch to **Custom** to use your own providers. That's it.
+For a self-hosted source build, open <http://localhost:8080> and add a provider under **Feature Settings → Models**. Choose a default model for each task you use.
 
 The release Compose file runs the published **v2.2.0** multi-arch images (`DRAMACLAW_VERSION=2.2.0`, `DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.5`). Mainland China users can switch to the ACR mirror with `DRAMACLAW_IMAGE_PREFIX`.
 
@@ -233,8 +235,8 @@ The release Compose file runs the published **v2.2.0** multi-arch images (`DRAMA
 | Method | When to use | Command | Guide |
 |---|---|---|---|
 | **Published images** | Try or self-host a release | `docker compose -f docker-compose.release.yml up -d` | [Quick Start](docs/en/getting-started/quickstart.md) |
-| **Source Docker** | Run your own modified code | clone [dramaclaw-gateway](https://github.com/dramaclaw/dramaclaw-gateway) next to this repo, then `docker compose up -d --build` | [Self-hosting](docs/en/guides/self-hosting.md) |
-| **Local dev** | Hack on DramaClaw with hot reload | `scripts/start-ce.sh` (API `:8780` + UI `:5173`; needs Python 3.11–3.12, `uv`, Node/pnpm, `ffmpeg`) | [Installation](docs/en/getting-started/installation.md) |
+| **Source Docker** | Run your own modified code | `docker compose up -d --build` | [Self-hosting](docs/en/guides/self-hosting.md) |
+| **Local dev** | Develop with Vite hot reload | `./scripts/start-ce.sh` (UI `127.0.0.1:5173`, API `127.0.0.1:8780`) | [Installation](docs/en/getting-started/installation.md) |
 
 `scripts/start-ce.sh` downloads the patched Codex **0.164.0** Agent runtime for macOS or Linux, verifies its pinned SHA256, and caches it under `runtime/codex/bin/`. Set `CODEX_BIN` in `.env` to use your own patched build instead; Windows users should use WSL2 or Docker.
 
@@ -342,17 +344,9 @@ Every stage is an independent task with its own interface — run them in order,
 
 ## <a name="models"></a>🔌 Models & Providers
 
-All text, image, video and audio models connect through an **OpenAI-compatible gateway**. Pick a mode in **Settings → Models & Channels**:
+The self-hosted source build uses direct providers. In **Feature Settings → Models**, open **Providers** to add services. Assign the Agent, text, image and other models under **Default models**. Use **Feature overrides** to select a different model for an individual feature.
 
-| Mode | What you do | Best for |
-|---|---|---|
-| **Official** (recommended) | Paste your DC key from [RelayClaw](https://relayclaw.cdnfg.com). Every model mapping is preconfigured. | Getting started fast |
-| **Custom** | One click initializes the bundled [dramaclaw-gateway](https://github.com/dramaclaw/dramaclaw-gateway); add your own provider channels. | Full control over providers and cost |
-| **Local + Official Hybrid** | Official models for the pipeline, plus your own channels (e.g. a local ComfyUI workflow). | Mixing in local or niche models |
-
-The bundled gateway is DramaClaw's fork of [New API](https://github.com/QuantumNous/new-api). It speaks the DC-Media contract and ships adapters for **ComfyUI · MiniMax / Hailuo · VolcEngine Doubao / Seedance · fal.ai · Alibaba · Kling · Jimeng · Vertex AI · Gemini · OpenAI / Sora · Suno** ([support matrix](https://github.com/dramaclaw/dramaclaw-gateway/blob/main/docs/providers/en/README.md), [add a provider](https://github.com/dramaclaw/dramaclaw-gateway/blob/main/CONTRIBUTING.md)).
-
-The Agent model is configured separately under **Models & Channels → Agent model** and can follow the active channel or use any endpoint that supports the OpenAI Responses API with tool calls. Details: [Configuring models](docs/en/getting-started/configuring-models.md).
+Agent requires an endpoint that supports streaming OpenAI Responses tool calls. Direct connections need no separate Provider Hub or New API service. See [Configuring Models](docs/en/getting-started/configuring-models.md).
 
 <br/>
 

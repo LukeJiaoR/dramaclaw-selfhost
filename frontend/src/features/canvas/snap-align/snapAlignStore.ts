@@ -73,7 +73,13 @@ export const useSnapAlignStore = create<SnapAlignState>((set, get) => ({
     persistEnabled(next);
     set({ enabled: next, guides: EMPTY_GUIDES });
   },
-  setGuides: (guides) => set({ guides }),
+  setGuides: (guides) => {
+    if (guides.vertical.length > 0 || guides.horizontal.length > 0) {
+      set({ guides });
+    } else {
+      get().clearGuides();
+    }
+  },
   clearGuides: () => {
     const cur = get().guides;
     if (cur.vertical.length === 0 && cur.horizontal.length === 0) return;

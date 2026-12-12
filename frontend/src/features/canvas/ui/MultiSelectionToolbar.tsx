@@ -40,6 +40,7 @@ import {
 } from '@/features/freezone/canvasChatCommands';
 import { toast } from 'sonner';
 import { collectDuplicableIds } from '@/features/canvas/domain/groupSelectionDuplicate';
+import { canvasNodesById } from '../core/graphLookup';
 
 // 合并分镜组只接受图片类节点。
 const STORYBOARD_IMAGE_NODE_TYPES = new Set<string>([
@@ -49,6 +50,7 @@ const STORYBOARD_IMAGE_NODE_TYPES = new Set<string>([
   CANVAS_NODE_TYPES.exportImage,
 ]);
 const STORYBOARD_MAX_NODES = 25;
+const NO_MULTI_SELECTION: CanvasNode[] = [];
 import { downloadUrlAsFile } from '@/lib/browserDownload';
 import { ZoomScaledToolbar } from '@/features/canvas/ui/ZoomScaledToolbar';
 
@@ -92,8 +94,13 @@ export const MultiSelectionToolbar = memo(({
   canvasId,
 }: MultiSelectionToolbarProps) => {
   const { t } = useTranslation();
-  const nodes = useCanvasStore((state) => state.nodes);
-  const edges = useCanvasStore((state) => state.edges);
+  const nodes = useCanvasStore((state) => {
+    let selected = 0;
+    for (const node of state.nodes) {
+      if (node.selected && ++selected === 2) return state.nodes;
+    }
+    return NO_MULTI_SELECTION;
+  });
   const setNodePositions = useCanvasStore((state) => state.setNodePositions);
   const duplicateNodesAsSiblings = useCanvasStore(
     (state) => state.duplicateNodesAsSiblings
@@ -113,7 +120,7 @@ export const MultiSelectionToolbar = memo(({
   const arrangeMenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const nodeById = useMemo(
-    () => new Map(nodes.map((node) => [node.id, node] as const)),
+    () => canvasNodesById(nodes),
     [nodes]
   );
 
@@ -142,7 +149,7 @@ export const MultiSelectionToolbar = memo(({
 
   // 互动短剧的运行时只编译组内视频节点；在入口处收紧选择条件，避免用户先
   // 创建一个必然无法试玩的混合组，再从编译错误里猜原因。
-  const hasStoryGroup = useCanvasStore((state) => state.nodes.some(isStoryGroup));
+  const hasStoryGroup = useMemo(() => nodes.some(isStoryGroup), [nodes]);
   const canCreateStoryGroup = useMemo(
     () =>
       !hasStoryGroup && selectedNodes.length >= 2 &&
@@ -237,7 +244,7 @@ export const MultiSelectionToolbar = memo(({
           position: { x: item.abs.x, y: item.abs.y },
           parentId: undefined,
         }));
-        const layoutEdges = edges.filter(
+        const layoutEdges = useCanvasStore.getState().edges.filter(
           (edge) => selectedIdSet.has(edge.source) && selectedIdSet.has(edge.target)
         );
         const { positions: absPositions } = computeAutoLayout(layoutNodes, layoutEdges);
@@ -265,7 +272,7 @@ export const MultiSelectionToolbar = memo(({
 
       setNodePositions(positions);
     },
-    [edges, nodeById, resolveAbsolute, selectedNodes, setNodePositions]
+    [nodeById, resolveAbsolute, selectedNodes, setNodePositions]
   );
 
   const cancelArrangeMenuClose = useCallback(() => {

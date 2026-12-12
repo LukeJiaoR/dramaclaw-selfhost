@@ -9,12 +9,15 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { NodeToolbar as ReactFlowNodeToolbar } from "@xyflow/react";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/shadcn/dropdown-menu";
 import {
@@ -26,6 +29,7 @@ import {
   Crop,
   Download,
   Upload,
+  Ellipsis,
   Eraser,
   Expand,
   FastForward,
@@ -86,7 +90,6 @@ import {
 import { deriveNodeDropInfo } from "@/stores/assetDropStore";
 
 import {
-  VIDEO_BREAKDOWN_DIMENSIONS,
   NODE_TOOL_TYPES,
   CANVAS_NODE_TYPES,
   DEFAULT_NODE_WIDTH,
@@ -111,7 +114,6 @@ import { StoryboardGroupToolbar } from "@/features/canvas/ui/StoryboardGroupTool
 import { canvasEventBus } from "@/features/canvas/application/canvasServices";
 import { selectNodeExclusively } from "@/features/canvas/application/nodeSelection";
 import {
-  dispatchNodeAction,
   publishNodeActionAccepted,
   publishNodeActionError,
   publishNodeActionSuccess,
@@ -137,6 +139,7 @@ import { findSeedance25VideoModel } from "@/features/canvas/nodes/shared/videoMo
 import { openNodeImageViewer } from '../application/nodeMediaViewer';
 import { openPresetProjectionInMyCanvas } from "@/features/freezone/openPresetProjection";
 import { analyzeVideoStory } from "@/features/canvas/application/videoAnalyzeStory";
+import { createVideoBreakdown } from "@/features/canvas/application/videoBreakdown";
 import { separateVideoAudio } from "@/features/canvas/application/videoSeparateAudio";
 import { openHtmlArtifact, readHtmlArtifact, exportHtmlArtifact } from "@/features/html-artifacts/api";
 import { readUrl } from "@/lib/url-params";
@@ -412,7 +415,7 @@ function ToolbarDivider() {
   return (
     <span
       aria-hidden
-      className="mx-1 h-4 w-px shrink-0 self-center bg-[rgba(255,255,255,0.14)]"
+      className="mx-1 h-4 w-px shrink-0 self-center bg-[var(--ui-border-strong)]"
     />
   );
 }
@@ -490,11 +493,40 @@ function ToolbarIconChip({
       </UiChipButton>
       <span
         role="tooltip"
-        className="pointer-events-none absolute left-1/2 top-full z-[140] mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-[rgba(255,255,255,0.18)] bg-surface-dark/95 px-2 py-1 text-[11px] font-medium text-text-dark opacity-0 shadow-lg backdrop-blur-sm transition-opacity duration-150 delay-100 group-hover/iconchip:opacity-100"
+        className="pointer-events-none absolute left-1/2 top-full z-[140] mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md border border-[rgba(255,255,255,0.18)] bg-surface-dark/95 px-2 py-1 text-xs font-medium text-text-dark opacity-0 shadow-lg transition-opacity duration-[var(--duration-fast)] group-hover/iconchip:opacity-100 group-focus-within/iconchip:opacity-100"
       >
         {label}
       </span>
     </div>
+  );
+}
+
+function MediaToolsMenu({ children, onOpen }: { children: ReactNode; onOpen: () => void }) {
+  const { t } = useTranslation();
+  const label = t("nodeToolbar.moreActions");
+  return (
+    <DropdownMenu onOpenChange={(open) => { if (open) onOpen(); }}>
+      <DropdownMenuTrigger asChild>
+        <UiChipButton
+          type="button"
+          aria-label={label}
+          title={label}
+          className={`w-9 justify-center !px-0 ${TOOLBAR_TEXT_BUTTON_CLASS}`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Ellipsis aria-hidden />
+        </UiChipButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        sideOffset={6}
+        collisionPadding={16}
+        className={`${TOOLBAR_MENU_CONTENT_CLASS} min-w-44`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -595,9 +627,6 @@ export const NodeActionToolbar = memo(
     const ignoreAtTagWhenCopyingAndGenerating = useSettingsStore(
       (state) => state.ignoreAtTagWhenCopyingAndGenerating,
     );
-    const [activeEditAction, setActiveEditAction] = useState<
-      "repaint" | "erase" | "matting" | "crop" | "hd" | "outpaint"
-    >("matting");
     const [isCopySuccess, setIsCopySuccess] = useState(false);
     const [isCopyTextSuccess, setIsCopyTextSuccess] = useState(false);
     const [isCopyErrorSuccess, setIsCopyErrorSuccess] = useState(false);
@@ -1088,22 +1117,6 @@ export const NodeActionToolbar = memo(
       t,
     ]);
 
-    const handleAnalyzeVideo = useCallback(() => {
-      const url = requireVideoUrl();
-      const videoData = node.data as Record<string, unknown>;
-      const durationSec =
-        typeof videoData.durationMs === "number" && videoData.durationMs > 0
-          ? videoData.durationMs / 1000
-          : undefined;
-      const result = analyzeVideoStory(node.id, { videoUrl: url, durationSec });
-      if (!result) {
-        throw new Error("无法启动视频解析");
-      }
-      selectNodeExclusively(result.nodeId);
-      requestFocusNode(result.nodeId);
-      return result;
-    }, [node.data, node.id, requestFocusNode, requireVideoUrl]);
-
     const handleSeparateVideoAudio = useCallback(async () => {
       const url = requireVideoUrl();
       const result = await separateVideoAudio(node.id, { sourceUrl: url });
@@ -1128,43 +1141,7 @@ export const NodeActionToolbar = memo(
       [node.id, requireVideoUrl, updateNodeData],
     );
 
-    // 逐帧拉片：在下游落一个空的拉片节点并连边就完事 —— 节点自己会顺着
-    // 这根上游边认素材（VideoBreakdownNode 里 upstreamVideo 优先于
-    // data.sourceVideoUrl），所以这里不必再把 URL 抄一份进去，抄了反而
-    // 会让「断开边退回空态」失效。工具条入口只建节点，拆什么维度、什么时候
-    // 开跑交给用户在那个节点上决定；agent 入口可以带 dimensions / auto_start，
-    // 开跑仍然走拉片节点自己的 start_video_breakdown 动作。
-    const handleCreateVideoBreakdown = useCallback(
-      (parameters?: Record<string, unknown>) => {
-        requireVideoUrl();
-        const requested = Array.isArray(parameters?.dimensions)
-          ? VIDEO_BREAKDOWN_DIMENSIONS.filter((dimension) =>
-              (parameters.dimensions as unknown[]).includes(dimension),
-            )
-          : [];
-        const position = findNodePosition(node.id, 300, 292);
-        const breakdownNodeId = addNode(
-          CANVAS_NODE_TYPES.videoBreakdown,
-          position,
-          {
-            sourceNodeId: node.id,
-            ...(requested.length > 0 ? { dimensions: requested } : {}),
-          },
-        );
-        addEdge(node.id, breakdownNodeId);
-        const autoStart = parameters?.auto_start === true;
-        if (autoStart) {
-          // 新节点这一拍还没挂载；带 requestId 派发会进待投递表，节点挂载订阅时补投。
-          dispatchNodeAction({
-            nodeId: breakdownNodeId,
-            action: "start_video_breakdown",
-            requestId: `video-breakdown-autostart:${breakdownNodeId}`,
-          });
-        }
-        return { nodeId: breakdownNodeId, started: autoStart };
-      },
-      [addEdge, addNode, findNodePosition, node.id, requireVideoUrl],
-    );
+    const handleCreateVideoBreakdown = useCallback(() => createVideoBreakdown(node.id), [node.id]);
 
     // 画面裁切：进入裁剪模式并让浮层的裁剪框抢一次焦点。裁切正在传的这几十秒里
     // 不许切走：结果落地时会把 isCropMode 拍回 false，中途改道会跟那次收尾打架。
@@ -1459,16 +1436,6 @@ export const NodeActionToolbar = memo(
           }
           return;
         }
-        if (action === "run_video_analyze_story") {
-          try {
-            publishNodeActionAccepted(requestId, node.id, action);
-            const result = handleAnalyzeVideo();
-            publishNodeActionSuccess(requestId, node.id, action, { nodeId: result.nodeId });
-          } catch (error) {
-            publishNodeActionError(requestId, node.id, action, error);
-          }
-          return;
-        }
         if (action === "run_audio_separate") {
           publishNodeActionAccepted(requestId, node.id, action);
           void handleSeparateVideoAudio()
@@ -1487,13 +1454,10 @@ export const NodeActionToolbar = memo(
           }
           return;
         }
-        if (action === "run_video_breakdown" || action === "run_video_depth_capture") {
+        if (action === "run_video_depth_capture") {
           try {
             publishNodeActionAccepted(requestId, node.id, action);
-            const output =
-              action === "run_video_breakdown"
-                ? handleCreateVideoBreakdown(parameters)
-                : handleStartVideoDepthCapture();
+            const output = handleStartVideoDepthCapture();
             publishNodeActionSuccess(requestId, node.id, action, output);
           } catch (error) {
             publishNodeActionError(requestId, node.id, action, error);
@@ -1511,8 +1475,6 @@ export const NodeActionToolbar = memo(
         }
       });
     }, [
-      handleAnalyzeVideo,
-      handleCreateVideoBreakdown,
       handleDownloadAudioNode,
       handleDownloadSaveAs,
       handleDownloadVideo,
@@ -1657,7 +1619,7 @@ export const NodeActionToolbar = memo(
           <ZoomScaledToolbar origin="bottom center" mode="counter" counterMax={1}>
           {/* 节点激活时，顶部菜单从节点上沿淡入+轻微上滑浮现（而非生硬地直接出现），
               与下方操作区的入场动画呼应。motion-reduce 下退化为无动画。 */}
-          <UiPanel className={`flex animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 items-center gap-1.5 px-2 py-1.5 text-sm duration-200 ease-out motion-reduce:animate-none [&_svg]:h-4 [&_svg]:w-4 ${NODE_FLOATING_TOOLBAR_SURFACE_CLASS}`}>
+          <UiPanel className={`flex animate-in fade-in-0 zoom-in-95 slide-in-from-bottom-2 items-center gap-1 p-1 text-sm duration-[var(--duration-base)] ease-[var(--ease-out-quint)] motion-reduce:animate-none [&_svg]:h-4 [&_svg]:w-4 ${NODE_FLOATING_TOOLBAR_SURFACE_CLASS}`}>
             {/* Mainline lock indicator — shown as a leading pill when the
                 node is preset-managed (or canvas-level fallback applies).
                 The chips below remain visible for spawn-style edits; the
@@ -1709,7 +1671,6 @@ export const NodeActionToolbar = memo(
                 {t("canvas.nodeToolbar.beatContext")}
               </UiChipButton>
             )}
-            {canHandleImage && <ImageDerivedActions node={node} onOpen={onOpenDerivedMedia} />}
             {(node.type === "vectorSvgNode" || node.type === "animatedGifNode") && <DerivedMediaActions node={node} />}
             {/* AI 改图按钮暂时隐藏（保留代码，等需求恢复时取消注释）
         {!isImageEdit && canHandleImage && (
@@ -1726,48 +1687,6 @@ export const NodeActionToolbar = memo(
           </UiChipButton>
         )}
         */}
-            {!isImageEdit && canHandleImage && (
-              <UiChipButton
-                key="image-panorama"
-                className={TOOLBAR_TEXT_BUTTON_CLASS}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeDownloadMenu();
-                  onOpenScene360(node.id);
-                }}
-              >
-                <Globe2 className="h-3.5 w-3.5" />
-                {t("nodeToolbar.panorama")}
-              </UiChipButton>
-            )}
-            {!isImageEdit && canHandleImage && (
-              <UiChipButton
-                key="image-multi-dimension"
-                className={TOOLBAR_TEXT_BUTTON_CLASS}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeDownloadMenu();
-                  onOpenMultiAngleEditor(node.id);
-                }}
-              >
-                <Boxes className="h-3.5 w-3.5" />
-                {t("nodeToolbar.multiDimension")}
-              </UiChipButton>
-            )}
-            {!isImageEdit && canHandleImage && (
-              <UiChipButton
-                key="image-relight"
-                className={TOOLBAR_TEXT_BUTTON_CLASS}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeDownloadMenu();
-                  onOpenLightEditor(node.id);
-                }}
-              >
-                <Lightbulb className="h-3.5 w-3.5" />
-                {t("nodeToolbar.relight")}
-              </UiChipButton>
-            )}
             {!isImageEdit &&
               canHandleImage &&
               tools.some((tool) => tool.type === NODE_TOOL_TYPES.crop) &&
@@ -1834,10 +1753,6 @@ export const NodeActionToolbar = memo(
                   // Repaint/Erase/Matting/Crop/Outpaint all spawn child
                   // nodes via inheritMainlineFields, safe to keep.
                   .filter((a) => !(isPresetLocked && a.key === "hd"));
-                const active =
-                  editActions.find((a) => a.key === activeEditAction) ??
-                  editActions[Math.min(2, editActions.length - 1)];
-                const ActiveIcon = active.icon;
                 return (
                   <DropdownMenu {...editMenu.rootProps}>
                     <DropdownMenuTrigger asChild>
@@ -1847,8 +1762,8 @@ export const NodeActionToolbar = memo(
                         onClick={(event) => event.stopPropagation()}
                         {...editMenu.hoverProps}
                       >
-                        <ActiveIcon className="h-3.5 w-3.5" />
-                        {active.label}
+                        <PenLine aria-hidden />
+                        {t("common.edit")}
                         <ChevronDown className="h-3 w-3" />
                       </UiChipButton>
                     </DropdownMenuTrigger>
@@ -1865,10 +1780,7 @@ export const NodeActionToolbar = memo(
                           <DropdownMenuItem
                             key={action.key}
                             className={TOOLBAR_MENU_ITEM_CLASS}
-                            onSelect={() => {
-                              setActiveEditAction(action.key);
-                              action.run();
-                            }}
+                            onSelect={action.run}
                           >
                             <Icon className="h-4 w-4" />
                             {action.label}
@@ -1984,75 +1896,48 @@ export const NodeActionToolbar = memo(
                   </DropdownMenu>
                 );
               })()}
-            {!isImageEdit && canHandleImage && <ToolbarDivider />}
-            {!isImageEdit &&
-              tools
-                .filter((tool) => tool.type !== NODE_TOOL_TYPES.crop)
-                .map((tool) => {
+            {canHandleImage && (
+              <MediaToolsMenu onOpen={closeDownloadMenu}>
+                {!isImageEdit && tools.filter((tool) => tool.type !== NODE_TOOL_TYPES.crop).map((tool) => {
                   const Icon = toolIconMap[tool.icon] ?? Crop;
-                  const label = resolveToolLabel(tool.type);
-                  const isAnnotate = tool.type === NODE_TOOL_TYPES.annotate;
-
-                  if (isAnnotate) {
-                    return (
-                      <ToolbarIconChip
-                        key={tool.type}
-                        label={label}
-                        icon={Icon}
-                        onClick={() =>
-                          canvasEventBus.publish("tool-dialog/open", {
-                            nodeId: node.id,
-                            toolType: tool.type,
-                          })
-                        }
-                      />
-                    );
-                  }
-
                   return (
-                    <UiChipButton
+                    <DropdownMenuItem
                       key={tool.type}
-                      className={TOOLBAR_TEXT_BUTTON_CLASS}
-                      onClick={() =>
-                        canvasEventBus.publish("tool-dialog/open", {
-                          nodeId: node.id,
-                          toolType: tool.type,
-                        })
-                      }
+                      className={TOOLBAR_MENU_ITEM_CLASS}
+                      onSelect={() => canvasEventBus.publish("tool-dialog/open", {
+                        nodeId: node.id, toolType: tool.type,
+                      })}
                     >
-                      <Icon className="h-3.5 w-3.5" />
-                      {label}
-                    </UiChipButton>
+                      <Icon />
+                      {resolveToolLabel(tool.type)}
+                    </DropdownMenuItem>
                   );
                 })}
-            {!isImageEdit && canHandleImage && !isPresetLocked && (
-              // Hidden on preset_managed nodes — Rotate mutates the source
-              // image in place (RotateEditorOverlay calls updateNodeData(node.id, ...))
-              // which would violate canonical immutability. Same for HD/upscale
-              // below (filtered out of the edit-menu dropdown when locked).
-              <ToolbarIconChip
-                key="image-rotate"
-                label={t("nodeToolbar.rotate")}
-                icon={RotateCw}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeDownloadMenu();
-                  onOpenRotate(node.id);
-                }}
-              />
+                {!isImageEdit && !isPresetLocked && (
+                  <DropdownMenuItem className={TOOLBAR_MENU_ITEM_CLASS} onSelect={() => onOpenRotate(node.id)}>
+                    <RotateCw />{t("nodeToolbar.rotate")}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem className={TOOLBAR_MENU_ITEM_CLASS} onSelect={() => onOpenResize(node.id)}>
+                  <Scaling />{t("resizeEditor.title")}
+                </DropdownMenuItem>
+                {!isImageEdit && (
+                  <>
+                    <DropdownMenuItem className={TOOLBAR_MENU_ITEM_CLASS} onSelect={() => onOpenLightEditor(node.id)}>
+                      <Lightbulb />{t("nodeToolbar.relight")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className={TOOLBAR_MENU_ITEM_CLASS} onSelect={() => onOpenMultiAngleEditor(node.id)}>
+                      <Boxes />{t("nodeToolbar.multiDimension")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem className={TOOLBAR_MENU_ITEM_CLASS} onSelect={() => onOpenScene360(node.id)}>
+                      <Globe2 />{t("nodeToolbar.panorama")}
+                    </DropdownMenuItem>
+                  </>
+                )}
+                <ImageDerivedActions node={node} onOpen={onOpenDerivedMedia} />
+              </MediaToolsMenu>
             )}
-            {canHandleImage && (
-              <ToolbarIconChip
-                key="image-resize"
-                label={t("resizeEditor.title")}
-                icon={Scaling}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeDownloadMenu();
-                  onOpenResize(node.id);
-                }}
-              />
-            )}
+            {!isImageEdit && canHandleImage && <ToolbarDivider />}
             {/* 重新上传按钮暂时隐藏（保留代码，等需求恢复时取消注释）
         {!isImageEdit && canReupload && (
           <UiChipButton
@@ -2265,49 +2150,6 @@ export const NodeActionToolbar = memo(
 
                 return (
                   <>
-                    {/* 智能续写同样要一个能改视频的 Seedance 2.5 模型，没有视频或
-                        没有模型时置灰，原因挂在 title 上。片段重拍已下线（整片编辑
-                        改不到指定区间），等按「裁剪→分段编辑→拼接」重做后再挂回来，
-                        所以这里不再是下拉，退回单颗按钮。 */}
-                    <UiChipButton
-                      key="video-extend"
-                      className={`${stubButtonClass} ${
-                        !hasVideo || !extendModel
-                          ? "opacity-50 cursor-not-allowed"
-                          : ""
-                      }`}
-                      title={
-                        !hasVideo
-                          ? t("nodeToolbar.video.requiresVideo")
-                          : !extendModel
-                            ? t("nodeToolbar.video.extendRequiresSeedance25")
-                            : undefined
-                      }
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (!hasVideo || !extendModel) return;
-                        handleVideoExtendPick();
-                      }}
-                    >
-                      <ClockPlus className="h-3.5 w-3.5" />
-                      {t("nodeToolbar.video.extend")}
-                    </UiChipButton>
-                    <UiChipButton
-                      key="video-hd"
-                      className={`${stubButtonClass} ${!hasVideo ? "opacity-50 cursor-not-allowed" : ""}`}
-                      title={
-                        !hasVideo
-                          ? t("nodeToolbar.video.requiresVideo")
-                          : undefined
-                      }
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handleVideoUpscale();
-                      }}
-                    >
-                      <ImageUpscale className="h-3.5 w-3.5" />
-                      {t("nodeToolbar.video.hd")}
-                    </UiChipButton>
                     <UiChipButton
                       key="video-analyze"
                       className={`${stubButtonClass} ${
@@ -2436,95 +2278,82 @@ export const NodeActionToolbar = memo(
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
-                    <DropdownMenu
-                      onOpenChange={(open) => {
-                        if (open) closeDownloadMenu();
-                      }}
-                    >
-                      <DropdownMenuTrigger asChild>
-                        <UiChipButton
-                          key="video-subtitle-removal"
-                          className={stubButtonClass}
-                          title={t("nodeToolbar.video.subtitleRemovalTip")}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <Eraser className="h-3.5 w-3.5" />
-                          {t("nodeToolbar.video.subtitleRemoval")}
-                          <ChevronDown className="h-3 w-3" />
-                        </UiChipButton>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
-                        align="start"
-                        sideOffset={6}
-                        className={`${TOOLBAR_MENU_CONTENT_CLASS} min-w-[180px]`}
-                        onClick={(event) => event.stopPropagation()}
+                    <MediaToolsMenu onOpen={closeDownloadMenu}>
+                      <DropdownMenuItem
+                        key="video-extend"
+                        className={TOOLBAR_MENU_ITEM_CLASS}
+                        disabled={!hasVideo || !extendModel}
+                        title={!extendModel ? t("nodeToolbar.video.extendRequiresSeedance25") : undefined}
+                        onSelect={() => { handleVideoExtendPick(); }}
                       >
-                        <DropdownMenuItem
-                          className={TOOLBAR_MENU_ITEM_CLASS}
-                          onSelect={() => {
-                            if (!hasVideo) {
-                              handleVideoStub("subtitle-smart-erase");
-                              return;
-                            }
-                            if (guardVideoCropInFlight(node.id)) return;
-                            updateNodeData(node.id, {
-                              subtitleEraseMode: 'smart',
-                              subtitleEraseBox: null,
-                              isClipMode: false,
-                              isCropMode: false,
-                            });
-                            selectNodeExclusively(node.id);
-                          }}
-                        >
-                          <Wand2 className="h-4 w-4" />
-                          {t("nodeToolbar.video.subtitleRemovalSmart")}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          className={TOOLBAR_MENU_ITEM_CLASS}
-                          onSelect={() => {
-                            if (!hasVideo) {
-                              handleVideoStub("subtitle-box-erase");
-                              return;
-                            }
-                            if (guardVideoCropInFlight(node.id)) return;
-                            updateNodeData(node.id, {
-                              subtitleEraseMode: 'box',
-                              subtitleEraseBox: null,
-                              isClipMode: false,
-                              isCropMode: false,
-                            });
-                            selectNodeExclusively(node.id);
-                          }}
-                        >
-                          <Crop className="h-4 w-4" />
-                          {t("nodeToolbar.video.subtitleRemovalBox")}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <UiChipButton
-                      key="video-separate-av"
-                      className={`${stubButtonClass} ${
-                        !hasVideo || isSeparatingAv
-                          ? "opacity-50 cursor-not-allowed"
-                          : ""
-                      }`}
-                      title={
-                        !hasVideo
-                          ? t("nodeToolbar.video.requiresVideo")
-                          : undefined
-                      }
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handleAudioSeparate();
-                      }}
-                    >
-                      {isSeparatingAv ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <VideoIcon className="h-3.5 w-3.5" />
-                      )}
-                      {t("nodeToolbar.video.separateAudioVideo")}
-                    </UiChipButton>
+                        <ClockPlus />{t("nodeToolbar.video.extend")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        key="video-hd"
+                        className={TOOLBAR_MENU_ITEM_CLASS}
+                        disabled={!hasVideo}
+                        onSelect={handleVideoUpscale}
+                      >
+                        <ImageUpscale />{t("nodeToolbar.video.hd")}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator className="bg-[var(--ui-border-soft)]" />
+                      <DropdownMenuLabel className="text-xs font-normal text-text-dark/70">
+                        {t("nodeToolbar.video.subtitleRemoval")}
+                      </DropdownMenuLabel>
+                      <DropdownMenuItem
+                        key="video-subtitle-removal"
+                        title={t("nodeToolbar.video.subtitleRemovalTip")}
+                        className={TOOLBAR_MENU_ITEM_CLASS}
+                        onSelect={() => {
+                          if (!hasVideo) {
+                            handleVideoStub("subtitle-smart-erase");
+                            return;
+                          }
+                          if (guardVideoCropInFlight(node.id)) return;
+                          updateNodeData(node.id, {
+                            subtitleEraseMode: 'smart',
+                            subtitleEraseBox: null,
+                            isClipMode: false,
+                            isCropMode: false,
+                          });
+                          selectNodeExclusively(node.id);
+                        }}
+                      >
+                        <Wand2 className="h-4 w-4" />
+                        {t("nodeToolbar.video.subtitleRemovalSmart")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className={TOOLBAR_MENU_ITEM_CLASS}
+                        onSelect={() => {
+                          if (!hasVideo) {
+                            handleVideoStub("subtitle-box-erase");
+                            return;
+                          }
+                          if (guardVideoCropInFlight(node.id)) return;
+                          updateNodeData(node.id, {
+                            subtitleEraseMode: 'box',
+                            subtitleEraseBox: null,
+                            isClipMode: false,
+                            isCropMode: false,
+                          });
+                          selectNodeExclusively(node.id);
+                        }}
+                      >
+                        <Crop className="h-4 w-4" />
+                        {t("nodeToolbar.video.subtitleRemovalBox")}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator className="bg-[var(--ui-border-soft)]" />
+                      <DropdownMenuItem
+                        key="video-separate-av"
+                        className={TOOLBAR_MENU_ITEM_CLASS}
+                        disabled={!hasVideo || isSeparatingAv}
+                        onSelect={handleAudioSeparate}
+                      >
+                        {isSeparatingAv ? <Loader2 className="animate-spin" /> : <VideoIcon />}
+                        {t("nodeToolbar.video.separateAudioVideo")}
+                      </DropdownMenuItem>
+                    </MediaToolsMenu>
+                    <ToolbarDivider />
                     <UiChipButton
                       key="video-download"
                       className={`${stubButtonClass} !px-2 ${!hasVideo ? "opacity-50 cursor-not-allowed" : ""}`}

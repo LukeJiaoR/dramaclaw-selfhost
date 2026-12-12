@@ -104,6 +104,21 @@ describe("canvas draft storage", () => {
     );
   });
 
+  it("keeps stored version-one signatures compatible and notices a node edit", () => {
+    const node = {
+      id: "text",
+      type: CANVAS_NODE_TYPES.textAnnotation,
+      position: { y: 20, x: 10 },
+      data: { mode: "writing" as const, content: 'A "quoted" line\n' },
+    };
+    const edges = [{ id: "link", target: "text", source: "image", selected: true }];
+    const metadata = { z: 0, a: ["line"] };
+    const originalSignature = String.raw`{"edges":[{"id":"link","source":"image","target":"text"}],"metadata":{"a":["line"],"z":0},"nodes":[{"data":{"content":"A \"quoted\" line\n","mode":"writing"},"id":"text","position":{"x":10,"y":20},"type":"textAnnotationNode"}]}`;
+    expect(canvasDraftSignature([node], edges, metadata)).toBe(originalSignature);
+    expect(canvasDraftSignature([{ ...node, selected: true }], edges, metadata)).toBe(originalSignature);
+    expect(canvasDraftSignature([{ ...node, position: { x: 11, y: 20 } }], edges, metadata)).not.toBe(originalSignature);
+  });
+
   it("keeps the newest undo entries and all redo entries that fit the history budget", () => {
     const snapshot = (id: string) => ({
       nodes: [{ id, type: CANVAS_NODE_TYPES.upload, position: { x: 0, y: 0 }, data: { label: 'line 1\n"line 2"' } }],

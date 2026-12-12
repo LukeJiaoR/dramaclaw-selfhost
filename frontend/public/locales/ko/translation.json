@@ -2172,6 +2172,9 @@
       "configureHint": "가져오기 페이지에서 프로젝트 스타일을 설정하세요"
     },
     "voiceSamples": {
+      "aiGenerate": "AI 음성 생성",
+      "aiGenerateTitle": "«{{slot}}»의 AI 음성 생성",
+      "generated": "AI 음성을 생성하고 저장했습니다",
       "title": "음성 샘플 (IndexTTS2)",
       "hint": "보통은 기본 음성만 업로드하면 됩니다. 특정 연령대에 다른 목소리가 필요할 때만 해당 연령대의 음성을 별도로 설정하세요.",
       "defaultRequired": "기본 음성 (필수)",
@@ -3163,6 +3166,7 @@
       "drama": "프리미엄 드라마"
     },
     "visualStyles": {
+      "epicScifiLiveAction": "대서사 SF 실사",
       "anime": "애니메이션",
       "chinesePeriodDrama": "중국 사극",
       "guomanFantasy": "3D 중국 선협 애니메이션",
@@ -3868,6 +3872,8 @@
       "video": "동영상"
     },
     "script": {
+      "aiSuggestSettings": "AI 추천",
+      "aiSuggestionApplied": "AI 제안을 적용했습니다. {{reason}}",
       "rhythmDuration": "길이 기준",
       "rhythmLiteral": "줄 단위",
       "rhythmDurationHint": "목표 길이에 맞춰 장면을 나눕니다",
@@ -4152,6 +4158,9 @@
         "prereqHintVoices": ". 에셋 > 음성에서 기본 내레이터 음성을 업로드하거나 다듬으세요."
       },
       "video": {
+        "narratorVoiceAiGenerate": "AI 생성",
+        "narratorVoiceAiGenerateTitle": "내레이션 음성 생성",
+        "narratorVoiceGenerated": "AI 내레이션 음성을 생성하고 저장했습니다",
         "started": "비트 #{{n}}의 동영상 생성을 시작했습니다",
         "regenFailed": "다시 생성하지 못했습니다",
         "model": "모델",
@@ -6315,6 +6324,8 @@
     "annotateResultTitle": "주석 결과"
   },
   "nodeToolbar": {
+    "moreActions": "추가 작업",
+    "copyFailed": "복사에 실패했습니다",
     "aiEdit": "AI 편집",
     "panorama": "파노라마",
     "generateDirectorWorld": "3DGS 월드 생성",
@@ -6860,6 +6871,8 @@
       "generateFailed": "생성 실패"
     },
     "operationPanel": {
+      "details": "세부 정보 보기",
+      "options": "고급 설정",
       "expand": "펼치기",
       "collapse": "접기"
     },
@@ -6923,6 +6936,8 @@
       }
     },
     "videoNode": {
+      "askAgent": "Xia Director로 생성",
+      "askAgentDraft": "{{node}}에서 동영상을 생성해 주세요. 기존 프롬프트, 참조 자료와 설정을 사용하고 나머지는 적절한 기본값을 선택해 주세요.",
       "uploading": "업로드 중...",
       "generating": "생성 중...",
       "noVideo": "동영상 없음",
@@ -7921,6 +7936,7 @@
         }
       },
       "skillStatus": {
+        "inputs": "입력",
         "generating": "생성 중...",
         "submit": "제출",
         "queued": "대기 중...",
@@ -8036,7 +8052,7 @@
     "secretSavedBadge": "저장됨",
     "secretSavedPlaceholder": "저장됨 · {{preview}} (교체하려면 새 값을 입력하세요)",
     "pages": {
-      "models": "모델 및 채널",
+      "models": "모델 설정",
       "storage": "미디어 저장소",
       "freezoneSkills": "Xiahua 스킬",
       "freezoneRecipes": "Freezone 레시피",
@@ -8337,7 +8353,93 @@
       "statusActive": "사용 중",
       "gatewayWarningIconLabel": "모델 게이트웨이 미설정",
       "gatewayNotConfiguredImpact": "현재 사용 중인 모델 게이트웨이가 설정되지 않아 텍스트, 이미지, 동영상, 오디오 모델 호출이 실패합니다. 콘텐츠를 생성하기 전에 공식 채널을 설정하거나 로컬 NewAPI를 초기화해 주세요.",
+      "builtin": {
+        "activate": "저장 후 활성화",
+        "loading": "모델 설정 불러오는 중",
+        "select": "모델 선택",
+        "intro": "서비스를 추가하고 용도별 모델을 선택하세요. 로컬 백엔드에서 직접 요청합니다.",
+        "purpose": "용도",
+        "feature": "기능",
+        "other": "기타 기능",
+        "hint": "용도별 서비스와 모델을 선택하거나 모델 이름을 입력하세요. 스토리보드는 기본적으로 이미지 모델을 사용합니다.",
+        "overrideHint": "여기서 지정한 모델이 우선합니다. 기본값을 선택하면 용도별 모델을 사용합니다.",
+        "retry": "모델 설정 다시 불러오기",
+        "features": {
+          "COGNEE_LLM_MODEL": "지식 추출",
+          "KEYFRAME_PROMPT_MODEL": "키프레임 프롬프트",
+          "SCENE_OVERLAP_ANALYSIS_MODEL": "장면 중첩 분석",
+          "SCENE_SPATIAL_CONTRACT_MODEL": "장면 공간 제약"
+        },
+        "search": "서비스 또는 모델 검색",
+        "models": "모델",
+        "noMatch": "일치하는 서비스가 없습니다",
+        "unsupported": "이 용도를 지원하지 않는 프로토콜",
+        "tooManyModels": "병합하면 모델이 4,096개를 초과하여 기존 목록을 유지했습니다.",
+        "provider": "모델 서비스",
+        "name": "서비스 이름",
+        "protocol": "프로토콜",
+        "add": "서비스 추가",
+        "remove": "삭제",
+        "confirm": "저장할 때 이 서비스의 모델 선택도 지울까요?",
+        "test": "연결 및 모델 조회",
+        "selectAll": "전체 선택",
+        "selectNew": "새 모델 전체 선택",
+        "removeAll": "모두 삭제",
+        "restoreAll": "모두 복원",
+        "removeSelected": "선택 삭제",
+        "restoreSelected": "선택 복원",
+        "removeMatches": "검색 결과 삭제",
+        "restoreMatches": "검색 결과 복원",
+        "syncTitle": "동기화할 모델 선택",
+        "listed": "목록에 있음",
+        "addSelected": "목록에 추가",
+        "cancel": "취소",
+        "connectedEmpty": "연결되었습니다. 목록이 없어 모델 이름을 직접 입력할 수 있습니다.",
+        "syncHint": "기존 모델은 유지됩니다. 새 모델 전체 선택은 현재 검색 결과에만 적용됩니다. 삭제한 모델은 개별 선택하여 복원한 후 변경 사항을 저장하세요.",
+        "manageModels": "모델 관리",
+        "findModel": "모델 검색",
+        "removed": "삭제됨",
+        "restore": "복원",
+        "inUse": "사용 중",
+        "noModels": "표시할 모델이 없습니다",
+        "removeHint": "삭제한 모델은 다음 동기화 시에도 목록에 표시되지 않습니다. 이미 지정한 모델은 그대로 사용됩니다.",
+        "removeService": "서비스 삭제",
+        "listLimit": "대상 목록의 모델 수가 한도인 4,096개에 도달했습니다.",
+        "connected": "연결됨 · 사용 가능 {{total}}개 · 추가됨 {{added}}개",
+        "optional": "키가 없으면 비워 두세요",
+        "retained": "저장됨, 비워 두면 유지",
+        "clearKey": "저장된 키 삭제",
+        "keyChanged": "주소 또는 프로토콜 변경 후 키를 입력하거나 삭제하세요.",
+        "defaults": "기본 모델",
+        "agent": "Agent 대화",
+        "text": "텍스트",
+        "vision": "시각 이해",
+        "image": "이미지",
+        "storyboard_image": "스토리보드",
+        "video": "동영상",
+        "tts": "음성",
+        "music": "음악",
+        "embedding": "임베딩",
+        "dimensions": "벡터 차원",
+        "model": "모델 이름",
+        "inherit": "기본값 사용",
+        "unset": "미지정",
+        "incompatible": "다시 선택",
+        "probe": "Agent 테스트",
+        "cost": "요청 한 건이 전송되며 요금이 부과될 수 있습니다.",
+        "agentOk": "Agent 도구 호출 성공",
+        "advanced": "기능별 설정",
+        "reset": "초기화",
+        "save": "변경 저장",
+        "saved": "직접 연결을 저장하고 활성화했습니다.",
+        "invalid": "서비스 이름, 주소, 프로토콜과 설정을 확인하세요.",
+        "incomplete": "기본 모델을 하나 이상 지정하고 모델 이름을 입력하세요.",
+        "workflow": "API 형식으로 내보낸 ComfyUI 워크플로 JSON을 붙여 넣으세요.",
+        "stale": "설정이 변경되었습니다. 초기화 후 다시 편집하세요.",
+        "failed": "주소, 키, 프로토콜을 확인하세요. 모델을 직접 입력할 수도 있습니다."
+      },
       "modes": {
+        "builtin": "직접 연결",
         "official": "공식",
         "custom": "사용자 지정",
         "hybrid": "로컬 + 공식 혼합"
@@ -8563,6 +8665,8 @@
           "novelImport": "XiaLiao · 소설 지식 베이스(Cognee)"
         },
         "features": {
+          "SKETCH_GATE": "스케치 시각 품질 검토",
+          "VIDEO_PROMPT_TRANSLATOR": "영어 동영상 프롬프트 최적화",
           "HERMES": "AI 감독 채팅 모델",
           "GLOBAL_VIDEO_OPTIMIZER": "시각 자료를 바탕으로 동영상 프롬프트 최적화",
           "SEEDANCE2_PROMPT_COMPOSER": "동영상 생성 프롬프트 작성",

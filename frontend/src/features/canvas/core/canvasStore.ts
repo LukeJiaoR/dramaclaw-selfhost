@@ -106,6 +106,9 @@ import {
 } from '@/features/canvas/domain/fmvContinuity';
 import { scopeProjectionGraphIds } from '@/features/freezone/projectionGraphIds';
 import { placeGroupsOutsideStory } from '@/features/canvas/application/storyGroupPlacement';
+import { BEAT_SUMMARY_SIZE, SKILL_SUMMARY_SIZE } from '../domain/summarySizes';
+import { getNodeSize as getLayoutNodeSize } from '@/features/canvas/application/autoLayout';
+import { canvasNodeRect, findCanvasSpace, layoutCanvasNodes, type CanvasLayoutMode, type CanvasLayoutOptions } from '@/features/canvas/application/canvasLayout';
 import { slugifyName } from '@/features/canvas/story/variableName';
 import { storyFlagsOfNode, storyVariablesOfNode } from '@/features/canvas/story/storyVariableSelectors';
 import {
@@ -142,8 +145,7 @@ export interface CanvasHistoryState {
 }
 
 const MAX_HISTORY_STEPS = 50;
-const SKILL_NODE_DEFAULT_MEASURED = { width: 380, height: 520 };
-const BEAT_CONTEXT_NODE_DEFAULT_MEASURED = { width: 420, height: 560 };
+
 const IMAGE_NODE_VISUAL_MIN_EDGE = 300;
 const STORYBOARD_SPLIT_NODE_MIN_WIDTH = 440;
 const STORYBOARD_SPLIT_NODE_MAX_WIDTH = 860;
@@ -215,6 +217,8 @@ export interface CanvasState {
   hoveredNodeId: string | null;
   /** 一次性的视口聚焦请求：Canvas 监听到后会 setCenter 然后清掉。 */
   pendingFocusNodeId: string | null;
+  /** Fit these nodes together, including unmounted group members. */
+  pendingFitNodeIds: string[] | null;
   activeToolDialog: ActiveToolDialog | null;
   history: CanvasHistoryState;
   dragHistorySnapshot: CanvasHistorySnapshot | null;
@@ -260,7 +264,8 @@ export interface CanvasState {
   addNode: (
     type: CanvasNodeType,
     position: { x: number; y: number },
-    data?: Partial<CanvasNodeData>
+    data?: Partial<CanvasNodeData>,
+    options?: { avoidOverlap?: boolean; minimum?: CanvasNode['position'] },
   ) => string;
   addEdge: (source: string, target: string) => string | null;
   addEdgeWithData: (
@@ -335,7 +340,7 @@ export interface CanvasState {
    * name. The whole batch is a single undo step, and the new clones become the
    * active selection. Returns the created node ids.
    */
-  duplicateNodesAsSiblings: (nodeIds: string[]) => string[];
+  duplicateNodesAsSiblings: (nodeIds: string[], options?: { avoidOverlap?: boolean }) => string[];
 
   /**
    * Turn a batch of panorama screenshots into image nodes laid out in a grid to
@@ -410,6 +415,8 @@ export interface CanvasState {
   ) => boolean;
   updateNodePosition: (nodeId: string, position: { x: number; y: number }) => void;
   setNodePositions: (positions: Record<string, { x: number; y: number }>) => void;
+  layoutNodes: (nodeIds: string[] | undefined, mode: CanvasLayoutMode | 'preserve', recordHistory?: boolean, options?: CanvasLayoutOptions) => number;
+  resizeNode: (nodeId: string, width: number, height: number) => { width: number; height: number } | null;
   updateStoryboardFrame: (
     nodeId: string,
     frameId: string,
@@ -505,6 +512,7 @@ export interface CanvasState {
     mode: 'horizontal' | 'vertical' | 'grid',
   ) => void;
   ungroupNode: (groupNodeId: string) => boolean;
+  reparentNodes: (nodeIds: string[], groupId?: string) => number;
   deleteEdge: (edgeId: string) => void;
   /** 故事模式:在两个视频节点间建一条选项边,order 自动取该源现有选项边数。返回边 id。 */
   addStoryChoiceEdge: (source: string, target: string, choiceText: string) => string | null;
@@ -528,7 +536,7 @@ export interface CanvasState {
   setActiveLightEditorNodeId: (nodeId: string | null) => void;
   setHoveredNodeId: (nodeId: string | null) => void;
   /** 请求将视口聚焦到目标节点；Canvas 处理完会通过 clearPendingFocus 复位。 */
-  requestFocusNode: (nodeId: string) => void;
+  requestFocusNode: (nodeId: string, fitNodeIds?: string[]) => void;
   clearPendingFocus: () => void;
 
   openToolDialog: (dialog: ActiveToolDialog) => void;
@@ -1201,9 +1209,9 @@ function normalizeNodes(rawNodes: CanvasNode[], defaults: NodeDataDefaults): Can
       } as CanvasNode;
 
       if (node.type === CANVAS_NODE_TYPES.skill && !node.measured) {
-        normalizedNode.measured = SKILL_NODE_DEFAULT_MEASURED;
+        normalizedNode.measured = SKILL_SUMMARY_SIZE;
       } else if (node.type === CANVAS_NODE_TYPES.beatContext && !node.measured) {
-        normalizedNode.measured = BEAT_CONTEXT_NODE_DEFAULT_MEASURED;
+        normalizedNode.measured = BEAT_SUMMARY_SIZE;
       }
 
       return isNoReferenceNode(normalizedNode) ? null : normalizedNode;
@@ -1857,6 +1865,7 @@ const canvasStateCreator = (
   activeLightEditorNodeId: null,
   hoveredNodeId: null,
   pendingFocusNodeId: null,
+  pendingFitNodeIds: null,
   activeToolDialog: null,
   history: { past: [], future: [] },
   dragHistorySnapshot: null,
@@ -2132,6 +2141,8 @@ const canvasStateCreator = (
       nodes: normalizedCanvas.nodes,
       edges: normalizedCanvas.edges,
       selectedNodeId: null,
+      pendingFocusNodeId: null,
+      pendingFitNodeIds: null,
       activeToolDialog: null,
       history: normalizeHistory(history, env),
       dragHistorySnapshot: null,
@@ -2334,7 +2345,7 @@ const canvasStateCreator = (
     });
   },
 
-  addNode: (type, position, data = {}) => {
+  addNode: (type, position, data = {}, options) => {
     const state = get();
     // 没带标题的新节点补一个自动序号，标题写成「文本1」「图片节点2」这样，避免同类型
     // 节点重名分不清（带了 displayName 的——如各类结果节点——不动）。
@@ -2350,10 +2361,14 @@ const canvasStateCreator = (
     );
     const newNode =
       createdNode.type === CANVAS_NODE_TYPES.skill && !createdNode.measured
-        ? ({ ...createdNode, measured: SKILL_NODE_DEFAULT_MEASURED } as CanvasNode)
+        ? ({ ...createdNode, measured: SKILL_SUMMARY_SIZE } as CanvasNode)
         : createdNode.type === CANVAS_NODE_TYPES.beatContext && !createdNode.measured
-          ? ({ ...createdNode, measured: BEAT_CONTEXT_NODE_DEFAULT_MEASURED } as CanvasNode)
+          ? ({ ...createdNode, measured: BEAT_SUMMARY_SIZE } as CanvasNode)
           : createdNode;
+    if (options?.avoidOverlap) {
+      const obstacles = state.nodes.filter((node) => !node.parentId && !node.hidden).map(canvasNodeRect);
+      newNode.position = findCanvasSpace(canvasNodeRect(newNode), obstacles, options.minimum);
+    }
     set({
       nodes: [...state.nodes, newNode],
       history: {
@@ -2417,7 +2432,7 @@ const canvasStateCreator = (
     return newNode.id;
   },
 
-  duplicateNodesAsSiblings: (nodeIds) => {
+  duplicateNodesAsSiblings: (nodeIds, options) => {
     const state = get();
     const sourceSet = new Set(nodeIds);
     if (state.nodes.some((node) => sourceSet.has(node.id) && isStoryGroup(node))) return [];
@@ -2436,8 +2451,7 @@ const canvasStateCreator = (
       // 走即可；只有「根」(父不在这次复制里) 才需要往下让开一个身位。
       const parentIsCloned = Boolean(source.parentId && sourceSet.has(source.parentId));
       const sourceHeight =
-        source.measured?.height ??
-        (typeof source.height === 'number' ? source.height : 360);
+        options?.avoidOverlap ? getLayoutNodeSize(source).height : source.measured?.height ?? source.height ?? 360;
       const position = parentIsCloned
         ? { x: source.position.x, y: source.position.y }
         : {
@@ -2464,6 +2478,17 @@ const canvasStateCreator = (
         ...(source.data as Partial<CanvasNodeData>),
         ...(nameOverrides as Partial<CanvasNodeData>),
       });
+      if (options?.avoidOverlap) {
+        // Copies have their own identity and keep the source card's dimensions.
+        delete newNode.data.workflowInstanceId;
+        delete newNode.data.workflowPlanNodeId;
+        delete newNode.data.workflowConfigConfirmed;
+        delete newNode.data.workflowConfigSource;
+        newNode.width = source.width;
+        newNode.height = source.height;
+        newNode.measured = source.measured;
+        newNode.style = source.style ? { ...source.style } : undefined;
+      }
       // 组框的尺寸是节点级字段，createNode 不会带过来，得手动搬。
       if (isGroupNode(source)) {
         newNode.width = source.width;
@@ -2515,19 +2540,26 @@ const canvasStateCreator = (
         sourceHandle: edge.sourceHandle ?? 'source',
         targetHandle: edge.targetHandle ?? 'target',
         type: 'disconnectableEdge',
+        ...(options?.avoidOverlap && edge.data ? { data: { ...edge.data } } : {}),
       });
     }
 
+    const nextNodes = [
+      ...state.nodes.map((node) =>
+        node.selected || sourceSet.has(node.id)
+          ? { ...node, selected: false }
+          : node
+      ),
+      ...newNodes.map((node) => ({ ...node, selected: true })),
+    ];
+    const nextEdges = [...state.edges, ...newEdges];
+    const cloneIds = new Set(createdIds);
+    const cloneRoots = newNodes.filter((node) => !node.parentId || !cloneIds.has(node.parentId));
     set({
-      nodes: [
-        ...state.nodes.map((node) =>
-          node.selected || sourceSet.has(node.id)
-            ? { ...node, selected: false }
-            : node
-        ),
-        ...newNodes.map((node) => ({ ...node, selected: true })),
-      ],
-      edges: [...state.edges, ...newEdges],
+      nodes: options?.avoidOverlap
+        ? layoutCanvasNodes(nextNodes, nextEdges, cloneRoots.map((node) => node.id), 'preserve')
+        : nextNodes,
+      edges: nextEdges,
       selectedNodeId: createdIds.length === 1 ? createdIds[0] : null,
       history: {
         past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
@@ -2746,14 +2778,18 @@ const canvasStateCreator = (
     const nodeMap = new Map(state.nodes.map((node) => [node.id, node] as const));
     const sourceAbs = resolveAbsolutePosition(source, nodeMap);
     const sourceSize = getNodeSize(source);
+    const origin = { x: sourceAbs.x + sourceSize.width + 120, y: sourceAbs.y };
 
-    const plans = planVideoBreakdownGroups(result, {
-      ...options,
-      origin: { x: sourceAbs.x + sourceSize.width + 120, y: sourceAbs.y },
-    });
+    const plans = planVideoBreakdownGroups(result, { ...options, origin });
     if (plans.length === 0) {
       return null;
     }
+    const obstacles = state.nodes.filter((node) => !node.parentId && !node.hidden).map(canvasNodeRect);
+    const position = findCanvasSpace({
+      ...origin,
+      width: Math.max(...plans.map((plan) => plan.width)),
+      height: Math.max(...plans.map((plan) => plan.position.y + plan.height)) - origin.y,
+    }, obstacles, origin);
 
     // Parent group must precede its own children in the array for React Flow —
     // 逐组 push（组、组的成员、下一组…）天然满足。
@@ -2764,7 +2800,7 @@ const canvasStateCreator = (
     for (const plan of plans) {
       const groupNode = canvasNodeFactory.createNode(
         CANVAS_NODE_TYPES.group,
-        plan.position,
+        { x: position.x + plan.position.x - origin.x, y: position.y + plan.position.y - origin.y },
         { label: plan.label, displayName: plan.label }
       );
       groupNode.width = plan.width;
@@ -3617,6 +3653,74 @@ const canvasStateCreator = (
     });
   },
 
+  layoutNodes: (nodeIds, mode, recordHistory = true, options) => {
+    const state = get();
+    const nodes = layoutCanvasNodes(state.nodes, state.edges, nodeIds, mode, options);
+    if (nodes === state.nodes) return 0;
+    set({
+      nodes,
+      ...(recordHistory ? {
+        history: {
+          past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+          future: [],
+        },
+        dragHistorySnapshot: null,
+      } : {}),
+      ...trackEdit(state),
+    });
+    return nodes.filter((node, index) => node !== state.nodes[index]).length;
+  },
+
+  resizeNode: (nodeId, width, height) => {
+    const state = get();
+    const node = state.nodes.find((entry) => entry.id === nodeId);
+    if (!node || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+    const children = isGroupNode(node)
+      ? state.nodes.filter((child) => child.parentId === nodeId && !child.hidden).map(canvasNodeRect)
+      : [];
+    const minimums: Partial<Record<CanvasNodeType, [number, number]>> = {
+      [CANVAS_NODE_TYPES.group]: [220, 140],
+      [CANVAS_NODE_TYPES.video]: [480, 280],
+      [CANVAS_NODE_TYPES.imageGen]: [480, 260],
+      [CANVAS_NODE_TYPES.imageEdit]: [520, 420],
+      [CANVAS_NODE_TYPES.textAnnotation]: [380, 240],
+      [CANVAS_NODE_TYPES.audio]: [360, 190],
+      [CANVAS_NODE_TYPES.script]: [360, 240],
+      [CANVAS_NODE_TYPES.pano360Viewer]: [900, 540],
+      [CANVAS_NODE_TYPES.beatContext]: [360, 360],
+      [CANVAS_NODE_TYPES.videoStory]: [480, 240],
+      [CANVAS_NODE_TYPES.storyboardSplit]: [440, 320],
+      [CANVAS_NODE_TYPES.threeDWorld]: [280, 170],
+    };
+    const [minWidth, minHeight] = minimums[node.type] ?? [1, 1];
+    const nextWidth = Math.ceil(Math.max(minWidth, width, ...children.map((child) => child.x + child.width + 20)));
+    const nextHeight = Math.ceil(Math.max(minHeight, height, ...children.map((child) => child.y + child.height + 20)));
+    let resized = {
+      ...node, width: nextWidth, height: nextHeight, measured: undefined,
+      style: { ...node.style, width: nextWidth, height: nextHeight },
+    } as CanvasNode;
+    if (isImageAutoResizableType(node.type)) {
+      resized = withManualSizeLock(resized);
+      const size = getLayoutNodeSize(resized);
+      const scale = Math.max(minWidth / size.width, minHeight / size.height, 1);
+      if (scale > 1) {
+        const fitted = { width: Math.ceil(size.width * scale), height: Math.ceil(size.height * scale) };
+        resized = { ...resized, ...fitted, style: { ...resized.style, ...fitted } };
+      }
+    }
+    const nextNodes = state.nodes.map((entry) => entry.id === nodeId ? resized : entry);
+    set({
+      nodes: layoutCanvasNodes(nextNodes, state.edges, [nodeId], 'preserve'),
+      history: {
+        past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+        future: [],
+      },
+      dragHistorySnapshot: null,
+      ...trackEdit(state),
+    });
+    return getLayoutNodeSize(resized);
+  },
+
   updateStoryboardFrame: (nodeId, frameId, data) => {
     set((state) => {
       let changed = false;
@@ -3846,7 +3950,7 @@ const canvasStateCreator = (
     const absoluteBounds = members.reduce(
       (acc, node) => {
         const absolute = resolveAbsolutePosition(node, nodeMap);
-        const size = getNodeSize(node);
+        const size = getLayoutNodeSize(node);
         return {
           minX: Math.min(acc.minX, absolute.x),
           minY: Math.min(acc.minY, absolute.y),
@@ -5035,6 +5139,37 @@ const canvasStateCreator = (
     return true;
   },
 
+  reparentNodes: (nodeIds, groupId) => {
+    const state = get();
+    const byId = new Map(state.nodes.map((node) => [node.id, node]));
+    const group = groupId ? byId.get(groupId) : undefined;
+    if (groupId && !isGroupNode(group)) return 0;
+    const origin = group ? resolveAbsolutePosition(group, byId) : { x: 0, y: 0 };
+    const bounds = group ? canvasNodeRect(group) : null;
+    const selected = new Set(nodeIds);
+    const moved: string[] = [];
+    const nextNodes = state.nodes.map((node) => {
+      if (!selected.has(node.id) || node.parentId === groupId) return node;
+      const absolute = resolveAbsolutePosition(node, byId);
+      moved.push(node.id);
+      const relative = { x: absolute.x - origin.x, y: absolute.y - origin.y };
+      const position = bounds && (relative.x < 0 || relative.y < 0
+        || relative.x >= bounds.width || relative.y >= bounds.height) ? { x: 20, y: 34 } : relative;
+      return { ...node, parentId: groupId, extent: undefined, position };
+    });
+    if (moved.length === 0) return 0;
+    set({
+      nodes: sortParentNodesBeforeChildren(layoutCanvasNodes(nextNodes, state.edges, moved, 'preserve')),
+      history: {
+        past: pushSnapshot(state.history.past, createSnapshot(state.nodes, state.edges)),
+        future: [],
+      },
+      dragHistorySnapshot: null,
+      ...trackEdit(state),
+    });
+    return moved.length;
+  },
+
   deleteEdge: (edgeId) => {
     set((state) => {
       const edge = state.edges.find((candidate) => candidate.id === edgeId);
@@ -5316,13 +5451,13 @@ const canvasStateCreator = (
     );
   },
 
-  requestFocusNode: (nodeId) => {
+  requestFocusNode: (nodeId, fitNodeIds) => {
     // 用「重新指向」的策略而不是去重：哪怕是同一个 id，连续点也会触发新的聚焦。
-    set({ pendingFocusNodeId: nodeId });
+    set({ pendingFocusNodeId: nodeId, pendingFitNodeIds: fitNodeIds ?? null });
   },
 
   clearPendingFocus: () => {
-    set({ pendingFocusNodeId: null });
+    set({ pendingFocusNodeId: null, pendingFitNodeIds: null });
   },
 
   openToolDialog: (dialog) => {

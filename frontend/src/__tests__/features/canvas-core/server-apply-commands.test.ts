@@ -61,6 +61,16 @@ describe('server applyCommands', () => {
     expect(result.receipt.applied).toBe(false);
   });
 
+  it('reports view controls as waiting for an open canvas', async () => {
+    const result = await applyCommands(initialCanvas(), envelope([{ type: 'canvas_control', action: 'fit_view' }]), env());
+    expect(result.status).toBe('host_required');
+    expect(result.receipt).toMatchObject({
+      applied: false, canvas_apply_status: 'pending',
+      agent_hint: 'This command requires the open canvas before it can be applied.',
+    });
+    expect(result.receipt.background_execution_status).toBeUndefined();
+  });
+
   it('returns the same validation messages and failed result shape as the browser', async () => {
     const commands = envelope([{ type: 'update_node_data', node_id: 'missing', data: { content: 'No' } }]);
     const validation = validateCanvasChatCommandEnvelopes(normalizeCanvasChatCommandEnvelopesForValidation(commands, []), [], []);
@@ -122,6 +132,25 @@ describe('server applyCommands', () => {
     expect(result.status).toBe('applied');
     expect(result.changes.created_node_ids).toHaveLength(1);
     expect(result.canvas.nodes.find(node => node.id === result.changes.created_node_ids[0])?.data.imageUrl).toBe('data:image/png;base64,AAAA');
+  });
+
+  it('rejects a shot edit batch that would overwrite generated media', async () => {
+    const rows = [{ shotNumber: "S01", shotSize: "wide", keyframeUrl: "/output/frame.png" }];
+    const canvas = {
+      nodes: [{
+        id: "story", type: "videoStoryNode" as const, position: { x: 0, y: 0 }, data: { rows },
+      }],
+      edges: [],
+    };
+    const result = await applyCommands(canvas, envelope([
+      { type: "update_node_data", node_id: "story", data: { shotEdits: { rows: [
+        { row: 1, data: { shotSize: "close" } },
+        { row: 1, data: { keyframeUrl: "/output/another.png" } },
+      ] } } },
+    ]), env());
+    expect(result.status).toBe("validation_failed");
+    expect(result.receipt.errors.join(" ")).toContain("keyframeUrl");
+    expect(result.canvas.nodes[0].data.rows).toEqual(rows);
   });
 
   it('uses private bundled translations and normalizes locales', async () => {

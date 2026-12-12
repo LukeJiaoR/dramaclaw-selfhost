@@ -21,19 +21,19 @@
       "id": "parity-1",
       "type": "groupNode",
       "position": {
-        "x": 660,
-        "y": -34
+        "x": 680,
+        "y": -14
       },
       "data": {
         "displayName": "Outputs",
         "label": "Outputs",
         "createdAt": 1730000000000
       },
-      "width": 1020,
-      "height": 894,
+      "width": 980,
+      "height": 854,
       "style": {
-        "width": 1020,
-        "height": 894
+        "width": 980,
+        "height": 854
       },
       "selected": true
     },
@@ -41,8 +41,8 @@
       "id": "generated",
       "type": "imageGenNode",
       "position": {
-        "x": 40,
-        "y": 54
+        "x": 20,
+        "y": 34
       },
       "data": {
         "displayName": "图片节点",
@@ -71,8 +71,8 @@
       "id": "spare",
       "type": "textAnnotationNode",
       "position": {
-        "x": 540,
-        "y": 534
+        "x": 520,
+        "y": 514
       },
       "data": {
         "displayName": "文本",

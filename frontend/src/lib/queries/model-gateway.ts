@@ -7,7 +7,61 @@ import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import type { ErrorResponse, OkResponse } from "@/types/api";
 
-export type GatewayMode = "official" | "custom" | "hybrid";
+export type GatewayMode = "builtin" | "official" | "custom" | "hybrid";
+export interface BuiltinProvider {
+  id: string;
+  name: string;
+  alternateNames?: string[];
+  protocol: string;
+  baseUrl: string;
+  models: string[];
+  excludedModels?: string[];
+  hasKey: boolean;
+  hasWorkflow: boolean;
+  voice?: string;
+}
+
+export interface ModelBinding {
+  providerId: string;
+  model: string;
+}
+
+export interface BuiltinConfig {
+  revision: string;
+  providers: BuiltinProvider[];
+  bindings: Record<string, ModelBinding>;
+  overrides: Record<string, ModelBinding>;
+  aliases?: Record<string, ModelBinding & { capability: "tts" | "video" }>;
+  embeddingDimensions: number;
+  protocols: Record<string, string[]>;
+}
+
+export type ProviderInput = Omit<BuiltinProvider, "hasKey" | "hasWorkflow"> & {
+  apiKey?: string;
+  workflow?: Record<string, unknown>;
+};
+
+// Keep credentials out of persisted query data and mutation caches.
+async function postBuiltin<T>(path: string, json: unknown) {
+  const response = await api.post("api/v1/model-gateway/builtin/" + path, {
+    json, retry: 0, throwHttpErrors: false, timeout: 50_000,
+  });
+  if (!response.ok) throw new Error(String(response.status));
+  return (await response.json<OkResponse<T>>()).data;
+}
+
+export function testBuiltinProvider(provider: ProviderInput, agentModel?: string) {
+  return postBuiltin<{ models?: string[]; agent?: boolean }>("test", { provider, agentModel });
+}
+
+export async function saveBuiltinConfig(
+  input: Omit<BuiltinConfig, "providers" | "protocols"> & { providers: ProviderInput[] },
+) {
+  const saved = await postBuiltin<BuiltinConfig>("config", input);
+  notifyCanvasCatalogChanged();
+  return saved;
+}
+
 export type CustomLlmMode = "relayclaw_brainclaw" | "advanced";
 export type AgentLlmMode = "inherit" | "third_party";
 
@@ -47,7 +101,7 @@ export interface EffectiveLlmConfig extends EffectiveGatewayConfig {
 }
 
 export interface AgentLlmConfig extends GatewayEndpointPreview {
-  mode: AgentLlmMode;
+  mode: "builtin" | AgentLlmMode;
   model: string;
 }
 
@@ -136,6 +190,7 @@ export interface MediaRelayConfig {
 }
 
 export interface ModelGatewayConfig {
+  builtin?: BuiltinConfig;
   mode: GatewayMode;
   effective: EffectiveGatewayConfig;
   llmEffective: EffectiveLlmConfig;

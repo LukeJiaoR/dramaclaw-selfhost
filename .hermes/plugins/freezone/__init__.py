@@ -3972,11 +3972,11 @@ def _handle_node_detail(args: dict[str, Any], **_: Any) -> str:
         return tool_result(
             {"ok": False, "status": "node_id_required", "error": "node_id is required"}
         )
-    return _request_canvas_context_from_frontend(
-        project=project,
-        canvas=canvas,
-        requests=[{"type": "node_detail", "node_id": node_id}],
-    )
+    request = {"type": "node_detail", "node_id": node_id}
+    offset = args.get("source_text_offset")
+    if type(offset) is int and 0 <= offset <= 9007199254740991:
+        request["source_text_offset"] = offset
+    return _request_canvas_context_from_frontend(project=project, canvas=canvas, requests=[request])
 
 
 def _handle_neighbor_graph(args: dict[str, Any], **_: Any) -> str:
@@ -4298,8 +4298,13 @@ _COMMAND_TYPES = {
     "create_edge",
     "layout_nodes",
     "group_nodes",
+    "duplicate_nodes",
+    "ungroup_nodes",
+    "reparent_nodes",
+    "resize_node",
     "move_nodes",
     "select_nodes",
+    "canvas_control",
     "run_node_action",
     "run_workflow",
     "open_mainline_projection",
@@ -4312,10 +4317,20 @@ _COMMAND_REQUIRED_FIELDS = {
     "delete_nodes": ("node_ids",),
     "layout_nodes": ("mode",),
     "group_nodes": ("node_ids",),
+    "duplicate_nodes": ("node_ids",),
+    "ungroup_nodes": ("node_ids",),
+    "reparent_nodes": ("node_ids",),
+    "resize_node": ("node_id", "width", "height"),
     "select_nodes": ("node_ids",),
+    "canvas_control": ("action",),
     "run_node_action": ("node_id", "action"),
     "open_mainline_projection": ("request",),
 }
+
+_LAYOUT_MODES = ["auto", "horizontal", "vertical", "grid", "graph"]
+_LAYOUT_ALIGNMENT = ["start", "center", "end"]
+_GROUP_KINDS = ["plain", "storyboard", "story"]
+_CANVAS_CONTROL_ACTIONS = ["undo", "redo", "fit_view", "zoom_in", "zoom_out"]
 
 _AGENT_FORBIDDEN_MAINLINE_ACTIONS = frozenset(
     {"commit_node", "sync_beat_context_to_mainline"}
@@ -4760,6 +4775,63 @@ def _validate_write_commands_shape(
                 canvas,
                 "invalid_command_schema",
                 f"commands[{index}] {command_type} missing required field(s): {', '.join(missing_required)}",
+            )
+        if command_type == "layout_nodes" and command["mode"] not in _LAYOUT_MODES:
+            return _emit_command_error(
+                project, canvas, "invalid_command_schema",
+                f"commands[{index}].mode must be one of: {', '.join(_LAYOUT_MODES)}",
+            )
+        if command_type in {"layout_nodes", "select_nodes"}:
+            ids = command.get("node_ids")
+            if "node_ids" in command and (
+                not isinstance(ids, list) or not ids
+                or any(not isinstance(item, str) or not item.strip() for item in ids)
+            ):
+                return _emit_command_error(
+                    project, canvas, "invalid_command_schema",
+                    f"commands[{index}].node_ids must be a non-empty list of node IDs.",
+                )
+            if "focus" in command and not isinstance(command["focus"], bool):
+                return _emit_command_error(
+                    project, canvas, "invalid_command_schema",
+                    f"commands[{index}].focus must be a boolean.",
+                )
+        if command_type == "layout_nodes":
+            columns = command.get("columns")
+            if "columns" in command and (
+                command["mode"] != "grid" or type(columns) is not int or columns < 1
+            ):
+                return _emit_command_error(
+                    project, canvas, "invalid_command_schema",
+                    f"commands[{index}].columns requires grid mode and a positive integer.",
+                )
+            if "align" in command and (
+                command["mode"] not in ("horizontal", "vertical")
+                or command["align"] not in _LAYOUT_ALIGNMENT
+            ):
+                return _emit_command_error(
+                    project, canvas, "invalid_command_schema",
+                    f"commands[{index}].align requires horizontal or vertical mode and start, center or end.",
+                )
+        if command_type == "group_nodes" and command.get("group_kind", "plain") not in _GROUP_KINDS:
+            return _emit_command_error(
+                project, canvas, "invalid_command_schema",
+                f"commands[{index}].group_kind must be one of: {', '.join(_GROUP_KINDS)}",
+            )
+        if command_type == "canvas_control" and (
+            len(commands) != 1 or command["action"] not in _CANVAS_CONTROL_ACTIONS
+        ):
+            return _emit_command_error(
+                project, canvas, "invalid_command_schema",
+                f"canvas_control must be standalone with action one of: {', '.join(_CANVAS_CONTROL_ACTIONS)}",
+            )
+        if command_type == "resize_node" and any(
+            type(command[axis]) not in (int, float) or not math.isfinite(command[axis]) or command[axis] <= 0
+            for axis in ("width", "height")
+        ):
+            return _emit_command_error(
+                project, canvas, "invalid_command_schema",
+                f"commands[{index}] width and height must be positive finite numbers",
             )
         if (
             command_type == "run_node_action"
@@ -6203,7 +6275,9 @@ def _external_generation_parameter_preflight(
 
 
 def _requires_frontend_canvas_executor(commands: list[Any]) -> bool:
-    frontend_types = {"html_artifact", "run_node_action", "run_workflow", "open_mainline_projection"}
+    frontend_types = {"canvas_control", "html_artifact", "run_node_action", "run_workflow", "open_mainline_projection"}
+    if commands and all(isinstance(command, dict) and command.get("type") == "select_nodes" for command in commands):
+        return True
     return any(
         isinstance(command, dict)
         and str(command.get("type") or "").strip() in frontend_types
@@ -7299,6 +7373,16 @@ def _summarize_canvas_command_result(
             if key in {"commandIndex", "type", "status", "nodeId", "createdNodeId", "error"}
             and isinstance(value, (str, int))
         }
+        if outcome.get("action") in (
+            "run_video_analyze_story", "run_video_breakdown", "start_video_breakdown",
+        ) and isinstance(outcome.get("output"), dict):
+            output = outcome["output"]
+            summary["action"] = outcome["action"]
+            summary["output"] = {
+                key: output[key]
+                for key in ("started", "completed", "task_key", "task_type", "job_id")
+                if isinstance(output.get(key), (bool, str))
+            }
         if summary:
             command_outcomes.append(summary)
     raw_created_ids = resolved.get("created_node_ids")
@@ -10668,18 +10752,18 @@ def _handle_move_nodes(args: dict[str, Any], **_: Any) -> str:
 
 def _handle_layout_nodes(args: dict[str, Any], **_: Any) -> str:
     mode = str(args.get("mode") or "").strip()
-    if mode not in {"horizontal", "vertical", "grid"}:
+    if mode not in _LAYOUT_MODES:
         return tool_result(
             {
                 "ok": False,
                 "status": "mode_required",
-                "error": "mode must be horizontal, vertical, or grid",
+                "error": f"mode must be one of: {', '.join(_LAYOUT_MODES)}",
             }
         )
     command: dict[str, Any] = {"type": "layout_nodes", "mode": mode}
-    node_ids = args.get("node_ids")
-    if isinstance(node_ids, list):
-        command["node_ids"] = node_ids
+    for field in ("node_ids", "columns", "align", "focus"):
+        if field in args:
+            command[field] = args[field]
     return _single_write_command(args, command)
 
 
@@ -10697,6 +10781,8 @@ def _handle_group_nodes(args: dict[str, Any], **_: Any) -> str:
     label = str(args.get("label") or "").strip()
     if label:
         command["label"] = label
+    if "group_kind" in args:
+        command["group_kind"] = args["group_kind"]
     return _single_write_command(args, command)
 
 
@@ -10712,7 +10798,7 @@ def _handle_select_nodes(args: dict[str, Any], **_: Any) -> str:
         )
     command: dict[str, Any] = {"type": "select_nodes", "node_ids": node_ids}
     if "focus" in args:
-        command["focus"] = bool(args.get("focus"))
+        command["focus"] = args["focus"]
     return _single_write_command(args, command)
 
 
@@ -13221,6 +13307,13 @@ _NODE_IDS_SCHEMA = {
     "items": _NON_EMPTY_STRING,
     "minItems": 1,
 }
+_LAYOUT_FIELDS = {
+    "node_ids": _NODE_IDS_SCHEMA,
+    "mode": {"type": "string", "enum": _LAYOUT_MODES},
+    "columns": {"type": "integer", "minimum": 1},
+    "align": {"type": "string", "enum": _LAYOUT_ALIGNMENT},
+    "focus": {"type": "boolean", "description": "Frame the arranged nodes on the open canvas (default true). False keeps the viewport."},
+}
 _POSITION_SCHEMA = {
     "type": "object",
     "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
@@ -13364,18 +13457,30 @@ _CANVAS_COMMAND_ITEM_SCHEMA = {
             },
             ["source", "target", "link_type"],
         ),
-        _command_variant(
-            "layout_nodes",
-            {
-                "node_ids": _NODE_IDS_SCHEMA,
-                "mode": {"type": "string", "enum": ["horizontal", "vertical", "grid"]},
-            },
-            ["mode"],
-        ),
+        _command_variant("layout_nodes", _LAYOUT_FIELDS, ["mode"]),
         _command_variant(
             "group_nodes",
-            {"node_ids": _NODE_IDS_SCHEMA, "label": {"type": "string"}},
+            {
+                "node_ids": {**_NODE_IDS_SCHEMA, "minItems": 2, "uniqueItems": True},
+                "label": {"type": "string"},
+                "client_id": _NON_EMPTY_STRING,
+                "group_kind": {"type": "string", "enum": _GROUP_KINDS},
+            },
             ["node_ids"],
+        ),
+        _command_variant("duplicate_nodes", {"node_ids": _NODE_IDS_SCHEMA}, ["node_ids"]),
+        _command_variant("ungroup_nodes", {"node_ids": _NODE_IDS_SCHEMA}, ["node_ids"]),
+        _command_variant(
+            "reparent_nodes", {"node_ids": _NODE_IDS_SCHEMA, "group_id": _NON_EMPTY_STRING}, ["node_ids"],
+        ),
+        _command_variant(
+            "resize_node",
+            {
+                "node_id": _NON_EMPTY_STRING,
+                "width": {"type": "number", "exclusiveMinimum": 0},
+                "height": {"type": "number", "exclusiveMinimum": 0},
+            },
+            ["node_id", "width", "height"],
         ),
         _command_variant(
             "move_nodes",
@@ -13391,6 +13496,9 @@ _CANVAS_COMMAND_ITEM_SCHEMA = {
             "select_nodes",
             {"node_ids": _NODE_IDS_SCHEMA, "focus": {"type": "boolean"}},
             ["node_ids"],
+        ),
+        _command_variant(
+            "canvas_control", {"action": {"type": "string", "enum": _CANVAS_CONTROL_ACTIONS}}, ["action"],
         ),
         _command_variant(
             "run_node_action",
@@ -14533,10 +14641,14 @@ TOOLS = (
         "freezone_get_node_detail",
         _schema(
             "freezone_get_node_detail",
-            "Request detailed context for one node on the current Freezone canvas. This returns node data parameters, not toolbar/action parameters.",
+            "Request detailed context for one node on the current Freezone canvas. Returns node parameters by default. Set source_text_offset=0 to read the actual text, script rows, or video story rows for a breakdown or targeted revision.",
             {
                 **_SCOPE_PROPS,
                 "node_id": {"type": "string", "description": "Canvas node id."},
+                "source_text_offset": {
+                    "type": "integer", "minimum": 0, "maximum": 9007199254740991,
+                    "description": "Use 0 for the first source text page, then copy source_text.next_offset until null. Omit for compact node detail.",
+                },
             },
             ["node_id"],
         ),
@@ -14992,7 +15104,7 @@ TOOLS = (
                 **_CANVAS_COMMAND_TOOL_SCOPE_PROPS,
                 "commands": {
                     "type": "array",
-                    "description": "Commands array from a canvas_chat_commands.v1 envelope. Batch commands require snake_case fields such as type and node_type; do not use legacy command/nodeType/imageGenerationParams.",
+                    "description": "canvas_chat_commands.v1 commands. Use snake_case fields including type and node_type.",
                     "items": _CANVAS_COMMAND_ITEM_SCHEMA,
                 },
             },
@@ -15012,7 +15124,7 @@ TOOLS = (
                 **_CANVAS_COMMAND_TOOL_SCOPE_PROPS,
                 "commands": {
                     "type": "array",
-                    "description": "Complete canvas_chat_commands.v1 commands array for ordinary non-workflow edits. For workflows, do not build this array manually; use a persisted workflow draft. Batch command objects require snake_case fields from freezone_get_canvas_command_catalog: type, node_type, source_node_id, node_id, node_ids, source, target, link_type, etc.",
+                    "description": "Use snake_case fields. Workflows require a persisted draft.",
                     "items": _CANVAS_COMMAND_ITEM_SCHEMA,
                 },
             },
@@ -15064,7 +15176,7 @@ TOOLS = (
         "freezone_create_node",
         _schema(
             "freezone_create_node",
-            "Single-operation tool only: create exactly one standalone Freezone canvas node when the user explicitly asks for one node. If the user asks to create these nodes, several nodes, a workflow, storyboard, prototype, framework, page, short-video plan, or any request with more than one canvas change, do not use this repeatedly; use one freezone_emit_canvas_command batch instead. For dynamic fields, inspect freezone_get_node_create_schema first.",
+            "Create one standalone Freezone canvas node, including one written scene, plot or shot breakdown from a script pasted in chat. For several ordinary canvas edits, use one freezone_emit_canvas_command batch instead. Use the workflow draft tools for a production workflow. For dynamic fields, inspect freezone_get_node_create_schema first.",
             {
                 **_SCOPE_PROPS,
                 "node_type": _NODE_TYPE_SCHEMA,
@@ -15087,7 +15199,7 @@ TOOLS = (
         "freezone_add_next_node",
         _schema(
             "freezone_add_next_node",
-            "Single-operation tool only: create exactly one downstream node behind one existing source node. This tool does not generate media. Use it only when the user explicitly asks to create/configure one downstream node without producing its media output. If the user asks for an actual image/video/audio result, creation plus generation is an add_next_node + run_node_action mixed request: use one freezone_emit_canvas_command batch with a shared client_id, and do not leave a manual Generate click to the user. For several downstream nodes, workflows, prototypes, storyboards, or other mixed requests, use one freezone_emit_canvas_command batch instead.",
+            "Create exactly one downstream node from an existing source, including one editable scene, plot or shot breakdown from a script node. This tool does not generate media. For actual image/video/audio generation, use add_next_node + run_node_action in one freezone_emit_canvas_command batch with a shared client_id. Use that batch for several ordinary edits. Use workflow draft tools for a production workflow.",
             {
                 **_SCOPE_PROPS,
                 "source_node_id": {
@@ -15223,19 +15335,10 @@ TOOLS = (
         "freezone_layout_nodes",
         _schema(
             "freezone_layout_nodes",
-            "Single-operation tool only: auto-layout selected Freezone nodes, or the whole canvas when node_ids is omitted or empty. For create/link/layout workflows, use one freezone_emit_canvas_command batch.",
+            "Tidy nodes without changing connections. Pass node_ids in reading order for a subset or a plain group ID for its members. Omit node_ids only for the whole canvas. Auto chooses graph for connected nodes and aligned grid otherwise. Only grid accepts columns. Only horizontal or vertical accept align (start/center/end for top/center/bottom or left/center/right) with equal gaps.",
             {
                 **_SCOPE_PROPS,
-                "mode": {
-                    "type": "string",
-                    "enum": ["horizontal", "vertical", "grid"],
-                    "description": "Layout mode.",
-                },
-                "node_ids": {
-                    "type": "array",
-                    "description": "Optional node ids to layout.",
-                    "items": {"type": "string"},
-                },
+                **_LAYOUT_FIELDS,
             },
             ["mode"],
         ),
@@ -15245,7 +15348,7 @@ TOOLS = (
         "freezone_group_nodes",
         _schema(
             "freezone_group_nodes",
-            "Single-operation tool only: create a plain visual group around related nodes as one pure grouping operation. This does not replace valid semantic edges, but it is the preferred fallback when no valid link_type exists. For mixed workflows, use one freezone_emit_canvas_command batch.",
+            "Group existing nodes. Use plain for a visual group, storyboard for image results, or story for video clips. To duplicate, ungroup, reparent, or resize nodes, use the corresponding type in freezone_emit_canvas_command.",
             {
                 **_SCOPE_PROPS,
                 "node_ids": {
@@ -15254,6 +15357,7 @@ TOOLS = (
                     "items": {"type": "string"},
                 },
                 "label": {"type": "string", "description": "Optional group label."},
+                "group_kind": {"type": "string", "enum": _GROUP_KINDS},
             },
             ["node_ids"],
         ),
@@ -15273,7 +15377,7 @@ TOOLS = (
                 },
                 "focus": {
                     "type": "boolean",
-                    "description": "Whether to focus the selected node(s).",
+                    "description": "Frame all selected nodes together without moving them. Defaults to true. False selects without changing the view.",
                 },
             },
             ["node_ids"],

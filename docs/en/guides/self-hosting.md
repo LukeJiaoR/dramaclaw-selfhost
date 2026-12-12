@@ -5,22 +5,21 @@
 
 > Deploy, configure, upgrade, and back up DramaClaw CE with Docker.
 
-CE ships three containers: `api` + `newapi` (the bundled DramaClaw gateway, idle until you switch to Custom or Local + Official Hybrid mode) + `web`, with **no PostgreSQL / no Redis / no Celery** (`ST_EDITION=ce`; tasks run inline within the process). Models go through the official DramaClaw gateway by default.
+The self-hosted source build starts `api` and `web` by default. Use **Direct** in model settings to connect to providers. Provider Hub and New API are optional.
 
-Two compose files ship in the repo: `docker-compose.yml` builds all three services from source (the default entry point — `docker compose up -d --build`), and `docker-compose.release.yml` only pulls published images (`docker compose -f docker-compose.release.yml up -d`). `docker-compose.yml` extends `docker-compose.release.yml` for the shared runtime definition (env / ports / volumes / healthchecks), adding local builds, local image names and source-runtime overrides.
+Two compose files ship in the repo: `docker-compose.yml` builds selected services from source (the default entry point — `docker compose up -d --build`), and `docker-compose.release.yml` only pulls published images (`docker compose -f docker-compose.release.yml up -d`). `docker-compose.yml` extends `docker-compose.release.yml` for the shared runtime definition (env / ports / volumes / healthchecks), adding local builds, local image names and source-runtime overrides.
 
 ## 1. Prerequisites
 
 - Docker + `docker compose`.
 - Docker Compose ≥ 2.24 (`docker compose version`).
 - Resources: ≥ 2 vCPU / 4GB recommended (excluding model inference, which runs through an external gateway).
-- A DC key (the default official gateway is RelayClaw, see <https://relayclaw.cdnfg.com>), or your own OpenAI-compatible gateway.
+- A provider endpoint, model ID and any required key.
 
 ## 2. Get the compose file and configuration
 
 ```bash
 git clone https://github.com/dramaclaw/dramaclaw.git
-git clone https://github.com/dramaclaw/dramaclaw-gateway.git   # only for the source build; image mode does not need it
 cd dramaclaw
 cp .env.example .env
 ```
@@ -29,14 +28,14 @@ Choose one of the two files; configure the release versions in `.env` as shown b
 
 | File | Mode | Command |
 |---|---|---|
-| `docker-compose.yml` | Source build (default) — builds `api` and `web` from this checkout and the bundled gateway from `../dramaclaw-gateway` (override with `DRAMACLAW_GATEWAY_SRC`, a path or a git URL) | `docker compose up -d --build` |
+| `docker-compose.yml` | Build API and web from this checkout | `docker compose up -d --build` |
 | `docker-compose.release.yml` | Image only — pulls published images, never builds | `docker compose -f docker-compose.release.yml up -d` |
 
 Key points shared by both (defined once in `docker-compose.release.yml`, reused by `docker-compose.yml` via `extends`):
 
 | Item | Value | Notes |
 |---|---|---|
-| Services | `api` + `newapi` + `web` | No PG/Redis; `newapi` is the bundled gateway |
+| Services | `api` + `web` | `newapi` is optional |
 | Images (release) | `${DRAMACLAW_IMAGE_PREFIX:-claymorelab}/...` | Pulled from Docker Hub; set `DRAMACLAW_IMAGE_PREFIX` in `.env` to use the ACR mirror (pinned tags only) |
 | Versions (release) | `DRAMACLAW_VERSION` (api/web), `DRAMACLAW_GATEWAY_VERSION` | For this release, explicitly set `2.2.0` / `v1.0.0-rc.24-dramaclaw.5` in `.env` |
 | Agent backend | `DRAMACLAW_CHAT_BACKEND` | Both source and release Compose default to `codex` |
@@ -70,20 +69,14 @@ docker compose -f docker-compose.release.yml config --images
 Both release and source Compose select the bundled credential-safe Codex 0.162.0 runtime
 at v2.2.0 by default. An explicit `DRAMACLAW_CHAT_BACKEND` value in your shell or `.env`
 overrides the Compose default; use `codex` if an older configuration selects another backend.
-Agent backend selection
-does not select your Official/Custom/Hybrid model gateway mode; configure that in the UI.
+Choose the Agent model in model settings.
 
 Source builds use the local checkout's Dockerfile and code. Setting `DRAMACLAW_VERSION`
 does not upgrade a source build or change its Codex pin; pull the desired code and rebuild.
 
 ### Model Configuration
 
-Recommended and alternative options (see [Configuring Model Providers](../getting-started/configuring-models.md) for details):
-
-- **A. DC official key (recommended)**: the default compose already uses the official gateway. After bringing the stack up, open `http://localhost:8080` → Settings → Model Configuration → Official Channel → paste your DC key and save to start using it, **no model mapping required**. Get a key at <https://relayclaw.cdnfg.com>.
-- **B. Local NewAPI**: the bundled gateway is already running; open Settings → Model Configuration → Custom, click Initialize, then configure upstream channels and model mappings from the Local NewAPI page.
-
-Local NewAPI must map DramaClaw's logical models to real upstream models. The reference-image feature needs `OSS_RELAY_AK/SK` (you can skip it for a text-only workflow).
+Open **Feature Settings → Models**. Add a service in **Providers** and assign models under **Default models**. Agent requires a Responses endpoint with streaming tool calls. If reference images need a public URL, configure **Media Storage** separately. See [Configuring Models](../getting-started/configuring-models.md).
 
 ## 4. Start / Stop
 

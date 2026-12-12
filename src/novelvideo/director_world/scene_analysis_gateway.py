@@ -31,6 +31,11 @@ def scene_analysis_gateway_configured() -> bool:
     from novelvideo.config import get_newapi_runtime_credentials
     from novelvideo.model_gateway_settings import get_effective_llm_config
 
+    from novelvideo.model_providers import active_config
+
+    direct = active_config()
+    if direct:
+        return "vision" in direct.bindings
     config = get_effective_llm_config()
     api_key, base_url = get_newapi_runtime_credentials(
         api_key_override=config.api_key,

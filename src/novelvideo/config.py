@@ -186,6 +186,11 @@ def get_effective_newapi_text_model_name(
             return selected
         raise ValueError(f"Missing required EE model route: {model_env}")
 
+    from novelvideo.model_providers.config import resolve_text
+
+    target = resolve_text(model_env, explicit_model)
+    if target:
+        return target.model
     if get_effective_llm_config().is_brainclaw:
         return "brainclaw"
     selected = explicit_model or env_model or ADVANCED_TEXT_MODEL_BY_ENV.get(model_env)
@@ -397,7 +402,7 @@ def get_newapi_text_pydantic_model(
     capability: str = "text.generate",
     credential_override: tuple[str, str] | None = None,
 ):
-    """Create a PydanticAI OpenAI-compatible model that routes through newAPI.
+    """Create the configured PydanticAI model for a text or vision task.
 
     ``credential_override`` is an already-admitted ``(api_key, base_url)`` pair,
     used by model children that received an organization credential from their
@@ -405,13 +410,19 @@ def get_newapi_text_pydantic_model(
     """
     from novelvideo.brainclaw_contract import brainclaw_profile_headers
     from novelvideo.model_gateway_settings import get_effective_llm_config
+    from novelvideo.model_providers.config import resolve_text
 
-    llm_config = get_effective_llm_config()
-    model_name = get_effective_newapi_text_model_name(
-        model_env,
-        default_model,
-        model_name_override=model_name_override,
+    target = None if credential_override is not None else resolve_text(
+        model_env, model_name_override or "", capability
     )
+    llm_config = get_effective_llm_config()
+    if target:
+        model_name = target.model
+        credential_override = target.credentials
+    else:
+        model_name = get_effective_newapi_text_model_name(
+            model_env, default_model, model_name_override=model_name_override,
+        )
     timeout_seconds = (
         float(timeout_seconds_override)
         if timeout_seconds_override is not None
@@ -1342,7 +1353,13 @@ def _image_provider_config(
     *,
     model_override: str | None = None,
     selection_override: str | None = None,
+    storyboard: bool = False,
 ) -> dict:
+    from novelvideo.model_providers.config import image_config
+
+    direct = image_config(model_override or "", storyboard=storyboard)
+    if direct:
+        return direct
     if selection_override:
         selection = normalize_image_generation_selection(selection_override)
         entry = IMAGE_GENERATION_SELECTIONS[selection]
@@ -1404,6 +1421,8 @@ def get_grid_generation_config(
     provider_override: str | None = None,
     model_override: str | None = None,
     image_size_override: str | None = None,
+    *,
+    storyboard: bool = False,
 ) -> dict:
     """获取网格生成配置。
 
@@ -1434,6 +1453,7 @@ def get_grid_generation_config(
         provider_override or NANOBANANA_PROVIDER,
         model_override=model_override,
         selection_override=selection_override,
+        storyboard=storyboard,
     )
 
     return {
@@ -1476,6 +1496,7 @@ def get_sketch_generation_config(
         selection_override=selection,
         provider_override=provider_override,
         model_override=model_override,
+        storyboard=True,
     )
     config["openai_image_quality"] = OPENAI_SKETCH_IMAGE_QUALITY
     config["huimeng_image_quality"] = "low"

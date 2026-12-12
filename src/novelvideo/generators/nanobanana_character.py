@@ -1242,6 +1242,7 @@ STRICT REQUIREMENTS (MUST AVOID):
                 print(f"[NanoBanana Character] 调用 OpenAI Image API ({self.model}) 生成图像...")
                 image_bytes, _text_response, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt,
                     reference_images=None,
@@ -1500,6 +1501,7 @@ STRICT REQUIREMENTS (MUST AVOID):
                         )
                 image_bytes, _text_response, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt,
                     reference_images=ref_images or None,

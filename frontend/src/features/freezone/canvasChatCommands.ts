@@ -15,6 +15,7 @@ import { executeHtmlArtifactCommand } from '@/features/html-artifacts/commands';
 import { executeHtmlNodeWriteAction } from '@/features/html-artifacts/nodeActions';
 import {
   CANVAS_NODE_TYPES,
+  isVideoNode,
   type CanvasNode,
 } from "@/features/canvas/domain/canvasNodes";
 import {
@@ -77,6 +78,10 @@ import {
 } from "@/features/canvas/application/videoContinuity";
 import { syncCompletedStoryFramesIn } from "@/features/canvas/core/storyAttachment";
 import { videoReferenceEnvelopeForNode } from "@/features/canvas/application/videoReferenceEnvelope";
+import { analyzeVideoStory } from "@/features/canvas/application/videoAnalyzeStory";
+import { createVideoBreakdown, startVideoBreakdown } from "@/features/canvas/application/videoBreakdown";
+import { readUrl } from "@/lib/url-params";
+import type { FreezoneVideoAnalysisJobRef } from "@/api/ops";
 
 export { CANVAS_CHAT_COMMANDS_SCHEMA_VERSION, isGeneratedCanvasClientId };
 export type {
@@ -237,6 +242,10 @@ const UI_OPEN_NODE_ACTIONS = new Set([
   "open_video_compose_modal",
 ]);
 
+const VIDEO_ANALYSIS_ACTIONS = new Set([
+  "run_video_analyze_story", "run_video_breakdown", "start_video_breakdown",
+]);
+
 const CURRENT_MEDIA_NODE_ACTIONS = new Set([
   "open_crop_tool",
   "open_annotate_tool",
@@ -278,7 +287,6 @@ const CURRENT_MEDIA_NODE_ACTIONS = new Set([
   "download_video",
   "open_video_clip_tool",
   "open_video_upscale_tool",
-  "run_video_analyze_story",
   "run_audio_separate",
   "download_audio",
   "capture_pano_current_view",
@@ -288,7 +296,6 @@ const CURRENT_MEDIA_NODE_ACTIONS = new Set([
   "reset_pano_view",
   "open_video_subtitle_erase_smart",
   "open_video_subtitle_erase_box",
-  "run_video_breakdown",
   "open_video_crop_tool",
   "open_video_extend_tool",
   "run_video_depth_capture",
@@ -714,6 +721,64 @@ function runNodeAction(nodeId: string, action: string, parameters?: JsonRecord):
     action,
     executionMode: "single",
     ...(parameters ? { parameters } : {}),
+  });
+}
+
+async function executeVideoAnalysisAction(
+  command: Extract<CanvasChatCommand, { type: "run_node_action" }>,
+  nodeId: string,
+  commandIndex: number,
+  projectId: string | null | undefined,
+  result: CanvasChatCommandApplyResult,
+): Promise<void> {
+  const { action, parameters } = command;
+  const shouldSubmit = action !== "run_video_breakdown" || parameters?.auto_start === true;
+  const project = projectId ?? "";
+  if (shouldSubmit && !project) throw new Error("Video analysis requires the current project.");
+  let outputNodeId = nodeId;
+  let run: { submission: Promise<FreezoneVideoAnalysisJobRef>; completion: Promise<unknown> } | undefined;
+  if (action === "run_video_analyze_story") {
+    const node = nodeById(nodeId);
+    if (!node || !isVideoNode(node) || !node.data.videoUrl) throw new Error("Source video is missing.");
+    const durationMs = node.data.durationMs;
+    const analysis = analyzeVideoStory(nodeId, {
+      projectId: project,
+      videoUrl: node.data.videoUrl,
+      durationSec: typeof durationMs === "number" && durationMs > 0 ? durationMs / 1000 : undefined,
+    });
+    if (!analysis) throw new Error("Could not create the video story node.");
+    outputNodeId = analysis.nodeId;
+    run = analysis;
+  } else {
+    if (action === "run_video_breakdown") {
+      outputNodeId = createVideoBreakdown(nodeId, parameters?.dimensions);
+    }
+    if (shouldSubmit) {
+      run = startVideoBreakdown(outputNodeId, {
+        projectId: project, dimensions: parameters?.dimensions, translate: i18next.t,
+      });
+    }
+  }
+  const createdNodeId = outputNodeId === nodeId ? undefined : outputNodeId;
+  if (createdNodeId) {
+    result.createdNodeIds.push(createdNodeId);
+    selectAndFocusNode(createdNodeId);
+  }
+  const job = await run?.submission;
+  if (run && !job?.task_key) {
+    await run.completion;
+    const data = nodeById(outputNodeId)?.data;
+    const error = nonEmptyString(data?.analysisError) ?? nonEmptyString(data?.breakdownError);
+    if (error) throw new Error(error);
+    if (!data) throw new Error("The result node is no longer on the open canvas.");
+  }
+  result.applied += 1;
+  result.commandResults.push({
+    commandIndex, type: command.type, status: "success", label: commandLabel(command), nodeId,
+    action, ...(createdNodeId ? { createdNodeId } : {}),
+    output: job?.task_key
+      ? { started: true, task_key: job.task_key, task_type: job.task_type, job_id: job.job_id }
+      : run ? { completed: true } : { started: false },
   });
 }
 
@@ -2398,6 +2463,30 @@ function browserCommandHandlers(
   const pendingMainlineProjections: PendingMainlineProjection[] = [];
   const queuedNodeActionKeys = new Set<string>();
   const handlers: CanvasCommandHandlers = {
+    *canvas_control(command, { envelope, commandIndex, result }) {
+      const { action } = command;
+      const complete = (applied: boolean) => {
+        if (!applied) throw new Error(action === 'undo' || action === 'redo'
+          ? '画布没有可撤销或重做的记录。'
+          : '当前画布视口无法完成操作。');
+        result.applied += 1;
+        result.commandResults.push({ commandIndex, type: command.type, status: 'success', label: commandLabel(command), action });
+      };
+      if (action === 'undo' || action === 'redo') {
+        complete(useCanvasStore.getState()[action]());
+        return;
+      }
+      if (!options.queueNodeActions) throw new Error('视口操作需要已打开的画布。');
+      const view: { transition?: Promise<boolean> } = {};
+      canvasEventBus.publish('freezone/canvas-view', {
+        action,
+        projectId: envelope.project_id ?? options.projectId ?? undefined,
+        canvasId: envelope.canvas_id ?? options.canvasId ?? undefined,
+        accept: (transition) => { view.transition = transition; },
+      });
+      if (!view.transition) throw new Error('视口操作需要已打开的画布。');
+      yield view.transition.then(complete);
+    },
     *html_artifact(command, { envelope, commandIndex: currentCommandIndex, result, clientIdMap }) {
       if (!options.queueNodeActions) throw new Error("HTML artifacts require the authenticated async executor");
       const projectId = options.projectId;
@@ -2420,6 +2509,13 @@ function browserCommandHandlers(
     *run_node_action(command, { commandIndex: currentCommandIndex, result, clientIdMap }) {
       const targetId = resolveNodeId(command.node_id, clientIdMap);
       assertBrowserNodeActionAvailable(targetId, command.action);
+      if (VIDEO_ANALYSIS_ACTIONS.has(command.action)) {
+        if (!options.queueNodeActions) throw new Error("Video analysis requires async canvas execution.");
+        yield executeVideoAnalysisAction(
+          command, targetId, currentCommandIndex, options.projectId ?? readUrl().project, result,
+        );
+        return;
+      }
       if (command.action === "capture_video_last_frame" || command.action === "capture_video_first_frame") {
         if (!options.queueNodeActions) throw new Error("截取视频帧需要异步执行入口。");
         pendingVideoFrameCaptures.push({ nodeId: targetId, commandIndex: currentCommandIndex, action: command.action });

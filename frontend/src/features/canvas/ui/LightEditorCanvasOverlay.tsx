@@ -1,18 +1,16 @@
 import { memo, useMemo } from "react";
 
 import { resolveNodeSourceImageUrl } from "@/features/canvas/domain/canvasNodes";
+import { canvasNodesById } from "../core/graphLookup";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { LightEditorOverlay } from "./LightEditorOverlay";
 
 export const LightEditorCanvasOverlay = memo(() => {
-  const nodes = useCanvasStore((state) => state.nodes);
-  const nodeId = useCanvasStore((state) => state.activeLightEditorNodeId);
+  const node = useCanvasStore((state) => {
+    const id = state.activeLightEditorNodeId;
+    return id ? canvasNodesById(state.nodes).get(id) ?? null : null;
+  });
   const setNodeId = useCanvasStore((state) => state.setActiveLightEditorNodeId);
-
-  const node = useMemo(() => {
-    if (!nodeId) return null;
-    return nodes.find((candidate) => candidate.id === nodeId) ?? null;
-  }, [nodeId, nodes]);
 
   const imageSource = useMemo(() => resolveNodeSourceImageUrl(node), [node]);
 

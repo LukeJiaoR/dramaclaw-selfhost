@@ -3223,6 +3223,7 @@ async def _generate_image(
         ref_bytes = [Path(path).read_bytes() for path in ref_paths]
         image_bytes, _, error_detail = await _call_openai_image_api(
             api_key=generator.api_key,
+            base_url=generator.base_url or None,
             model=generator.model,
             prompt=prompt,
             reference_images=ref_bytes,
@@ -3767,11 +3768,22 @@ async def _call_openai_image_api(
 
         image_item = result.data[0]
         image_base64 = getattr(image_item, "b64_json", None) or ""
-        if not image_base64:
-            await _refund(reservation_id, "openai_image_api", "missing_b64_json")
-            return None, "", f"OpenAI Image API returned no b64_json: {image_item}"
+        image_url = getattr(image_item, "url", None) or ""
+        if image_base64:
+            image_bytes = base64.b64decode(image_base64)
+        elif image_url.startswith("data:image") and ";base64," in image_url:
+            image_bytes = base64.b64decode(image_url.split(",", 1)[1], validate=True)
+        elif image_url.startswith(("https://", "http://")):
+            import httpx
 
-        image_bytes = base64.b64decode(image_base64)
+            # Never forward an upstream API key to the image host.
+            async with httpx.AsyncClient(timeout=60.0) as fetch:
+                response = await fetch.get(image_url)
+                response.raise_for_status()
+                image_bytes = response.content
+        else:
+            await _refund(reservation_id, "openai_image_api", "missing_b64_json")
+            return None, "", "OpenAI Image API returned no image data"
         await _confirm(
             reservation_id,
             provider_request_id=provider_request_id,
@@ -5317,6 +5329,7 @@ class NanoBananaGridGenerator:
                 )
                 image_bytes, _openai_text, openai_error = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -5672,6 +5685,7 @@ class NanoBananaGridGenerator:
                 )
                 image_bytes, _, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -5943,6 +5957,7 @@ class NanoBananaGridGenerator:
                 )
                 image_bytes, _openai_text, openai_error = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -7497,6 +7512,7 @@ CRITICAL: Keep exact composition from sketch. Only add color, texture, and light
                 )
                 image_bytes, _, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -7714,6 +7730,7 @@ CRITICAL: The output must look like a higher-resolution vertical crop/extension 
                     )
                 image_bytes, _, openai_error = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt,
                     reference_images=ref_bytes or None,
@@ -7940,6 +7957,7 @@ OUTPUT: Single high-quality image, no watermarks, no text overlays.
                 )
                 image_bytes, _, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,

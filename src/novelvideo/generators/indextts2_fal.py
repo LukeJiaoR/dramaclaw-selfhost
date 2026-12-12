@@ -143,7 +143,18 @@ class IndexTTS2FalClient:
         )
         if self.provider not in {"newapi", "fal"}:
             self.provider = "newapi"
-        if self.provider == "newapi":
+        from novelvideo.model_providers.config import resolve
+
+        self._direct = (
+            resolve("tts", requested=model or "")
+            if egress_context is None and provider != "fal" and api_key is None and endpoint is None
+            else None
+        )
+        if self._direct:
+            self.provider = "newapi"
+            self.api_key, self.endpoint = self._direct.credentials
+            self.model = self._direct.model
+        elif self.provider == "newapi":
             if organization_mode:
                 self.api_key = ""
                 self.endpoint = ""
@@ -408,7 +419,9 @@ class IndexTTS2FalClient:
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds, follow_redirects=True
             ) as client:
-                response = await client.post(
+                from novelvideo.model_providers.audio import request_speech
+
+                response = await request_speech(client, self._direct, body) if self._direct else await client.post(
                     request_endpoint,
                     headers={
                         "Authorization": f"Bearer {request_api_key}",

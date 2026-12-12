@@ -7,7 +7,7 @@ This repository contains the SuperTale Community Edition backend and video pipel
 ## Build, Test, and Development Commands
 
 - `uv sync --group dev`: install runtime and development dependencies from `uv.lock`.
-- `uv run novelvideo api --port 8780`: start the local REST API.
+- `./scripts/start-ce.sh`: start or reuse this checkout's local API and web UI. Use `--status` to check its URL and data directory and `--stop` to stop it. A pinned native checkout uses `state/local` and `output/local`. Docker volumes are separate deployments.
 - `uv run pytest`: run the default test suite; `pyproject.toml` excludes `ee` and `e2e` markers by default.
 - `uv run pytest tests/test_api_assets.py`: run a focused test file while iterating.
 - `scripts/acceptance/run.sh`: run acceptance checks when validating broader API behavior.

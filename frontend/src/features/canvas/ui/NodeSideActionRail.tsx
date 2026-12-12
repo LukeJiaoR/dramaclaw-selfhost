@@ -31,14 +31,11 @@ interface NodeSideActionRailProps {
 // zoom：不再夹上限（之前夹 1 导致放大态不跟着变大、和其余 UI 脱节），放大时与顶部
 // 操作工具条一致地一起变大；仅保留 min=0.6 下限，避免缩到 minZoom(0.1) 时点不准。
 
-export const NODE_SIDE_ACTION_BUTTON_CLASS =
-  'nodrag inline-flex h-8 items-center gap-1.5 rounded-[12px] border border-white/10 bg-[#242426]/95 px-3 text-xs font-medium text-text-dark backdrop-blur-xl transition-colors hover:border-white/18 hover:bg-[#29292b]/95 hover:text-white disabled:cursor-not-allowed disabled:opacity-50';
-
-/** 无文案版本：正方形、去掉给标签留的 px-3/gap，只放一个图标。 */
-export const NODE_SIDE_ACTION_ICON_BUTTON_CLASS =
-  'nodrag inline-flex h-8 w-8 items-center justify-center rounded-[12px] border border-white/10 bg-[#242426]/95 text-text-dark backdrop-blur-xl transition-colors hover:border-white/18 hover:bg-[#29292b]/95 hover:text-white disabled:cursor-not-allowed disabled:opacity-50';
-
-export const NODE_SIDE_ACTION_ICON_CLASS = 'h-3.5 w-3.5 text-text-muted/90';
+const SIDE_BUTTON =
+  'nodrag inline-flex h-8 items-center rounded-[var(--ui-radius-lg)] border border-[var(--ui-border-strong)] bg-[var(--ui-surface-modal)] text-text-dark transition-colors hover:border-text-dark/25 hover:bg-surface-dark disabled:cursor-not-allowed disabled:opacity-50';
+export const NODE_SIDE_ACTION_BUTTON_CLASS = `${SIDE_BUTTON} gap-1.5 px-3 text-xs font-medium`;
+export const NODE_SIDE_ACTION_ICON_BUTTON_CLASS = `${SIDE_BUTTON} w-8 justify-center`;
+export const NODE_SIDE_ACTION_ICON_CLASS = 'size-3.5 text-text-dark/75';
 
 export function NodeSideActionRail({
   nodeId,

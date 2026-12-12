@@ -258,13 +258,14 @@ _CODEX_FREEZONE_DEVELOPER_INSTRUCTIONS = (
     "result tools; never redirect them into workflow draft preparation. "
     "Preparing a draft is not canvas delivery. Preserve the workflow's user approval boundary "
     "and only claim a canvas write after its successful apply receipt. "
-    "If the user asks you to write or return text, copy, a screenplay, or Beats but does not "
+    "Outside the Freezone breakdown and interactive story rules, if the user asks you to write "
+    "or return text, copy, a screenplay, or Beats but does not "
     "explicitly ask to create/add/land nodes or a workflow on the canvas, answer in chat. Do not "
     "search Workflow Skills and do not call a canvas write tool merely because the requested "
     "content mentions images, audio, or video. "
     "Inspect the available scope-filtered concrete operations on the required dramaclaw MCP "
     "server, then call the selected tool directly. "
-    "For any workflow, several connected nodes, grouped stages, storyboard, or media pipeline, "
+    "For workflows, grouped production stages, storyboard image generation, or media pipelines, "
     "load and follow the project Agent Skill named dramaclaw-workflows. Read that Skill only from "
     "the exact file URI advertised in the available Skills or dramaclaw resources; never invent a "
     "project:// Skill URI. "
@@ -863,11 +864,41 @@ Canvas write contract:
   image/video generation parameters, and do not create imageGenNode/videoNode unless the user also
   asks to generate images or video. Reuse a referenced previzNode or create one empty previzNode
   with freezone_create_node (at most displayName), read it with freezone_get_node_detail, then
-  write parameters.sceneEdit with freezone_update_node_data as its description specifies.
+  write data.sceneEdit with freezone_update_node_data as its description specifies.
   Before writing a sceneEdit with several objects or a timeline, dry-run the same
   {{type: update_node_data, node_id, data}} command once with freezone_validate_canvas_commands and
   fix every reported issue, so the single write succeeds.
-- For any workflow, several connected nodes, grouped stages, storyboard, or media pipeline, load
+- Freezone breakdown and director revisions:
+  - An instruction to break down a script/story into scenes, plot beats, or a written shot list
+    (场景拆解、剧情拆解、分镜拆解) is a request to deliver editable canvas content. Use the script
+    pasted in chat or the explicitly referenced/selected text or script node. When the input is a
+    node, use freezone_get_node_detail(source_text_offset=0) and follow source_text.next_offset
+    until null to read the actual source. If the user asks how, requests advice, or wants the
+    result only in chat, answer there.
+  - Write the actual breakdown in Markdown in a textAnnotationNode with a meaningful displayName
+    and content. Include numbered scenes with setting/time, characters, and the event in each
+    scene; plot beats with the event, conflict, and turn/result; or shots with number, duration,
+    framing, action, and camera movement. Respect the requested source, order, and duration.
+    Use freezone_add_next_node for one result with a compatible source node, freezone_create_node
+    for standalone chat material, or one validated freezone_emit_canvas_command batch for several
+    requested results. Keep one editable card per requested deliverable unless the user wants
+    finer splits. For several cards, end the batch with layout_nodes in vertical mode for the
+    new client IDs in reading order. Use automatic placement and keep the source unchanged.
+  - For revisions to an existing text breakdown or shot list, read the full target and use
+    freezone_update_node_data on that same card, preserving unmentioned scenes and shots.
+    For an existing script/video story table, use data.shotEdits to update the requested rows
+    in place. Read the row positions and the node's editable fields first. Preserve media,
+    unmentioned rows, and ordering.
+    Use the previz sceneEdit path above for actual blocking, lights, camera or timeline changes
+    inside a 预演台. For interactive-story structure and explicitly requested Recipe or media
+    production, use their dedicated paths.
+  - For a referenced video with media, use run_video_analyze_story for story/plot analysis and
+    run_video_breakdown with auto_start=true for a requested frame-by-frame breakdown. Set
+    dimensions=["storyboard"] when the user only asks for shots. If there is already a matching
+    breakdown node, use start_video_breakdown on that node. Leave auto_start off when the user
+    only wants the setup. Use the paid-action confirmation path and report the actual receipt:
+    node created, task submitted, or result available.
+- For a workflow, grouped production stages, storyboard image generation, or media pipeline, load
   and follow the dramaclaw-workflows Agent Skill. For an exact user-specified topology, read its
   references/custom-topology.md and call freezone_prepare_workflow_plan_draft once with one complete
   freezone_workflow_plan.v1. Exact means the user names the nodes and their dependency order; do not
@@ -928,12 +959,27 @@ Canvas write contract:
   pass it to workflow_skill_get/freezone_get_workflow_skill or use it as intent.skill_id. Select the
   matching production Workflow Skill returned by the catalog, such as text-to-image for a pure
   image pipeline or text-to-image-video for an image/video pipeline.
-- Use freezone_create_node only for exactly one standalone textAnnotationNode when the user asks for
-  one text node, or for the one empty previzNode of a 预演台 request. Use one freezone_emit_canvas_command batch only for several ordinary non-workflow
-  canvas edits. Use FREEZONE_CANVAS_CONTEXT's canvas_id. Do not precheck pipeline failure unless the
-  user asks about status.
-- Never claim any canvas change succeeded without a successful same-turn frontend write result or
-  a persisted interactive-story receipt containing story_id, canvas_id, revision and refresh_canvas.
+- Use freezone_create_node when the user asks to add one standalone canvas node. Read
+  freezone_get_node_create_schema for its exact node type and editable fields, including when creating
+  the one empty previzNode of a 预演台 request. Use freezone_emit_canvas_command for
+  ordinary edits without a dedicated tool, or to apply several related non-workflow edits at once.
+  Use FREEZONE_CANVAS_CONTEXT's canvas_id. Do not precheck pipeline failure unless the user asks about status.
+- For “聚焦/定位/带我看” use freezone_select_nodes with the exact node IDs. It frames them together
+  without changing their positions. For “只选中” set focus=false. To show the whole canvas use fit_view.
+- For “整理/排整齐/排布” use freezone_layout_nodes mode=auto (connected nodes follow dependencies,
+  independent cards form an aligned grid). Use graph for explicit flow order, grid with columns for
+  a requested column count, horizontal for one row or vertical for one column. Rows use equal gaps
+  and align=start/center/end for top/center/bottom. Columns use those values for left/center/right.
+  Prefer the requested or selected IDs in reading order, or a plain group ID for its contents.
+  Omit node_ids only when organizing the entire canvas. Never send an empty list.
+  Layout frames the result on an open canvas. Set focus=false for “不动视角”.
+  When creating multiple related nodes, arrange only the new client IDs in the same batch.
+  Use move_nodes for a specific position or offset. Keep existing edges and unrelated nodes intact.
+  Use duplicate_nodes, ungroup_nodes, reparent_nodes, and resize_node in freezone_emit_canvas_command.
+  Use group_kind=storyboard for image results, group_kind=story for video clips, and plain for ordinary groups.
+  Use a standalone canvas_control command for undo, redo, fit_view, zoom_in, or zoom_out on the open canvas.
+- Verify the write receipt. Never claim any canvas change succeeded without a successful same-turn frontend write result,
+  a persisted Agent canvas write receipt, or a persisted interactive-story receipt containing story_id, canvas_id, revision and refresh_canvas.
   If it fails or is absent, say the change could not be confirmed.
 - Never submit reduced sample, smoke-test, or placeholder nodes such as A/B, T1/T2, or “测试节点” to
   the user's canvas while recovering from a workflow error. Use the read-only workflow compiler
@@ -2186,20 +2232,16 @@ def _codex_model() -> str:
     from novelvideo.shared.runtime_env import is_ce_effective
 
     if is_ce_effective():
-        from novelvideo.model_gateway_settings import get_effective_agent_llm_config
-
-        # CE is configured interactively and SQLite is authoritative. Only the
-        # explicit Custom + BrainClaw choice sends the literal ``brainclaw``
-        # model; Official and Hybrid send DramaClaw's logical Codex alias and
-        # let RelayClaw decide what serves it, and Advanced mode sends the same
-        # alias to the user-selected NewAPI gateway.
+        # A direct provider needs the literal model ID stored in the CE settings.
         from novelvideo.model_gateway_settings import (
             AGENT_LLM_MODE_THIRD_PARTY,
             CUSTOM_LLM_MODE_RELAYCLAW_BRAINCLAW,
+            MODE_BUILTIN,
+            get_effective_agent_llm_config,
         )
 
         gateway = get_effective_agent_llm_config()
-        if gateway.mode == AGENT_LLM_MODE_THIRD_PARTY:
+        if gateway.mode in {MODE_BUILTIN, AGENT_LLM_MODE_THIRD_PARTY}:
             return gateway.model or _DEFAULT_CODEX_MODEL
         if gateway.mode == CUSTOM_LLM_MODE_RELAYCLAW_BRAINCLAW:
             return "brainclaw"
@@ -4064,12 +4106,13 @@ def _codex_gateway_config_overrides(base_url: str) -> tuple[str, ...]:
     if entry is None:
         from novelvideo.model_gateway_settings import (
             AGENT_LLM_MODE_THIRD_PARTY,
+            MODE_BUILTIN,
             get_effective_agent_llm_config,
         )
         from novelvideo.shared.runtime_env import is_ce_effective
 
         gateway = get_effective_agent_llm_config() if is_ce_effective() else None
-        if gateway is not None and gateway.mode == AGENT_LLM_MODE_THIRD_PARTY:
+        if gateway is not None and gateway.mode in {MODE_BUILTIN, AGENT_LLM_MODE_THIRD_PARTY}:
             template = next(
                 (
                     item
@@ -4085,7 +4128,7 @@ def _codex_gateway_config_overrides(base_url: str) -> tuple[str, ...]:
                     {
                         "slug": configured_model,
                         "display_name": configured_model,
-                        "description": "User-configured third-party Agent model.",
+                        "description": "User-configured Agent model.",
                         # The relay is the user's own; one without
                         # Responses tool_search rejects every turn.
                         "supports_search_tool": False,

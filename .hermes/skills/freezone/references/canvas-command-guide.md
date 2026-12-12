@@ -295,11 +295,30 @@ Plan id 不是画布节点 id。如果确认后的自定义方案需要变成多
 }
 ```
 
-允许的模式：`horizontal`、`vertical`、`grid`。
+`auto` 按连线情况自动选择布局。有依赖关系用 `graph`，独立素材用 `grid`。网格按列对齐，指定三列时传 `"mode": "grid", "columns": 3`。
+`horizontal` 排成一行，`vertical` 排成一列，两种模式都保持等间距。可传 `align`，横排的 `start/center/end` 对应顶部、中心、底部，竖排对应左、中、右。
+省略 `node_ids` 会整理整张画布。整理指定节点或本批刚创建的节点时，按阅读顺序传节点 ID 或 `client_id`。禁止传空数组。
+已打开的画布默认聚焦整理结果，`focus: false` 保留视角。若只需查看节点，用 `select_nodes`。
+传普通组 ID 可同时整理组内节点并收紧组框。布局会避开未参与排列的节点。用户明确要求某个坐标或偏移时使用 `move_nodes`。
 
-如果正在排列刚创建的节点，且不需要定向到某个子集，优先完全省略 `node_ids`，让前端排列当前画布/分组，不必额外要求同 envelope alias。
+### 复制、解组、调整分组和尺寸
 
-大范围布局变化可能需要前端确认。
+这些操作通过 `freezone_emit_canvas_command` 的 `commands` 提交。
+
+```json
+[
+  { "type": "duplicate_nodes", "node_ids": ["node_a"] },
+  { "type": "resize_node", "node_id": "node_a", "width": 520, "height": 360 },
+  { "type": "reparent_nodes", "node_ids": ["node_a"], "group_id": "group_b" },
+  { "type": "ungroup_nodes", "node_ids": ["group_c"] }
+]
+```
+
+复制普通组时会带上成员与组内连线。`reparent_nodes` 省略 `group_id` 时将成员移回画布根层。
+`ungroup_nodes` 解散组并保留成员。`group_nodes.group_kind` 可选 `plain`、`storyboard`（已有图片结果）或 `story`（视频节点）。
+`group_nodes` 可用 `client_id` 把同批新建组传给后续命令。
+
+用单独的 `canvas_control` 命令操作已打开画布的视图和历史。`action` 支持 `fit_view`、`zoom_in`、`zoom_out`、`undo`、`redo`。
 
 ### move_nodes
 
@@ -339,7 +358,7 @@ Plan id 不是画布节点 id。如果确认后的自定义方案需要变成多
 
 ### select_nodes
 
-选择一个或多个节点，并可选地把视口聚焦到第一个选中节点。
+选择一个或多个节点。默认把指定的节点一起放进视野，保留原坐标和连线。
 
 ```json
 {
