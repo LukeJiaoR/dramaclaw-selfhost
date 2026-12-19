@@ -2,7 +2,7 @@
 // Copyright (c) 2026 ClaymoreLab
 import { describe, expect, it } from 'vitest';
 
-import { computeAutoLayout } from '@/features/canvas/application/autoLayout';
+import { computeAutoLayout, layoutGraph } from '@/features/canvas/application/autoLayout';
 import { canvasNodeRect, layoutCanvasNodes, validLayoutRequest } from '@/features/canvas/application/canvasLayout';
 import { selectionCamera } from '@/features/canvas/core/selection';
 import {
@@ -77,6 +77,34 @@ describe('computeAutoLayout', () => {
     // And each child sits roughly level with its own parent (aligned, not stacked from top).
     expect(Math.abs(centerY(positions.c1) - centerY(positions.p1))).toBeLessThan(NODE_H);
     expect(Math.abs(centerY(positions.c2) - centerY(positions.p2))).toBeLessThan(NODE_H);
+  });
+
+  it('uses long edges when ordering a deeper layer', () => {
+    // c1/c2 are two levels below a shared upstream node. The direct a/b edges
+    // span the intermediate layer, so they must participate in ordering even
+    // though there is no real node at their midpoint.
+    const nodes = [
+      node('a', 0, 0),
+      node('b', 0, 600),
+      node('q', 0, 1200),
+      node('r', 600, 600),
+      node('c1', 1200, 600),
+      node('c2', 1200, 0),
+    ];
+    const edges = [
+      edge('q', 'r'),
+      edge('r', 'c1'),
+      edge('r', 'c2'),
+      edge('a', 'c1'),
+      edge('b', 'c2'),
+    ];
+
+    const { positions } = layoutGraph(
+      nodes,
+      edges.map(({ source, target }) => [source, target] as [string, string]),
+    );
+
+    expect(positions.get('c1')!.y).toBeLessThan(positions.get('c2')!.y);
   });
 
   it('returns no positions when there are no top-level nodes', () => {

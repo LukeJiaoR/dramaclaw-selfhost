@@ -183,6 +183,14 @@ interface LayoutComponentResult {
 // 排序/坐标的迭代次数：经验上 4~8 趟即可收敛，过多收益递减。
 const ORDER_SWEEPS = 6;
 const COORD_SWEEPS = 8;
+// 中位数排序后再做少量相邻交换。交换只会影响相邻两列的局部交叉数，
+// 因此在节点较多的画布上仍然是可控的，同时能处理多个边重心相等的情况。
+const TRANSPOSE_SWEEPS = 8;
+
+interface LayeredEdge {
+  source: string;
+  target: string;
+}
 
 function median(sortedValues: number[]): number {
   const n = sortedValues.length;
@@ -200,6 +208,28 @@ function mean(values: number[]): number {
     return 0;
   }
   return values.reduce((acc, value) => acc + value, 0) / values.length;
+}
+
+/** Count inversions between two endpoint groups in the opposite layer. */
+function countOrderedPairs(
+  first: string[],
+  second: string[],
+  oppositeIndex: Map<string, number>,
+): number {
+  let crossings = 0;
+  for (const firstId of first) {
+    const firstIndex = oppositeIndex.get(firstId);
+    if (firstIndex === undefined) {
+      continue;
+    }
+    for (const secondId of second) {
+      const secondIndex = oppositeIndex.get(secondId);
+      if (secondIndex !== undefined && firstIndex > secondIndex) {
+        crossings += 1;
+      }
+    }
+  }
+  return crossings;
 }
 
 /**
@@ -289,29 +319,108 @@ function layoutComponent(
   }
 
   const level = computeLevels(ids, outgoing, incoming);
-  // 每层节点 id 列表；初始顺序按原始位置（上→下、左→右），为后续迭代提供稳定起点。
+  // 每层真实节点 id 列表；初始顺序按原始位置（上→下、左→右），为后续迭代提供稳定起点。
   const columns = new Map<number, string[]>();
+  const initialCenterY = new Map<string, number>();
+  const initialX = new Map<string, number>();
   for (const node of componentNodes) {
     const lvl = level.get(node.id) ?? 0;
     const bucket = columns.get(lvl) ?? [];
     bucket.push(node.id);
     columns.set(lvl, bucket);
+    const size = getNodeSize(node);
+    initialCenterY.set(node.id, node.position.y + size.height / 2);
+    initialX.set(node.id, node.position.x);
   }
   const sortedLevels = [...columns.keys()].sort((a, b) => a - b);
+
+  // 把跨越多层的边拆成虚拟分段节点。只参与排序，不参与最终尺寸和坐标输出。
+  // 这样长边也会进入每一层的中位数与交叉计数，避免只看相邻真实节点造成的错排。
+  const orderedColumns = new Map<number, string[]>();
+  const layerInitialCenterY = new Map<string, number>();
+  const layerInitialX = new Map<string, number>();
+  const virtualIds = new Set<string>();
+  const layeredIncoming = new Map<string, string[]>();
+  const layeredOutgoing = new Map<string, string[]>();
+  const layeredEdges: LayeredEdge[] = [];
+
+  const addLayerVertex = (id: string, lvl: number, centerY: number, x: number): void => {
+    const bucket = orderedColumns.get(lvl) ?? [];
+    bucket.push(id);
+    orderedColumns.set(lvl, bucket);
+    layerInitialCenterY.set(id, centerY);
+    layerInitialX.set(id, x);
+    layeredIncoming.set(id, []);
+    layeredOutgoing.set(id, []);
+  };
+
   for (const lvl of sortedLevels) {
-    columns.get(lvl)!.sort((a, b) => {
-      const na = nodeById.get(a)!;
-      const nb = nodeById.get(b)!;
-      if (na.position.y !== nb.position.y) {
-        return na.position.y - nb.position.y;
+    for (const id of columns.get(lvl) ?? []) {
+      addLayerVertex(id, lvl, initialCenterY.get(id) ?? 0, initialX.get(id) ?? 0);
+    }
+  }
+
+  const addLayerEdge = (source: string, target: string): void => {
+    layeredEdges.push({ source, target });
+    layeredOutgoing.get(source)?.push(target);
+    layeredIncoming.get(target)?.push(source);
+  };
+
+  edgePairs.forEach(([source, target], edgeIndex) => {
+    if (!idSet.has(source) || !idSet.has(target)) {
+      return;
+    }
+    const sourceLevel = level.get(source) ?? 0;
+    const targetLevel = level.get(target) ?? 0;
+    if (sourceLevel === targetLevel) {
+      // 同层边通常来自环。它没有可供分层算法优化的垂直区间，保留原有节点顺序。
+      return;
+    }
+
+    const lowIsSource = sourceLevel < targetLevel;
+    const lowId = lowIsSource ? source : target;
+    const highId = lowIsSource ? target : source;
+    const lowLevel = lowIsSource ? sourceLevel : targetLevel;
+    const highLevel = lowIsSource ? targetLevel : sourceLevel;
+    const lowCenter = initialCenterY.get(lowId) ?? 0;
+    const highCenter = initialCenterY.get(highId) ?? 0;
+    const lowX = initialX.get(lowId) ?? 0;
+    const highX = initialX.get(highId) ?? 0;
+    let previous = lowId;
+    for (let lvl = lowLevel + 1; lvl < highLevel; lvl += 1) {
+      const ratio = (lvl - lowLevel) / (highLevel - lowLevel);
+      const dummyId = `__layout_dummy_${edgeIndex}_${lvl}`;
+      virtualIds.add(dummyId);
+      addLayerVertex(
+        dummyId,
+        lvl,
+        lowCenter + (highCenter - lowCenter) * ratio,
+        lowX + (highX - lowX) * ratio,
+      );
+      addLayerEdge(previous, dummyId);
+      previous = dummyId;
+    }
+    addLayerEdge(previous, highId);
+  });
+
+  const sortedLayerIds = [...orderedColumns.keys()].sort((a, b) => a - b);
+  for (const lvl of sortedLayerIds) {
+    orderedColumns.get(lvl)!.sort((a, b) => {
+      const centerDelta = (layerInitialCenterY.get(a) ?? 0) - (layerInitialCenterY.get(b) ?? 0);
+      if (centerDelta !== 0) {
+        return centerDelta;
       }
-      return na.position.x - nb.position.x;
+      const xDelta = (layerInitialX.get(a) ?? 0) - (layerInitialX.get(b) ?? 0);
+      if (xDelta !== 0) {
+        return xDelta;
+      }
+      return a.localeCompare(b);
     });
   }
 
-  const indexInLayer = (lvl: number): Map<string, number> => {
+  const layerIndexIn = (lvl: number): Map<string, number> => {
     const map = new Map<string, number>();
-    (columns.get(lvl) ?? []).forEach((id, index) => map.set(id, index));
+    (orderedColumns.get(lvl) ?? []).forEach((id, index) => map.set(id, index));
     return map;
   };
 
@@ -319,12 +428,12 @@ function layoutComponent(
   // 每趟把某层按「邻接层中相连节点的位置中位数」重排；上下交替扫描多趟收敛。
   for (let sweep = 0; sweep < ORDER_SWEEPS; sweep += 1) {
     const downward = sweep % 2 === 0;
-    const order = downward ? sortedLevels.slice(1) : [...sortedLevels].reverse().slice(1);
+    const order = downward ? sortedLayerIds.slice(1) : [...sortedLayerIds].reverse().slice(1);
     for (const lvl of order) {
       const adjLevel = downward ? lvl - 1 : lvl + 1;
-      const adjIndex = indexInLayer(adjLevel);
-      const neighborMap = downward ? incoming : outgoing;
-      const arr = columns.get(lvl)!;
+      const adjIndex = layerIndexIn(adjLevel);
+      const neighborMap = downward ? layeredIncoming : layeredOutgoing;
+      const arr = orderedColumns.get(lvl)!;
       const currentIndex = new Map(arr.map((id, index) => [id, index] as const));
       const keyed = arr.map((id) => {
         const neighborIndices = (neighborMap.get(id) ?? [])
@@ -336,8 +445,76 @@ function layoutComponent(
         return { id, key, fallback: currentIndex.get(id)! };
       });
       keyed.sort((a, b) => (a.key !== b.key ? a.key - b.key : a.fallback - b.fallback));
-      columns.set(lvl, keyed.map((entry) => entry.id));
+      orderedColumns.set(lvl, keyed.map((entry) => entry.id));
     }
+  }
+
+  // 中位数相等时仍可能留下交叉。对每层做相邻交换，只接受能减少相邻层
+  // 交叉数的交换。虚拟分段边让这里同时考虑了真实长边。
+  const edgesBySource = new Map<string, string[]>();
+  const edgesByTarget = new Map<string, string[]>();
+  for (const edge of layeredEdges) {
+    const from = edgesBySource.get(edge.source) ?? [];
+    from.push(edge.target);
+    edgesBySource.set(edge.source, from);
+    const to = edgesByTarget.get(edge.target) ?? [];
+    to.push(edge.source);
+    edgesByTarget.set(edge.target, to);
+  }
+
+  const crossingDeltaForSwap = (lvl: number, leftId: string, rightId: string): number => {
+    let before = 0;
+    let after = 0;
+
+    const previousIndex = layerIndexIn(lvl - 1);
+    if (previousIndex.size > 0) {
+      const leftSources = (edgesByTarget.get(leftId) ?? []).filter((id) => previousIndex.has(id));
+      const rightSources = (edgesByTarget.get(rightId) ?? []).filter((id) => previousIndex.has(id));
+      before += countOrderedPairs(leftSources, rightSources, previousIndex);
+      after += countOrderedPairs(rightSources, leftSources, previousIndex);
+    }
+
+    const nextIndex = layerIndexIn(lvl + 1);
+    if (nextIndex.size > 0) {
+      const leftTargets = (edgesBySource.get(leftId) ?? []).filter((id) => nextIndex.has(id));
+      const rightTargets = (edgesBySource.get(rightId) ?? []).filter((id) => nextIndex.has(id));
+      before += countOrderedPairs(leftTargets, rightTargets, nextIndex);
+      after += countOrderedPairs(rightTargets, leftTargets, nextIndex);
+    }
+
+    return after - before;
+  };
+
+  for (let sweep = 0; sweep < TRANSPOSE_SWEEPS; sweep += 1) {
+    const ascending = sweep % 2 === 0;
+    const order = ascending ? sortedLayerIds : [...sortedLayerIds].reverse();
+    let changed = false;
+    for (const lvl of order) {
+      const arr = orderedColumns.get(lvl)!;
+      if (arr.length < 2) {
+        continue;
+      }
+      const start = ascending ? 0 : arr.length - 2;
+      const end = ascending ? arr.length - 1 : -1;
+      const step = ascending ? 1 : -1;
+      for (let index = start; index !== end; index += step) {
+        const leftId = arr[index];
+        const rightId = arr[index + 1];
+        if (crossingDeltaForSwap(lvl, leftId, rightId) < 0) {
+          arr[index] = rightId;
+          arr[index + 1] = leftId;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+
+  // 丢弃虚拟节点，把优化后的真实节点顺序交给后续尺寸和坐标阶段。
+  for (const lvl of sortedLevels) {
+    columns.set(lvl, (orderedColumns.get(lvl) ?? []).filter((id) => !virtualIds.has(id)));
   }
 
   // —— 列宽 / 列 X 坐标（左→右按顺序、同层等宽居中）——
