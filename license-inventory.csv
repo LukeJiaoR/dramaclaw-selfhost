@@ -87,6 +87,7 @@ DCO,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 DESIGN.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 Dockerfile,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 GOVERNANCE.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+HANDOVER.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 LICENSES/Apache-2.0.txt,Apache-2.0,Apache Software Foundation,Apache License 2.0 text
 LICENSES/Elastic-2.0.txt,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 LICENSES/MIT.txt,MIT,2022-2025 Kùzu Inc.; 2025-2026 Ladybug Memory Inc.,upstream MIT license text
@@ -95,6 +96,7 @@ NOTICE,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 README.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 REUSE.toml,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 SECURITY.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+SELFHOST.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 agent-kit/LICENSES/Elastic-2.0.txt,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 agent-kit/NOTICE,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 agent-kit/README.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -273,6 +275,7 @@ docs/plans/canvas-command-push-review-readiness.md,Elastic-2.0,2026 SuperTale co
 docs/reference-media-validation.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 docs/releasing.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 docs/reviews/issue-480-acceptance-matrix.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+docs/selfhost/upstream-rebase-2026-10-17.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 docs/superpowers/plans/2026-08-21-ee-config-ce-provisioner-isolation.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 docs/superpowers/plans/2026-09-02-project-name-length-limit.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 docs/superpowers/plans/2026-09-08-html-artifacts.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -590,6 +593,7 @@ frontend/src/__tests__/components/projects/share-project-dialog.test.tsx,Elastic
 frontend/src/__tests__/components/quick-local-model-profile.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/components/save-status.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/components/settings/agent-key-settings.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/__tests__/components/settings/builtin-models.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/components/settings/recipe-output-roundtrip.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/components/settings/settings-dialog.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/components/task-center/header-entry.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -727,6 +731,7 @@ frontend/src/__tests__/features/canvas/buildStoryTree.test.ts,Elastic-2.0,2026 S
 frontend/src/__tests__/features/canvas/buildStoryZip.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/canvas/canvas-add-node-panel.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/canvas/canvas-bookmark-context-menu.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/__tests__/features/canvas/canvas-drag-preview.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/canvas/canvas-file-drop-overlay.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/canvas/canvas-lod.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/canvas/canvas-manual-connect.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -991,6 +996,7 @@ frontend/src/__tests__/features/freezone/use-canvas-sync-media-scope.test.tsx,El
 frontend/src/__tests__/features/freezone/use-canvas-sync-merge.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/freezone/use-canvas-sync.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/freezone/use-freezone-dock-offset.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/__tests__/features/freezone/video-analysis-commands.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/freezone/workflow-action-plan.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/freezone/workflow-node-action-contract.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/features/freezone/workflow-run-recovery-bar.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1241,6 +1247,7 @@ frontend/src/__tests__/lib/region-tab-sync.test.ts,Elastic-2.0,2026 SuperTale co
 frontend/src/__tests__/lib/release-notification-state.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/lib/reset-region-state.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/lib/resolve-image.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/__tests__/lib/rewrite-settings.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/lib/route-switch-transition.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/lib/runtime-config.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/__tests__/lib/scene-ref.test.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1537,8 +1544,10 @@ frontend/src/components/react-bits/split-text.tsx,Elastic-2.0,2026 SuperTale con
 frontend/src/components/save-status.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/settings/__tests__/channel-model-input.test.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/settings/agent-key-settings.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/components/settings/builtin-models.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/settings/channel-model-input.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/settings/freezone-skill-recipe-settings.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/components/settings/provider-model-list.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/settings/settings-dialog-events.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/settings/settings-dialog.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/components/shadcn/dropdown-menu.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1603,6 +1612,8 @@ frontend/src/features/canvas/application/audioSpeechText.ts,Elastic-2.0,2026 Sup
 frontend/src/features/canvas/application/autoLayout.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/bookmarkActions.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/browserModelSource.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/application/canvasDragPreview.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/application/canvasLayout.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/canvasLod.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/canvasMediaScope.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/canvasServices.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1685,6 +1696,7 @@ frontend/src/features/canvas/application/uploadToolOutput.ts,Elastic-2.0,2026 Su
 frontend/src/features/canvas/application/useNodeGenerationTaskState.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/useUpstreamGraph.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/videoAnalyzeStory.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/application/videoBreakdown.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/videoBreakdownGroups.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/videoBreakdownLanding.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/application/videoCaptureFrame.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1733,6 +1745,7 @@ frontend/src/features/canvas/core/commands/types.ts,Elastic-2.0,2026 SuperTale c
 frontend/src/features/canvas/core/commands/workflowExternalSource.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/core/environment.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/core/graphChanges.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/core/graphLookup.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/core/index.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/core/selection.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/core/storyAttachment.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1782,10 +1795,12 @@ frontend/src/features/canvas/domain/promptReferences.ts,Elastic-2.0,2026 SuperTa
 frontend/src/features/canvas/domain/referenceDurationIssues.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/referenceIssues.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/referenceMediaLimits.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/domain/shotTable.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/skillConnectionEdges.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/storyGroupLimit.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/storyboardCellPreview.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/storyboardGroup.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/domain/summarySizes.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/taskCompletionError.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/taskErrorText.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/domain/timeOfDay.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -1876,12 +1891,14 @@ frontend/src/features/canvas/nodes/index.ts,Elastic-2.0,2026 SuperTale contribut
 frontend/src/features/canvas/nodes/referenceMedia.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/referenceMentions.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/referenceOrdering.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/nodes/shared/GenerationTools.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/ImageGenerationForm.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/ReferenceDetachButton.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/ReferenceMentionButton.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/ReferencePickChip.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/ReferenceTextChip.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/ReferenceValidationDialog.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/nodes/shared/VideoAgentButton.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/VideoGenerationForm.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/albumPendingTotals.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/nodes/shared/anchoredMenuPlacement.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -2062,6 +2079,7 @@ frontend/src/features/canvas/ui/NodeReplaceDragPreview.tsx,Elastic-2.0,2026 Supe
 frontend/src/features/canvas/ui/NodeResizeHandle.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/ui/NodeSideActionRail.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/ui/NodeSpawnPlusOverlay.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/features/canvas/ui/NodeSummaryCard.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/ui/NodeToolDialog.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/ui/OperationPanelShell.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/features/canvas/ui/OutpaintEditorOverlay.tsx,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -2786,6 +2804,7 @@ frontend/src/lib/relative-time.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.
 frontend/src/lib/release-notification-state.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/lib/reset-region-state.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/lib/resolve-image.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+frontend/src/lib/rewrite-settings.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/lib/route-switch-transition.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/lib/runtime-config.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 frontend/src/lib/scene-ref.ts,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3041,6 +3060,29 @@ piko-world/art/source/walk-three-source-v1/female-north.png,Elastic-2.0,2026 Sup
 piko-world/art/source/walk-three-source-v1/female-south.png,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 piko-world/art/source/walk-three-source-v1/female-west.png,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 piko-world/art/source/walk-three-source-v1/manifest.json,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/.gitignore,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/Dockerfile,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/README.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/docker-compose.yml,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/pyproject.toml,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/__init__.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/adapters/__init__.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/adapters/comfyui.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/adapters/common.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/adapters/mimo.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/adapters/openai.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/adapters/video.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/app.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/importer.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/models.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/registry.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/static/app.js,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/static/index.html,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/static/styles.css,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/src/provider_hub/store.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/tests/test_adapters.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/tests/test_store.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+provider-hub/uv.lock,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 pyproject.toml,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 readme/README_th.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 readme/README_vi.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3074,6 +3116,7 @@ scripts/build_previz_model_library.mjs,Elastic-2.0,2026 SuperTale contributors,R
 scripts/build_style_gallery.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 scripts/bump_compose_default.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 scripts/ce_allowlist.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+scripts/ce_instance.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 scripts/check_backend_i18n.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 scripts/check_ce_port_closure.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 scripts/check_dco.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3443,6 +3486,7 @@ src/novelvideo/freezone/canvas_links.py,Elastic-2.0,2026 SuperTale contributors,
 src/novelvideo/freezone/canvas_lock.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/freezone/canvas_media_scope.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/freezone/canvas_presence.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/freezone/canvas_signal_watch.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/freezone/canvas_static_urls.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/freezone/canvas_store.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/freezone/canvas_ui_locale.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3547,12 +3591,19 @@ src/novelvideo/interactive_story/publication_storage.py,Elastic-2.0,2026 SuperTa
 src/novelvideo/interactive_story/service.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/interactive_story/stage_progress.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/knowledge_pipeline.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/llm_gateway.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/llm_instrumentation.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/manual_shots.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/media_archive_copy.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/media_model_request_schema.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/model_gateway_runtime.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/model_gateway_settings.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/model_providers/__init__.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/model_providers/audio.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/model_providers/config.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/model_providers/discovery.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/model_providers/embedding.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/model_providers/video.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/models.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/newapi_provisioner.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/novel_source.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3606,6 +3657,7 @@ src/novelvideo/ports/video_receipts.py,Elastic-2.0,2026 SuperTale contributors,R
 src/novelvideo/project_config.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/project_context.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/prompts/__init__.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/provider_hub_admin.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/release-notes.md,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/release_notes.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/render_plan/__init__.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3670,6 +3722,7 @@ src/novelvideo/styles/presets/anime.json,Elastic-2.0,2026 SuperTale contributors
 src/novelvideo/styles/presets/anime.png,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/styles/presets/chinese_period_drama.json,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/styles/presets/chinese_period_drama.png,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/styles/presets/epic_scifi_live_action.json,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/styles/presets/guoman_fantasy.json,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/styles/presets/guoman_fantasy.png,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/styles/presets/post_apocalyptic.json,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3792,6 +3845,7 @@ src/novelvideo/video_billing.py,Elastic-2.0,2026 SuperTale contributors,REUSE.to
 src/novelvideo/video_duration.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/video_prompt_prerequisite.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/video_request_usage.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+src/novelvideo/voice_design.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/workflows/__init__.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/workflows/literal_script_writing.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 src/novelvideo/workflows/script_writing.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3961,6 +4015,7 @@ tests/test_backup_scope.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml ag
 tests/test_backup_wal_migrator.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_batch_render_removed.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_batch_render_video_actions_removed.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_beat_prop_matching.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_billing_error_extension.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_billing_fatal_predicate_invariant.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_billing_identity_error.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -3973,6 +4028,7 @@ tests/test_brainclaw_endpoint_key_boundary.py,Elastic-2.0,2026 SuperTale contrib
 tests/test_brainclaw_non_regression.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_brainclaw_outcome_runtime.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_build_style_gallery.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_builtin_model_providers.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_bump_compose_default.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_canvas_change_log.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_canvas_change_stream.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -4167,6 +4223,7 @@ tests/test_freezone_workflow_drafts.py,Elastic-2.0,2026 SuperTale contributors,R
 tests/test_freezone_workflow_drive_task.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_freezone_workflow_runs.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_frontend_i18n_scanner.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_generated_voice_lifecycle.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_generation_upstream_status.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_global_prop_marker_colors.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_global_video_structured_output.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -4305,6 +4362,7 @@ tests/test_project_static_auth.py,Elastic-2.0,2026 SuperTale contributors,REUSE.
 tests/test_project_static_media.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_project_task_routes.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_prompt_style_ethnicity_layering.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_provider_hub_text_gateway.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_publish_official_media_catalog.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_queue_kind_literal_lanes.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_recipe_runtime.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -4350,6 +4408,8 @@ tests/test_seedance2_status_returned_last_frame.py,Elastic-2.0,2026 SuperTale co
 tests/test_seedance2_voice_audio_records.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_seedance2_voice_audio_task.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_seedance2_voice_clone.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_selfhost_image_defaults.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_selfhost_workflow_guards.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_server_workflow_actions.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_server_workflow_driver.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_server_workflow_missing_input.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
@@ -4434,6 +4494,7 @@ tests/test_video_receipt_non_home_worker.py,Elastic-2.0,2026 SuperTale contribut
 tests/test_video_receipt_readers_use_store.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_video_receipt_store_injection.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_video_reference_data_url_normalize.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
+tests/test_voice_design.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_voice_design_acceptance.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_voice_design_assets.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation
 tests/test_voice_design_service.py,Elastic-2.0,2026 SuperTale contributors,REUSE.toml aggregate annotation

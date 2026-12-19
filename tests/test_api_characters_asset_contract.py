@@ -127,6 +127,7 @@ def test_create_character_accepts_react_extra_payload(monkeypatch, tmp_path):
             "gender": "男",
             "age_group": "middle",
             "description": "冷静的捕快",
+            "voice_prompt": "",
             "face_prompt": "sharp eyes, stern face",
         },
     }

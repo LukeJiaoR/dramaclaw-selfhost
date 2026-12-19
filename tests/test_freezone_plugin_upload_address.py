@@ -113,8 +113,9 @@ def _assert_media_kinds_explained(instruction):
     assert "videoUrl" in rule and "audioUrl" in rule
 
 
-# SHA-256 of the ordered list of every tool name, description, and parameters.
-PRODUCT_TOOLS_SHA256 = "ec10f4e62316b5a3ab415afed18331f36fe624ac93cce53909ba25b0a963e7ab"
+# Ordered names, descriptions and parameters after 2dadc0fb extended node detail,
+# layout and batch commands. Upload addresses remain exclusive to external MCP.
+PRODUCT_TOOLS_SHA256 = "ac84e5aeedafdb9a1890311891dd97c9ab73c9d89d575b5d0dd965116b75acf2"
 
 
 @pytest.fixture
@@ -245,6 +246,7 @@ def test_product_chat_tool_list_matches_pre_upload_contract(load_host):
     ]
     encoded = json.dumps(contract, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     assert len(contract) == 71
+    assert TOOL not in encoded
     assert hashlib.sha256(encoded.encode()).hexdigest() == PRODUCT_TOOLS_SHA256
 
 
