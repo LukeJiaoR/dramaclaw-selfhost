@@ -32,7 +32,7 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { cn } from '@/lib/utils';
 
 import { AssetBoardCard, VideoThumb } from './AssetBoardCard';
-import { AssetBoardColumn } from './AssetBoardColumn';
+import { AssetBoardColumn, type AssetBoardEmptyAction } from './AssetBoardColumn';
 import { AssetBoardColumns } from './AssetBoardColumns';
 import { AssetBoardDetail } from './AssetBoardDetail';
 import { KeyElementsBar } from './KeyElementsBar';
@@ -384,6 +384,11 @@ export function AssetBoardView({ visible, rightInset, onLocateNode }: AssetBoard
             titleSlot={titleSlot}
             items={filteredVideos}
             emptyText={videoFilter === 'all' ? t('assetBoard.noVideoNodes') : t('assetBoard.noMatchingVideos')}
+            emptyAction={
+              videoFilter === 'all'
+                ? undefined
+                : { label: t('assetBoard.all'), onClick: () => setVideoFilter('all') }
+            }
             onOpen={openItem}
             onLocate={onLocateNode}
             onPreviewImage={previewImage}
@@ -427,6 +432,11 @@ export function AssetBoardView({ visible, rightInset, onLocateNode }: AssetBoard
             : videoFilter === 'all'
               ? t('assetBoard.noVideoNodes')
               : t('assetBoard.noMatchingVideos')
+        }
+        emptyAction={
+          column === 'video' && videoFilter !== 'all'
+            ? { label: t('assetBoard.all'), onClick: () => setVideoFilter('all') }
+            : undefined
         }
         headerExtra={
           <div className="flex items-center gap-1.5">
@@ -560,6 +570,7 @@ interface BoardColumnProps {
   title: string;
   items: AssetBoardItem[];
   emptyText: string;
+  emptyAction?: AssetBoardEmptyAction;
   headerExtra?: ReactNode;
   /** 替换默认标题的自定义节点（详情态左窄列表传入切栏下拉，见 LeftColumnSwitcher）。 */
   titleSlot?: ReactNode;
@@ -585,6 +596,7 @@ function BoardColumn({
   title,
   items,
   emptyText,
+  emptyAction,
   headerExtra,
   titleSlot,
   onOpen,
@@ -602,6 +614,7 @@ function BoardColumn({
       title={title}
       count={items.length}
       emptyText={emptyText}
+      emptyAction={emptyAction}
       headerExtra={headerExtra}
       titleSlot={titleSlot}
       dividedItems={dividedItems}

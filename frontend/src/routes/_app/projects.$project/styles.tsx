@@ -293,6 +293,11 @@ function StyleListItem({
     preset && presetLabelKey ? t(presetLabelKey) : style.label || style.name;
   const previewSrc = preset ? stylePreviewUrl(style.id) : style.preview_url;
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<string | null>(null);
+  const [previewLoaded, setPreviewLoaded] = useState(false);
+
+  useEffect(() => {
+    setPreviewLoaded(false);
+  }, [previewSrc]);
   return (
     <button
       type="button"
@@ -307,14 +312,26 @@ function StyleListItem({
       )}
     >
       {previewSrc && previewSrc !== failedPreviewSrc ? (
-        <img
-          key={previewSrc}
-          src={previewSrc}
-          alt={display}
-          loading="lazy"
-          onError={() => setFailedPreviewSrc(previewSrc)}
-          className="size-9 shrink-0 rounded-[6px] border border-white/10 object-cover"
-        />
+        <span className="relative size-9 shrink-0 overflow-hidden rounded-[6px] border border-white/10 bg-white/[0.025]">
+          {!previewLoaded && (
+            <span
+              className="absolute inset-0 animate-pulse bg-white/[0.06]"
+              aria-hidden="true"
+            />
+          )}
+          <img
+            key={previewSrc}
+            src={previewSrc}
+            alt={display}
+            loading="lazy"
+            onLoad={() => setPreviewLoaded(true)}
+            onError={() => setFailedPreviewSrc(previewSrc)}
+            className={cn(
+              "size-full object-cover transition-opacity duration-200",
+              previewLoaded ? "opacity-100" : "opacity-0",
+            )}
+          />
+        </span>
       ) : (
         <span className="flex size-9 shrink-0 items-center justify-center rounded-[6px] border border-white/10 bg-white/[0.025]">
           <Paintbrush className="size-4 text-muted-foreground/50" />
@@ -326,14 +343,14 @@ function StyleListItem({
             {display}
           </span>
           {isProjectDefault && (
-            <CheckCircle2
-              className="size-3.5 shrink-0 text-primary/70"
-              aria-label={t("styles.projectDefault")}
-            />
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-primary/25 bg-primary/[0.08] px-1.5 py-0.5 text-[10px] font-medium text-primary/90">
+              <CheckCircle2 className="size-3" aria-hidden="true" />
+              {t("styles.projectDefault")}
+            </span>
           )}
         </div>
         <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-          {style.id} · {preset ? t("styles.preset") : t("styles.custom")}
+          {preset ? t("styles.preset") : t("styles.custom")}
         </p>
       </div>
     </button>
@@ -345,12 +362,15 @@ function StyleListItem({
 function PreviewBox({ style }: { style: Style }) {
   const { t } = useTranslation();
   const [hasError, setHasError] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const preset = isPreset(style);
+  const previewSrc = preset ? stylePreviewUrl(style.id) : style.preview_url;
 
   // Reset error state when style switches.
   useEffect(() => {
     setHasError(false);
-  }, [style.id]);
+    setIsLoading(Boolean(previewSrc));
+  }, [previewSrc, style.id]);
 
   if (!preset && !style.preview_url) {
     return (
@@ -372,14 +392,30 @@ function PreviewBox({ style }: { style: Style }) {
   }
 
   return (
-    <img
-      src={preset ? stylePreviewUrl(style.id) : style.preview_url ?? undefined}
-      alt={`${style.name} preview`}
-      loading="lazy"
-      decoding="async"
-      className="aspect-video w-full rounded-lg border border-border object-cover"
-      onError={() => setHasError(true)}
-    />
+    <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-border bg-background/40">
+      {isLoading && (
+        <div
+          className="absolute inset-0 animate-pulse bg-white/[0.05]"
+          aria-label={t("common.loading")}
+          role="status"
+        />
+      )}
+      <img
+        src={previewSrc ?? undefined}
+        alt={`${style.name} preview`}
+        loading="lazy"
+        decoding="async"
+        className={cn(
+          "size-full object-cover transition-opacity duration-200",
+          isLoading ? "opacity-0" : "opacity-100",
+        )}
+        onLoad={() => setIsLoading(false)}
+        onError={() => {
+          setIsLoading(false);
+          setHasError(true);
+        }}
+      />
+    </div>
   );
 }
 
@@ -668,6 +704,10 @@ function StyleDetailPanel({
             onOpenChange={setJsonEditorOpen}
             icon={<Code className="size-3.5" />}
           >
+            <div className="rounded-md border border-white/[0.08] bg-black/20 px-2.5 py-2 text-[11px] text-muted-foreground">
+              <span className="mr-1.5 text-muted-foreground/70">ID</span>
+              <code className="font-mono text-foreground/80">{style.id}</code>
+            </div>
             <textarea
               className={cn(STYLES_TEXTAREA_CLASS, "min-h-[300px] font-mono")}
               value={jsonText}
@@ -1109,6 +1149,14 @@ function StylesPage() {
                 <p className="max-w-xs text-sm text-muted-foreground">
                   {t("styles.noStylesAvailable")}
                 </p>
+                <Button
+                  size="sm"
+                  onClick={() => setCreateOpen(true)}
+                  className="mt-3 h-8 gap-1.5 rounded-[8px] px-3 text-xs font-normal"
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  {t("styles.createStyle")}
+                </Button>
               </div>
             ) : (
               <div className="flex flex-col gap-2">

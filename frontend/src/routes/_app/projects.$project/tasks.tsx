@@ -112,6 +112,7 @@ export function TaskRow({
     (task.result !== undefined && task.result !== null) ||
     task.error ||
     (task.logs && task.logs.length > 0);
+  const detailId = `task-detail-${task.task_id}`;
 
   return (
     <div
@@ -120,20 +121,25 @@ export function TaskRow({
         outOfProject && "border-dashed opacity-70",
       )}
     >
-      <div
-        className={`flex items-center gap-3 px-4 py-3 ${hasDetail ? "cursor-pointer" : ""}`}
-        onClick={() => {
-          if (hasDetail) setExpanded((prev) => !prev);
-        }}
-      >
+      <div className="flex items-center gap-3 px-4 py-3">
         {/* Expand toggle */}
         <span className="w-4 shrink-0">
-          {hasDetail &&
-            (expanded ? (
-              <ChevronDown className="h-4 w-4 text-muted-foreground" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-muted-foreground" />
-            ))}
+          {hasDetail ? (
+            <button
+              type="button"
+              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              onClick={() => setExpanded((prev) => !prev)}
+              aria-expanded={expanded}
+              aria-controls={detailId}
+              aria-label={`${expanded ? t("taskCenter.panel.close") : t("taskCenter.panel.open")} ${taskTypeLabel(task, t)}`}
+            >
+              {expanded ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+            </button>
+          ) : null}
         </span>
 
         {/* Left column: type + project/episode/scope + status */}
@@ -195,7 +201,13 @@ export function TaskRow({
         <div className="flex shrink-0 gap-1" onClick={(e) => e.stopPropagation()}>
           {/* Deep link to the task's owning page */}
           {deepLink && (
-            <Button variant="ghost" size="icon-sm" render={<Link to={deepLink} />}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              render={<Link to={deepLink} />}
+              aria-label={t("taskCenter.actions.openOrigin")}
+              title={t("taskCenter.actions.openOrigin")}
+            >
               <ExternalLink className="size-3.5" />
             </Button>
           )}
@@ -207,6 +219,8 @@ export function TaskRow({
               size="icon-sm"
               onClick={onCancel}
               disabled={cancelling}
+              aria-label={t("taskCenter.actions.cancel")}
+              title={t("taskCenter.actions.cancel")}
               className="text-destructive hover:text-destructive hover:bg-destructive/10"
             >
               <XCircle className="size-3.5" />
@@ -220,6 +234,8 @@ export function TaskRow({
               size="icon-sm"
               onClick={onDelete}
               disabled={deleting}
+              aria-label={t("tasks.deleted")}
+              title={t("tasks.deleted")}
               className="text-muted-foreground/60 hover:text-destructive hover:bg-destructive/10"
             >
               <Trash2 className="size-3.5" />
@@ -232,6 +248,7 @@ export function TaskRow({
       <AnimatePresence>
         {expanded && hasDetail && (
           <motion.div
+            id={detailId}
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}

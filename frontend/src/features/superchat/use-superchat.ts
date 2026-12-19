@@ -3154,6 +3154,7 @@ export function useSuperChat({
     messages,
     models,
     modelsLoading,
+    reconnect: connect,
     requestHistory,
     refreshModels,
     refreshRelayInstances,

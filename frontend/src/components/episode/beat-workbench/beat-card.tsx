@@ -71,6 +71,12 @@ function BeatCardImpl({
   const shouldShowSketchOverlay = dualImage && mainAlt === "render";
   const freezonePrimarySlot = mainAlt === "render" ? "frame" : "sketch";
   const useHorizontalActions = aspectRatio === "landscape";
+  const beatSummary = beat.narration_segment?.trim() || beat.visual_description?.trim() || "";
+  const beatLabel = `${t("episode.beat.badge", { n: displayNumber })}${beatSummary ? ` · ${beatSummary}` : ""}`;
+  const beatMeta = [beat.location, beat.time_of_day, beat.speaker]
+    .map((value) => value?.trim())
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <article
@@ -151,7 +157,9 @@ function BeatCardImpl({
       <button
         type="button"
         onClick={() => onCardClick(beat.beat_number)}
-        className="flex flex-1 flex-col text-left"
+        aria-label={beatLabel}
+        aria-pressed={isSelected}
+        className="flex flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/60"
       >
         {hasVisibleMedia && (
           <div className="relative w-full">
@@ -180,6 +188,16 @@ function BeatCardImpl({
             )}
           </div>
         )}
+        <div className="min-h-[54px] space-y-1 px-2.5 py-2">
+          <p className="max-h-[2.25rem] overflow-hidden text-[11px] leading-[1.15rem] text-foreground/85">
+            {beatSummary || mainPlaceholder}
+          </p>
+          {beatMeta && (
+            <p className="truncate text-[10px] leading-4 text-muted-foreground/70">
+              {beatMeta}
+            </p>
+          )}
+        </div>
       </button>
       {(onInsertBefore || onInsertAfter || onOpenFreezone) && hasVisibleMedia && (
         <div

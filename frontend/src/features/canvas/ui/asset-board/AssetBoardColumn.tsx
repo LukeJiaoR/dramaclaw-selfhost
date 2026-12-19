@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { Children, Fragment, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { Inbox } from 'lucide-react';
+
+export interface AssetBoardEmptyAction {
+  label: string;
+  onClick: () => void;
+}
 
 interface AssetBoardColumnProps {
   title: string;
@@ -13,6 +19,8 @@ interface AssetBoardColumnProps {
    */
   titleSlot?: ReactNode;
   emptyText: string;
+  /** 空栏的后续操作（例如清除视频筛选）。 */
+  emptyAction?: AssetBoardEmptyAction;
   children: ReactNode;
   /** 条目间加极淡分隔线（对齐 liblib 参考图的视频栏）。 */
   dividedItems?: boolean;
@@ -47,6 +55,7 @@ export function AssetBoardColumn({
   headerExtra,
   titleSlot,
   emptyText,
+  emptyAction,
   children,
   dividedItems = false,
 }: AssetBoardColumnProps): ReactElement {
@@ -64,7 +73,26 @@ export function AssetBoardColumn({
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {count === 0 ? (
-          <p className="px-2 py-8 text-center text-[12px] text-muted-foreground">{emptyText}</p>
+          <div className="flex min-h-[132px] flex-col items-center justify-center gap-2 rounded-md border border-dashed border-white/10 bg-white/[0.02] px-4 py-8 text-center">
+            <span
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/[0.06] text-white/45"
+              aria-hidden="true"
+            >
+              <Inbox className="h-4 w-4" />
+            </span>
+            <p role="status" className="text-[12px] leading-5 text-muted-foreground">
+              {emptyText}
+            </p>
+            {emptyAction && (
+              <button
+                type="button"
+                onClick={emptyAction.onClick}
+                className="rounded-md border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/75 transition-colors hover:bg-white/[0.1] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/60"
+              >
+                {emptyAction.label}
+              </button>
+            )}
+          </div>
         ) : (
           <div className="flex flex-col gap-2">
             {dividedItems ? withDividers(children) : children}

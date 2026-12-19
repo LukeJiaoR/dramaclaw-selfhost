@@ -12828,6 +12828,7 @@ export function SuperChatPanel({
   const [recording, setRecording] = useState(false);
   const [dragFileState, setDragFileState] = useState<"valid" | "invalid" | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [connectionTimedOut, setConnectionTimedOut] = useState(false);
   const [freezoneSkillCatalog, setFreezoneSkillCatalog] = useState<FreezoneAgentConfigPayload[]>([]);
   const [freezoneSkillCatalogLoaded, setFreezoneSkillCatalogLoaded] = useState(false);
   const [freezoneRecipeCatalog, setFreezoneRecipeCatalog] = useState<FreezoneAgentConfigPayload[]>([]);
@@ -12909,6 +12910,22 @@ export function SuperChatPanel({
   const directorRunStateRef = useRef(directorRunState);
   const [directorRunModeMenuOpen, setDirectorRunModeMenuOpen] = useState(false);
   const isChatInitializing = !chat.historyReady && chat.messages.length === 0 && (chat.connecting || chat.connected);
+
+  useEffect(() => {
+    if (chat.connected || !chat.connecting) {
+      setConnectionTimedOut(false);
+      return;
+    }
+    const timeout = window.setTimeout(() => setConnectionTimedOut(true), 10000);
+    return () => window.clearTimeout(timeout);
+  }, [chat.connected, chat.connecting]);
+
+  const connectionFailure = Boolean(chat.error) || connectionTimedOut;
+  const reconnectChat = chat.reconnect;
+  const retryConnection = useCallback(() => {
+    setConnectionTimedOut(false);
+    reconnectChat();
+  }, [reconnectChat]);
 
   useEffect(() => {
     onFreezoneUserMessageRef.current = onFreezoneUserMessage;
@@ -16076,9 +16093,24 @@ export function SuperChatPanel({
             )}
           </div>
         )}
-        {chat.error && (
-          <div className="border-b border-destructive/20 bg-destructive/8 px-3 py-2 text-xs text-destructive">
-            {chat.error}
+        {connectionFailure && (
+          <div
+            className="flex items-center gap-3 border-b border-destructive/20 bg-destructive/8 px-3 py-2 text-xs text-destructive"
+            role="alert"
+          >
+            <span className="min-w-0 flex-1 truncate" title={chat.error ?? undefined}>
+              {chat.error || t("aiAssistant.reconnecting")}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={retryConnection}
+              className="shrink-0 border-destructive/35 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            >
+              <RefreshCw className="mr-1.5 size-3" />
+              {t("common.refresh")}
+            </Button>
           </div>
         )}
         {chat.historyIncomplete && <ChatHistoryNotice />}
@@ -16112,7 +16144,7 @@ export function SuperChatPanel({
               isFreezoneLayout && "px-2.5 py-3",
             )}
           >
-            {isChatInitializing ? (
+            {isChatInitializing && !connectionFailure ? (
               <div className={cn("mx-auto flex h-full w-full max-w-[760px] items-center justify-center text-center", isFreezoneLayout && "max-w-none")}>
                 <div className="max-w-72 text-sm text-muted-foreground">
                   <div className="mb-3 flex justify-center text-primary" aria-hidden="true">

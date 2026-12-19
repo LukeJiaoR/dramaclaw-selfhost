@@ -186,6 +186,7 @@ export function ProjectSwitcher({ current }: { current: string }) {
       <DropdownMenuTrigger
         onMouseEnter={openMenu}
         onMouseLeave={scheduleClose}
+        aria-label={`${t("nav.switchProject")}: ${currentName}`}
         className="inline-flex h-8 max-w-[156px] cursor-pointer items-center gap-1.5 bg-transparent px-1 text-left text-[13px] leading-none text-sidebar-foreground/90 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
       >
         <span className="min-w-0 truncate leading-none">{currentName}</span>
@@ -221,6 +222,7 @@ export function ProjectSwitcher({ current }: { current: string }) {
                   params: { project: project.id },
                 })
               }
+              aria-current={project.id === current ? "true" : undefined}
               className="min-h-8 gap-2 rounded-sm px-2 py-1.5 text-xs focus:bg-white/8 focus:text-current"
             >
               <ProjectAvatar name={project.name} />

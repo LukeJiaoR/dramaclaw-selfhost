@@ -409,19 +409,25 @@ function UploadZone({
     <div
       role="button"
       tabIndex={0}
-      onClick={() => inputRef.current?.click()}
+      aria-disabled={pending}
+      onClick={() => {
+        if (!pending) inputRef.current?.click();
+      }}
       onKeyDown={(e) => {
+        if (pending) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           inputRef.current?.click();
         }
       }}
       onDragOver={(e) => {
+        if (pending) return;
         e.preventDefault();
         setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
+        if (pending) return;
         e.preventDefault();
         setDragging(false);
         const file = e.dataTransfer.files[0];
@@ -431,6 +437,7 @@ function UploadZone({
         "group flex cursor-pointer flex-col items-center justify-center gap-5 rounded-lg px-6 py-16 text-center transition-colors sm:flex-row sm:gap-8 sm:text-left",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/10",
         dragging ? "bg-white/[0.04]" : "hover:bg-white/[0.02]",
+        pending && "cursor-wait opacity-70",
         className,
       )}
     >
@@ -452,7 +459,9 @@ function UploadZone({
           {t("ingest.supportedFormats")}
         </p>
         {pending && (
-          <p className="text-xs text-muted-foreground">{t("common.loading")}</p>
+          <p className="text-xs text-primary" role="status" aria-live="polite">
+            {t("ingest.processing")}
+          </p>
         )}
       </div>
       <input
@@ -477,9 +486,9 @@ function UploadingOverlay() {
   const { t } = useTranslation();
   return (
     <div
-      role="alertdialog"
+      role="status"
       aria-busy="true"
-      aria-live="assertive"
+      aria-live="polite"
       aria-label={t("ingest.uploadingTitle")}
       className="fixed inset-0 z-[1000] flex items-center justify-center bg-background/80 px-6 text-foreground backdrop-blur-md"
     >
@@ -504,6 +513,14 @@ function UploadingOverlay() {
         <p className="mt-2.5 max-w-[17rem] text-[13px] leading-6 text-muted-foreground">
           {t("ingest.uploadingHint")}
         </p>
+        <div
+          className="mt-5 h-1 w-full overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-label={t("ingest.uploadingTitle")}
+          aria-valuetext={t("ingest.processing")}
+        >
+          <span className="block h-full w-1/3 animate-pulse rounded-full bg-primary" />
+        </div>
       </div>
     </div>
   );
@@ -863,12 +880,14 @@ function InputModeToggle({
 
 function IngestStartButton({
   disabled,
+  disabledReason,
   isBusy,
   costDisplay,
   promotion,
   onClick,
 }: {
   disabled: boolean;
+  disabledReason?: string;
   isBusy: boolean;
   costDisplay?: string | null;
   promotion?: CreditPromotionDisplay | null;
@@ -880,6 +899,7 @@ function IngestStartButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
+      title={disabled ? disabledReason : undefined}
       className="h-auto min-h-8 min-w-[124px] rounded-[8px] bg-primary px-3 py-1 text-xs font-normal text-primary-foreground shadow-none transition-colors hover:bg-primary/85 active:bg-primary/75"
     >
       <span className="grid w-full grid-cols-[12px_52px_auto] items-center justify-center gap-1.5">
@@ -1600,6 +1620,13 @@ export function IngestPageContent({ project }: { project: string }) {
   const canStartFromCurrentInput =
     (inputMode === "upload" ? !!uploadedFile : pastedText.trim().length > 0) &&
     !formatCheckBlocksImport;
+  const startIngestDisabledReason = formatCheckBlocksImport
+    ? displayedFormatCheck?.summary ?? t("ingest.formatCheck.summary.missingSceneHeaders")
+    : inputMode === "upload" && !uploadedFile
+      ? t("ingest.dropzoneHint")
+      : inputMode === "paste" && pastedText.trim().length === 0
+        ? t("ingest.pastePlaceholder")
+        : undefined;
   const hasPastedText = pastedText.trim().length > 0;
   const hasUserUploadedFile = uploadedFileSource === "upload" && !!uploadedFile;
   const sourceHint =
@@ -1766,7 +1793,10 @@ export function IngestPageContent({ project }: { project: string }) {
                       handleFieldChange("spine_template", val ?? undefined)
                     }
                   >
-                    <SelectTrigger className={COMPACT_SELECT_TRIGGER_CLASS}>
+                    <SelectTrigger
+                      className={COMPACT_SELECT_TRIGGER_CLASS}
+                      aria-label={t("ingest.projectType")}
+                    >
                       <SelectValue placeholder={t("ingest.projectType")}>
                         {(val: string) => {
                           const opt = SPINE_TEMPLATE_OPTIONS.find(
@@ -1796,7 +1826,10 @@ export function IngestPageContent({ project }: { project: string }) {
                     handleFieldChange("visual_style", val ?? undefined)
                   }
                 >
-                  <SelectTrigger className={COMPACT_SELECT_TRIGGER_CLASS}>
+                  <SelectTrigger
+                    className={COMPACT_SELECT_TRIGGER_CLASS}
+                    aria-label={t("ingest.visualStyle")}
+                  >
                     <SelectValue placeholder={t("ingest.selectPlaceholder")}>
                       {(val: string) => {
                         const opt = visualStyleOptions.find(
@@ -1826,7 +1859,10 @@ export function IngestPageContent({ project }: { project: string }) {
                       handleFieldChange("narration_style", val ?? undefined)
                     }
                   >
-                    <SelectTrigger className={COMPACT_SELECT_TRIGGER_CLASS}>
+                    <SelectTrigger
+                      className={COMPACT_SELECT_TRIGGER_CLASS}
+                      aria-label={t("ingest.narrationStyle")}
+                    >
                       <SelectValue placeholder={t("ingest.selectPlaceholder")}>
                         {(val: string) => {
                           const opt = NARRATION_STYLE_OPTIONS.find(
@@ -1856,7 +1892,10 @@ export function IngestPageContent({ project }: { project: string }) {
                     handleFieldChange("ethnicity", val ?? undefined)
                   }
                 >
-                  <SelectTrigger className={COMPACT_SELECT_TRIGGER_CLASS}>
+                  <SelectTrigger
+                    className={COMPACT_SELECT_TRIGGER_CLASS}
+                    aria-label={t("ingest.ethnicity")}
+                  >
                     <SelectValue placeholder={t("ingest.selectPlaceholder")}>
                       {(val: string) => {
                         const opt = ETHNICITY_OPTIONS.find(
@@ -1891,12 +1930,19 @@ export function IngestPageContent({ project }: { project: string }) {
                   </button>
                 )}
 
-                <div className="col-span-2 flex w-full shrink-0 items-center justify-end gap-3 md:ml-auto md:w-auto">
+                <div className="col-span-2 flex w-full shrink-0 flex-col items-stretch gap-2 md:ml-auto md:w-auto md:items-end">
+                  {!canStartFromCurrentInput && !uploadMutation.isPending && !isStarting && (
+                    <p className="text-[11px] leading-4 text-muted-foreground/80 md:max-w-[22rem] md:text-right" role="status">
+                      {startIngestDisabledReason}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-3">
                   <Button
                     type="button"
                     variant="outline"
                     onClick={handleSaveSettings}
                     disabled={!settingsChanged || updateProject.isPending || ingestStarted}
+                    title={!settingsChanged ? t("ingest.settingsSaved") : undefined}
                     className="h-8 gap-1.5 rounded-[8px] border-white/10 bg-transparent px-3 text-xs font-normal shadow-none transition-colors hover:bg-white/8"
                   >
                     {updateProject.isPending && !startIngestMutation.isPending ? (
@@ -1917,10 +1963,12 @@ export function IngestPageContent({ project }: { project: string }) {
                       isStarting ||
                       ingestStarted
                     }
+                    disabledReason={startIngestDisabledReason}
                     isBusy={isStarting || ingestStarted}
                     costDisplay={ingestFeatureCostDisplay}
                     promotion={ingestFeatureCostData?.promotion}
                   />
+                  </div>
                 </div>
               </div>
             </motion.section>

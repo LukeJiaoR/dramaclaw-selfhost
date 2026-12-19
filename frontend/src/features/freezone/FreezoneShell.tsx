@@ -17,7 +17,12 @@ import { htmlArtifactNodePatches } from '@/features/html-artifacts/nodeMetadata'
 import { HtmlArtifactEditor } from '@/features/html-artifacts/HtmlArtifactEditor';
 import { HTML_ARTIFACT_OPEN_EVENT, HTML_ARTIFACT_REFERENCE_EVENT, HTML_ARTIFACT_UPDATED_EVENT, type HtmlArtifactTarget } from '@/features/html-artifacts/api';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
+import type {
+  CSSProperties,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+  RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -1945,6 +1950,7 @@ export function FreezoneShell({
             />
           )}
           <BackupStatusIndicator status={sync.backupStatus} />
+          <CanvasSyncStatusIndicator status={sync.status} />
           {keepCanvasOverlaysMounted && (
             // 自带 15s 轮询，保活期间不挂载。
             <WorkflowRunRecoveryBar projectId={projectId} canvasId={canvasId} />
@@ -2491,6 +2497,39 @@ function FreezoneChatDock({
     dragCleanupRef.current = cleanup;
   }, [agentHistoryOpen, agentHistoryWidth, chatWidth, chatWidthMax, chatWidthMin, compose, floating, minContentWidth]);
 
+  const handlePaneResizeKeyDown = useCallback(
+    (pane: "chat" | "history", event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      const delta = event.key === "ArrowLeft" ? -32 : 32;
+
+      if (pane === "chat") {
+        setChatWidths((current) => {
+          const key = compose ? "compose" : "standard";
+          const nextWidth = clampNumber(current[key] + delta, chatWidthMin, chatWidthMax);
+          storePanelWidth(
+            compose
+              ? FREEZONE_COMPOSE_CHAT_WIDTH_STORAGE_KEY
+              : FREEZONE_CHAT_WIDTH_STORAGE_KEY,
+            nextWidth,
+          );
+          return current[key] === nextWidth ? current : { ...current, [key]: nextWidth };
+        });
+      } else {
+        setAgentHistoryWidth((current) => {
+          const nextWidth = clampNumber(
+            current + delta,
+            FREEZONE_AGENT_HISTORY_WIDTH_MIN,
+            FREEZONE_AGENT_HISTORY_WIDTH_MAX,
+          );
+          storePanelWidth(FREEZONE_AGENT_HISTORY_WIDTH_STORAGE_KEY, nextWidth);
+          return nextWidth;
+        });
+      }
+    },
+    [chatWidthMax, chatWidthMin, compose],
+  );
+
   const toggleDockMode = useCallback(() => {
     setDockMode((current) => {
       const next = current === "floating" ? "docked" : "floating";
@@ -2847,8 +2886,14 @@ function FreezoneChatDock({
           role="separator"
           aria-orientation="vertical"
           aria-label={t("freezone.chat.resizeWidth")}
+          aria-valuemin={chatWidthMin}
+          aria-valuemax={chatWidthMax}
+          aria-valuenow={chatWidth}
+          aria-valuetext={`${chatWidth}px`}
+          tabIndex={0}
           title={t("freezone.chat.resizeWidth")}
           onPointerDown={(event) => startPaneResize("chat", event)}
+          onKeyDown={(event) => handlePaneResizeKeyDown("chat", event)}
         >
           <span
             className={cn(
@@ -2870,8 +2915,14 @@ function FreezoneChatDock({
               role="separator"
               aria-orientation="vertical"
               aria-label={t("freezone.agent.resizeHistoryWidth")}
+              aria-valuemin={FREEZONE_AGENT_HISTORY_WIDTH_MIN}
+              aria-valuemax={FREEZONE_AGENT_HISTORY_WIDTH_MAX}
+              aria-valuenow={agentHistoryWidth}
+              aria-valuetext={`${agentHistoryWidth}px`}
+              tabIndex={0}
               title={t("freezone.agent.resizeHistoryWidth")}
               onPointerDown={(event) => startPaneResize("history", event)}
+              onKeyDown={(event) => handlePaneResizeKeyDown("history", event)}
             >
               <span
                 className={cn(
@@ -3456,6 +3507,27 @@ function BackupStatusIndicator({
     >
       <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
       {label}
+    </div>
+  );
+}
+
+/**
+ * Autosave is intentionally quiet in the happy path, but the saving transition
+ * needs a small, persistent cue so an edit does not look lost while the request
+ * is in flight. BackupStatusIndicator covers the cloud replication side-channel
+ * and remains responsible for pending/failed backup states.
+ */
+function CanvasSyncStatusIndicator({ status }: { status: CanvasSyncStatus }) {
+  const { t } = useTranslation();
+  if (status !== "saving") return null;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="absolute bottom-16 right-36 z-30 inline-flex items-center gap-1.5 rounded-full border border-cyan-300/35 bg-cyan-300/10 px-2 py-0.5 text-[11px] leading-none text-cyan-100 shadow-sm"
+    >
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-300" aria-hidden="true" />
+      {t("freezone.shell.conflict.savingCopy")}
     </div>
   );
 }

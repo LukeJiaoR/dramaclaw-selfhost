@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useAppStore } from "@/stores/app-store";
+import {
+  TASK_PANEL_HEIGHT_MAX_VH,
+  TASK_PANEL_HEIGHT_MIN,
+  useAppStore,
+} from "@/stores/app-store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { TaskList } from "./task-list";
@@ -65,6 +69,24 @@ export function TaskPanel() {
     window.addEventListener("pointerup", up);
   };
 
+  const onResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!open) return;
+    const viewportMax = Math.floor(
+      (typeof window === "undefined" ? 1000 : window.innerHeight) * TASK_PANEL_HEIGHT_MAX_VH,
+    );
+    const step = e.shiftKey ? 96 : 24;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      setHeight(height + (e.key === "ArrowUp" ? step : -step));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setHeight(TASK_PANEL_HEIGHT_MIN);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setHeight(viewportMax);
+    }
+  };
+
   return (
     <>
       <div
@@ -93,8 +115,17 @@ export function TaskPanel() {
           <>
             <div
               onPointerDown={onResizeStart}
+              onKeyDown={onResizeKeyDown}
               className="h-1 shrink-0 cursor-row-resize bg-border/50 transition-colors hover:bg-border"
               aria-label="Resize task panel"
+              role="separator"
+              aria-orientation="horizontal"
+              aria-valuemin={TASK_PANEL_HEIGHT_MIN}
+              aria-valuemax={Math.floor(
+                (typeof window === "undefined" ? 1000 : window.innerHeight) * TASK_PANEL_HEIGHT_MAX_VH,
+              )}
+              aria-valuenow={height}
+              tabIndex={0}
               data-testid="task-panel-resize-handle"
             />
             <div className="flex shrink-0 items-center justify-between border-b border-border/40 px-3 py-2">
