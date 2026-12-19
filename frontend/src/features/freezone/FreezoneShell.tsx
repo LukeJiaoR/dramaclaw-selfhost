@@ -148,6 +148,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { CanvasEdge, CanvasNode } from "@/stores/canvasStore";
+import { resolveNodeDisplayName } from "@/features/canvas/domain/nodeDisplay";
 import { extractCanvasChatCommandEnvelopes } from "@/features/freezone/canvasCommandEnvelope";
 import {
   CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
