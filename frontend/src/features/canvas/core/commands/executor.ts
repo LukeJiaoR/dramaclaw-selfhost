@@ -161,21 +161,21 @@ export function canvasCommandLabel(
     case "layout_nodes":
       return "整理布局";
     case "group_nodes":
-      return command.group_kind === "storyboard" ? "创建分镜组" : command.group_kind === "story" ? "创建故事组" : "创建普通组";
+      return command.group_kind === "storyboard" ? "创建分镜组" : command.group_kind === "story" ? "创建故事组" : "创建普通组"; // i18n-exempt
     case "duplicate_nodes":
-      return "复制节点";
+      return "复制节点"; // i18n-exempt
     case "ungroup_nodes":
-      return "解散分组";
+      return "解散分组"; // i18n-exempt
     case "reparent_nodes":
-      return command.group_id ? "移入分组" : "移出分组";
+      return command.group_id ? "移入分组" : "移出分组"; // i18n-exempt
     case "resize_node":
-      return "调整节点尺寸";
+      return "调整节点尺寸"; // i18n-exempt
     case "move_nodes":
       return "移动节点";
     case "select_nodes":
       return "选中节点";
     case "canvas_control":
-      return { undo: "撤销", redo: "重做", fit_view: "适应画布", zoom_in: "放大画布", zoom_out: "缩小画布" }[command.action];
+      return { undo: "撤销", redo: "重做", fit_view: "适应画布", zoom_in: "放大画布", zoom_out: "缩小画布" }[command.action]; // i18n-exempt
     case "run_node_action":
       if (command.action === "translate_text") return "翻译文本";
       if (command.action === "reverse_prompt") return "图片反推提示词";

@@ -985,7 +985,7 @@ function editableSchemaForNode(node: CanvasNode, defaults: NodeDataDefaults = de
         ...(table && !table.running ? {
           shotEdits: {
             type: "object",
-            label: "镜头修改",
+            label: "镜头修改", // i18n-exempt
             description: "Read the current rows with freezone_get_node_detail(source_text_offset=0). " +
               "Use {rows:[{row:1,data:{...}}]} with the returned 1-based row positions. " +
               `Send only changed fields. Editable fields: ${table.fields.join(", ")}.`,

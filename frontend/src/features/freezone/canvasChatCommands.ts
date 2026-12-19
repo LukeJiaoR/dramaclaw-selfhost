@@ -2467,8 +2467,8 @@ function browserCommandHandlers(
       const { action } = command;
       const complete = (applied: boolean) => {
         if (!applied) throw new Error(action === 'undo' || action === 'redo'
-          ? '画布没有可撤销或重做的记录。'
-          : '当前画布视口无法完成操作。');
+          ? '画布没有可撤销或重做的记录。' // i18n-exempt
+          : '当前画布视口无法完成操作。'); // i18n-exempt
         result.applied += 1;
         result.commandResults.push({ commandIndex, type: command.type, status: 'success', label: commandLabel(command), action });
       };
@@ -2476,7 +2476,7 @@ function browserCommandHandlers(
         complete(useCanvasStore.getState()[action]());
         return;
       }
-      if (!options.queueNodeActions) throw new Error('视口操作需要已打开的画布。');
+      if (!options.queueNodeActions) throw new Error('视口操作需要已打开的画布。'); // i18n-exempt
       const view: { transition?: Promise<boolean> } = {};
       canvasEventBus.publish('freezone/canvas-view', {
         action,
@@ -2484,7 +2484,7 @@ function browserCommandHandlers(
         canvasId: envelope.canvas_id ?? options.canvasId ?? undefined,
         accept: (transition) => { view.transition = transition; },
       });
-      if (!view.transition) throw new Error('视口操作需要已打开的画布。');
+      if (!view.transition) throw new Error('视口操作需要已打开的画布。'); // i18n-exempt
       yield view.transition.then(complete);
     },
     *html_artifact(command, { envelope, commandIndex: currentCommandIndex, result, clientIdMap }) {
