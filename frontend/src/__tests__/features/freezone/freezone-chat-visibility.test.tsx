@@ -18,9 +18,27 @@ describe('freezone chat visibility per view', () => {
   beforeEach(() => {
     localStorage.clear();
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('opens a new desktop workflow without persisting the default and remembers a manual close', () => {
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    const { result, rerender, unmount } = renderVisibility('board');
+    rerender({ mode: 'workflow', active: true });
+    expect(result.current[0]).toBe(true);
+    expect(localStorage.getItem('st.freezone.chatOpen')).toBeNull();
+    act(() => result.current[1](false));
+    unmount();
+    expect(renderVisibility().result.current[0]).toBe(false);
+    expect(localStorage.getItem('st.freezone.chatOpen')).toBe('0');
+  });
 
   it('auto-opens in storyboard and restores a closed workflow without persisting the auto-open', () => {
+    localStorage.setItem('st.freezone.chatOpen', '0');
     const { result, rerender } = renderVisibility();
     expect(result.current[0]).toBe(false);
     rerender({ mode: 'board', active: true });
@@ -90,6 +108,7 @@ describe('freezone chat visibility per view', () => {
   });
 
   it('opens compose by default, honors closing, and reopens on the next entry', () => {
+    localStorage.setItem('st.freezone.chatOpen', '0');
     const { result, rerender } = renderHook(
       ({ mode, active, compose }: ComposeProps) =>
         useFreezoneChatVisibility(mode, active, compose),

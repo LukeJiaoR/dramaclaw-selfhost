@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { useCallback, useEffect, useState } from 'react';
+import { useMediaQuery } from '@/hooks/use-media-query';
 import type { FreezoneViewMode } from './useFreezoneViewMode';
 
 const CHAT_OPEN_STORAGE_KEY = 'st.freezone.chatOpen';
 
-function loadWorkflowChatOpen(): boolean {
+function loadWorkflowChatOpen(): boolean | null {
   try {
-    return window.localStorage.getItem(CHAT_OPEN_STORAGE_KEY) === '1';
+    const stored = window.localStorage.getItem(CHAT_OPEN_STORAGE_KEY);
+    return stored === '1' ? true : stored === '0' ? false : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -23,6 +25,7 @@ export function useFreezoneChatVisibility(
   active: boolean,
   compose = false,
 ): [boolean, (open: boolean) => void] {
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
   const [state, setState] = useState(() => ({
     viewMode,
     active,
@@ -69,6 +72,7 @@ export function useFreezoneChatVisibility(
   }, []);
 
   useEffect(() => {
+    if (state.workflowOpen === null) return;
     try {
       window.localStorage.setItem(CHAT_OPEN_STORAGE_KEY, state.workflowOpen ? '1' : '0');
     } catch {
@@ -77,7 +81,7 @@ export function useFreezoneChatVisibility(
   }, [state.workflowOpen]);
 
   return [
-    compose ? current.composeOpen : viewMode === 'board' ? current.boardOpen : current.workflowOpen,
+    compose ? current.composeOpen : viewMode === 'board' ? current.boardOpen : (current.workflowOpen ?? isDesktop),
     setOpen,
   ];
 }

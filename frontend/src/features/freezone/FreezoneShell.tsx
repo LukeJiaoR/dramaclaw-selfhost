@@ -815,7 +815,7 @@ export function FreezoneShell({
   const [debugPanelOpen, setDebugPanelOpen] = useState(false);
   const [viewMode, setViewMode] = useFreezoneViewMode();
   const composeActive = active && openFilmStudioEnabled() && Boolean(composeNodeId);
-  const [chatOpen, setChatOpen] = useFreezoneChatVisibility(
+  const [chatRequested, setChatOpen] = useFreezoneChatVisibility(
     viewMode,
     active,
     composeActive,
@@ -909,6 +909,8 @@ export function FreezoneShell({
   const showChatDock = Boolean(
     surfaceAccess(productSurfaces.data, "freezone_assistant")?.available,
   );
+  // Access can change or fail to load. Never persist that as a manual close.
+  const chatOpen = showChatDock && chatRequested;
   const handleVideoAgentRequest = useCallback((nodeId: string) => {
     const node = useCanvasStore.getState().nodes.find((candidate) => candidate.id === nodeId);
     if (node?.type !== CANVAS_NODE_TYPES.video) return;
@@ -1077,11 +1079,6 @@ export function FreezoneShell({
       attachCurrentSelectionToChat();
     }
   }, [attachCurrentSelectionToChat, chatOpen, currentCanvasSelectionAttachmentKey]);
-  useEffect(() => {
-    if (!productSurfaces.isPending && !showChatDock) {
-      setChatOpen(false);
-    }
-  }, [productSurfaces.isPending, setChatOpen, showChatDock]);
 
   const handleBlankPaneClick = useCallback(() => {
     setAssetPanelCollapsed(true);
