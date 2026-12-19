@@ -245,7 +245,8 @@ describe("built-in preset labels in the style editor", () => {
     const user = userEvent.setup();
     renderStyles();
 
-    const item = await screen.findByRole("button", { name: /epic_scifi_live_action/ });
+    const item = await screen.findByRole("button", { name: /Epic Sci-Fi Live Action/ });
+    expect(item).not.toHaveAccessibleName(/epic_scifi_live_action/);
     const preview = within(item).getByRole("img");
     expect(preview).toHaveAttribute("src", expect.stringContaining("epic_scifi_live_action/preview"));
     fireEvent.error(preview);
@@ -265,7 +266,8 @@ describe("built-in preset labels in the style editor", () => {
       preview_url: "/previews/old.png",
     } as Style;
     const { rerenderStyles } = renderStyles();
-    const item = await screen.findByRole("button", { name: /my_style/ });
+    const item = await screen.findByRole("button", { name: /My Style/ });
+    expect(item).not.toHaveAccessibleName(/my_style/);
     fireEvent.error(within(item).getByRole("img"));
     expect(within(item).queryByRole("img")).not.toBeInTheDocument();
 

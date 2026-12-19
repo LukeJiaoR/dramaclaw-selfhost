@@ -1737,7 +1737,7 @@ export function IngestPageContent({ project }: { project: string }) {
                 </div>
               </div>
               {inputMode === "upload" && (
-                <div className="mt-1.5 min-h-4 px-1 text-xs leading-4 text-muted-foreground/70">
+                <div role="status" className="mt-1.5 min-h-4 px-1 text-xs leading-4 text-muted-foreground/70">
                   {displayedFormatCheck && displayedFormatCheck.level !== "ok" ? (
                     // 格式风险常驻在提示行（紧邻「开始导入」决策区），替代一闪而过的 toast。
                     <FormatCheckWarning
@@ -1931,7 +1931,7 @@ export function IngestPageContent({ project }: { project: string }) {
                 )}
 
                 <div className="col-span-2 flex w-full shrink-0 flex-col items-stretch gap-2 md:ml-auto md:w-auto md:items-end">
-                  {!canStartFromCurrentInput && !uploadMutation.isPending && !isStarting && (
+                  {!canStartFromCurrentInput && !(inputMode === "upload" && formatCheckBlocksImport) && !uploadMutation.isPending && !isStarting && (
                     <p className="text-[11px] leading-4 text-muted-foreground/80 md:max-w-[22rem] md:text-right" role="status">
                       {startIngestDisabledReason}
                     </p>

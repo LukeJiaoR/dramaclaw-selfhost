@@ -2400,15 +2400,13 @@ function IdentitiesGridSection({
   const deepLink = useAssetsDeepLink();
   const createIdentity = useCreateIdentity(project, character.name);
   const identities = identitiesRes?.data ?? [];
-  const gridRef = useAssetFocus(
-    deepLink.type === "identity" ? deepLink.id : null,
-    identities.length > 0,
-  );
+  const [open, setOpen] = useState(true);
+  const focusId = deepLink.type === "identity" ? deepLink.id : null;
+  const gridRef = useAssetFocus(focusId, open && identities.length > 0);
   const [newName, setNewName] = useState("");
   const [newAgeGroup, setNewAgeGroup] = useState("");
   const [newAppearance, setNewAppearance] = useState("");
   const [addIdentityOpen, setAddIdentityOpen] = useState(false);
-  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     setNewName("");
@@ -2417,12 +2415,9 @@ function IdentitiesGridSection({
     setAddIdentityOpen(false);
   }, [character.name]);
 
-  // Deep links into an identity should reveal the section automatically. The
-  // default collapsed state keeps the character editor focused on the profile
-  // and portrait fields until the user asks for identity details.
   useEffect(() => {
-    if (deepLink.type === "identity") setOpen(true);
-  }, [deepLink.type]);
+    if (focusId) setOpen(true);
+  }, [focusId]);
 
   const ageLabelKey = labelKeyFor(AGE_GROUP_OPTIONS, character.age_group);
   const ageLabel = ageLabelKey ? t(ageLabelKey) : "";
@@ -2440,6 +2435,7 @@ function IdentitiesGridSection({
       setNewAgeGroup("");
       setNewAppearance("");
       setAddIdentityOpen(false);
+      setOpen(true);
       toast.success(t("characters.toasts.identityAdded"));
     } catch {
       toast.error(t("common.error"));
@@ -2457,28 +2453,28 @@ function IdentitiesGridSection({
 
   return (
     <section className="rounded-[10px] border border-white/[0.06] bg-white/[0.006] p-5">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => setOpen((current) => !current)}
-          aria-expanded={open}
-          className="flex min-w-0 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <ChevronDown
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform",
-              !open && "-rotate-90",
-            )}
-            aria-hidden="true"
-          />
-          <Shirt className="size-4 text-muted-foreground/80" />
-          <h3 className="text-sm font-semibold text-foreground">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="min-w-0 text-sm font-semibold text-foreground">
+          <button
+            type="button"
+            onClick={() => setOpen((current) => !current)}
+            aria-expanded={open}
+            className="flex min-h-8 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronDown
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                !open && "-rotate-90",
+              )}
+              aria-hidden="true"
+            />
+            <Shirt className="size-4 text-muted-foreground/80" />
             {t("characters.identities.title")}
-          </h3>
-          <span className="rounded-[6px] bg-white/[0.04] px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
-            {identities.length}
-          </span>
-        </button>
+            <span className="rounded-[6px] bg-white/[0.04] px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+              {identities.length}
+            </span>
+          </button>
+        </h3>
         <Button
           size="sm"
           variant="outline"
@@ -2490,35 +2486,38 @@ function IdentitiesGridSection({
         </Button>
       </div>
 
-      {open && (identities.length === 0 ? (
-        <button
-          type="button"
-          onClick={() => setAddIdentityOpen(true)}
-          className="group flex min-h-14 w-full items-center justify-center rounded-[8px] border border-dashed border-white/10 bg-white/[0.015] px-4 text-center transition hover:border-white/18 hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/10"
-        >
-          <span className="flex items-center gap-1.5 text-xs font-medium text-foreground/72 transition group-hover:text-foreground">
-            <Plus className="size-3.5 text-foreground/70 transition group-hover:text-foreground" />
-            {t("characters.identities.empty")}
-          </span>
-        </button>
-      ) : (
-        <div ref={gridRef} className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-          {identities.map((id) => (
-            <div key={id.identity_id} data-asset-id={id.identity_id}>
-              <IdentityCard
-                identity={id}
-                project={project}
-                characterName={character.name}
-                characterAgeGroup={character.age_group}
-                imageModel={imageModel}
-                ageLabel={ageLabel}
-                roleLabel={roleLabel}
-                onAttempt={onAttempt}
-              />
-            </div>
-          ))}
-        </div>
-      ))}
+      {/* Keep identity editors mounted so collapsing does not discard unsaved changes. */}
+      <div hidden={!open} className="mt-4">
+        {identities.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => setAddIdentityOpen(true)}
+            className="group flex min-h-14 w-full items-center justify-center rounded-[8px] border border-dashed border-white/10 bg-white/[0.015] px-4 text-center transition hover:border-white/18 hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/10"
+          >
+            <span className="flex items-center gap-1.5 text-xs font-medium text-foreground/72 transition group-hover:text-foreground">
+              <Plus className="size-3.5 text-foreground/70 transition group-hover:text-foreground" />
+              {t("characters.identities.empty")}
+            </span>
+          </button>
+        ) : (
+          <div ref={gridRef} className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+            {identities.map((id) => (
+              <div key={id.identity_id} data-asset-id={id.identity_id}>
+                <IdentityCard
+                  identity={id}
+                  project={project}
+                  characterName={character.name}
+                  characterAgeGroup={character.age_group}
+                  imageModel={imageModel}
+                  ageLabel={ageLabel}
+                  roleLabel={roleLabel}
+                  onAttempt={onAttempt}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <Dialog open={addIdentityOpen} onOpenChange={handleDialogOpenChange}>
         <DialogContent
