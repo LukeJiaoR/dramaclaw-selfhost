@@ -8307,6 +8307,7 @@
           "EPISODE_SCENE_PLANNER": "Lên kế hoạch phân cảnh cho tập phim",
           "EPISODE_PROP_PLANNER": "Lên kế hoạch đạo cụ cho tập phim",
           "CHARACTER_BUILD": "Trích và chốt nhân vật từ văn bản gốc",
+          "VOICE_PROMPT_OPTIMIZER": "Tối ưu mô tả giọng nói khi thiết kế giọng",
           "SCENE_BUILD": "Phân tích và làm giàu mô tả bối cảnh",
           "FREEZONE_TRANSLATION": "Dịch prompt Trung/Anh",
           "FREEZONE_TEXT_WRITER": "Tạo văn bản bằng AI",

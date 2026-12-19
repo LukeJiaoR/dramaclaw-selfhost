@@ -66,6 +66,7 @@ export const FEATURE_MODEL_GROUPS: readonly FeatureModelGroup[] = [
     key: "sceneLibrary",
     features: [
       { id: "CHARACTER_BUILD", defaultModel: "DC-character-builder-LLM" },
+      { id: "VOICE_PROMPT_OPTIMIZER", defaultModel: "DC-voice-prompt-optimizer-LLM" },
       { id: "SCENE_BUILD", defaultModel: "DC-scene-builder-LLM" },
     ],
   },
@@ -154,7 +155,11 @@ export const FEATURE_MODEL_PRODUCT_GROUPS: readonly FeatureModelGroup[] = [
   },
   {
     key: "xiatan",
-    features: [productFeature("CHARACTER_BUILD"), productFeature("SCENE_BUILD")],
+    features: [
+      productFeature("CHARACTER_BUILD"),
+      productFeature("VOICE_PROMPT_OPTIMIZER"),
+      productFeature("SCENE_BUILD"),
+    ],
   },
   {
     key: "xiajing",

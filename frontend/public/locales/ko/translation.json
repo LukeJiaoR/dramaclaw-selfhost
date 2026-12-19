@@ -8678,6 +8678,7 @@
           "EPISODE_SCENE_PLANNER": "에피소드 장면 기획",
           "EPISODE_PROP_PLANNER": "에피소드 소품 기획",
           "CHARACTER_BUILD": "원문에서 캐릭터 추출 및 판별",
+          "VOICE_PROMPT_OPTIMIZER": "음성 디자인 프롬프트 개선",
           "SCENE_BUILD": "배경 설명 분석 및 보강",
           "FREEZONE_TRANSLATION": "프롬프트 중국어·영어 번역",
           "FREEZONE_TEXT_WRITER": "AI 텍스트 생성",

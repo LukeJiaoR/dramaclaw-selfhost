@@ -251,7 +251,11 @@ async def suggest_rewrite_settings(
 
 请分析有效剧情密度并给出逐行改写参数建议。"""
     agent = Agent(
-        get_newapi_text_pydantic_model("CONTENT_REWRITER_MODEL", "gpt-5.4-mini"),
+        get_newapi_text_pydantic_model(
+            "CONTENT_REWRITER_MODEL",
+            "gpt-5.4-mini",
+            capability="text.generate",
+        ),
         system_prompt=REWRITE_SETTINGS_SUGGESTION_PROMPT,
         output_type=RewriteSettingsSuggestion,
         output_retries=3,

@@ -821,15 +821,31 @@ def _freezone_task_cases(client: TestClient, assets: SimpleNamespace):
 
 @pytest.mark.parametrize("backend", ["inline", "celery"])
 def test_m06_freezone_task_backend_responses_are_ce_ee_isomorphic(
-    m06_client_factory, backend: str
+    m06_client_factory, backend: str, monkeypatch: pytest.MonkeyPatch
 ):
+    from novelvideo.config import PROVIDER_HUB_IMAGE_MODEL
+    from novelvideo.model_gateway_settings import get_bundled_media_model_catalog
+
     client, task_backend, _task_manager, _project_dir, assets, _store = m06_client_factory(backend)
 
+    # Exercise the same model capabilities for both backends, independent of
+    # the developer's gateway bindings and any downloaded catalog updates.
+    async def scoped_catalog(media_type: str, *, requester_user_id: str):
+        assert requester_user_id == assets.ctx.requester_user_id
+        if media_type == "image":
+            return [{
+                "id": "provider_hub_image",
+                "providerId": "provider_hub",
+                "apiModel": PROVIDER_HUB_IMAGE_MODEL,
+            }]
+        return get_bundled_media_model_catalog(media_type)
+
+    monkeypatch.setattr(assets.freezone, "_scoped_media_model_catalog", scoped_catalog)
     cases = _freezone_task_cases(client, assets)
     # 两分支分别新增逐帧拉片与参考图转白模，合并后共有 31 个契约用例。
     assert len(cases) == 31
     for task_type, response in cases:
-        assert response.status_code == 200, response.text
+        assert response.status_code == 200, f"{response.request.url.path}: {response.text}"
         _assert_freezone_http_task_shape(response.json(), task_type=task_type)
 
     response = client.post(

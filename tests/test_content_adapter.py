@@ -425,12 +425,14 @@ async def test_content_rewriter_suggests_settings_from_story_density(monkeypatch
                 },
             )()
 
+    def fake_newapi_model(model_env: str, default_model: str, *, capability: str):
+        calls["model_env"] = model_env
+        calls["default_model"] = default_model
+        calls["capability"] = capability
+        return "newapi-model"
+
     monkeypatch.setattr(content_rewriter, "Agent", FakeAgent)
-    monkeypatch.setattr(
-        content_rewriter,
-        "get_newapi_text_pydantic_model",
-        lambda *args: "newapi-model",
-    )
+    monkeypatch.setattr(content_rewriter, "get_newapi_text_pydantic_model", fake_newapi_model)
     monkeypatch.setattr(
         content_rewriter,
         "get_newapi_structured_output_model_settings",
@@ -442,6 +444,9 @@ async def test_content_rewriter_suggests_settings_from_story_density(monkeypatch
         episode_title="第一集",
     )
 
+    assert calls["model_env"] == "CONTENT_REWRITER_MODEL"
+    assert calls["default_model"] == "gpt-5.4-mini"
+    assert calls["capability"] == "text.generate"
     assert suggestion.target_beats == 9
     assert suggestion.beat_chars_min == 18
     assert suggestion.beat_chars_max == 32

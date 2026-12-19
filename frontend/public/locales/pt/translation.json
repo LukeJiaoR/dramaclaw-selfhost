@@ -8802,6 +8802,7 @@
           "EPISODE_SCENE_PLANNER": "Planear as cenas do episódio",
           "EPISODE_PROP_PLANNER": "Planear os adereços do episódio",
           "CHARACTER_BUILD": "Extrair e validar as personagens do texto de origem",
+          "VOICE_PROMPT_OPTIMIZER": "Melhorar as descrições para criar vozes",
           "SCENE_BUILD": "Analisar e enriquecer as descrições das cenas",
           "FREEZONE_TRANSLATION": "Tradução de prompts entre chinês e inglês",
           "FREEZONE_TEXT_WRITER": "Geração de texto por IA",

@@ -8678,6 +8678,7 @@
           "EPISODE_SCENE_PLANNER": "ဇာတ်လမ်းအပိုင်း scene များကို စီစဉ်ရန်",
           "EPISODE_PROP_PLANNER": "ဇာတ်လမ်းအပိုင်း props များကို စီစဉ်ရန်",
           "CHARACTER_BUILD": "အရင်းအမြစ်စာသားမှ ဇာတ်ကောင်များကို ထုတ်ယူပြီး ဆုံးဖြတ်ရန်",
+          "VOICE_PROMPT_OPTIMIZER": "အသံဒီဇိုင်းအတွက် အသံဖော်ပြချက်ကို ပိုကောင်းအောင် ပြင်ဆင်ရန်",
           "SCENE_BUILD": "Scene ဖော်ပြချက်များကို ခွဲခြမ်းစိတ်ဖြာပြီး ပိုမိုဖြည့်စွက်ရန်",
           "FREEZONE_TRANSLATION": "Prompt zh/en ဘာသာပြန်ခြင်း",
           "FREEZONE_TEXT_WRITER": "AI စာသား ဖန်တီးခြင်း",

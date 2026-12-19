@@ -95,6 +95,7 @@ def test_render_settings_returns_current_selection_and_options(monkeypatch, tmp_
     assert body["ok"] is True
     assert body["data"]["render_image_selection"] == "newapi_nanobanana2"
     assert body["data"]["options"] == {
+        "provider_hub_image": "Provider Hub",
         "newapi_gpt_image2": "LingShan-G2",
         "newapi_nanobanana2": "LingShan-NB-2",
     }
@@ -173,6 +174,7 @@ def test_sketch_settings_returns_current_selection_and_options(monkeypatch, tmp_
     assert body["ok"] is True
     assert body["data"]["sketch_image_selection"] == "newapi_nanobanana2"
     assert body["data"]["options"] == {
+        "provider_hub_image": "Provider Hub",
         "newapi_gpt_image2": "LingShan-G2",
         "newapi_nanobanana2": "LingShan-NB-2",
     }

@@ -8678,6 +8678,7 @@
           "EPISODE_SCENE_PLANNER": "Plan episode scenes",
           "EPISODE_PROP_PLANNER": "Plan episode props",
           "CHARACTER_BUILD": "Extract and adjudicate characters from the source text",
+          "VOICE_PROMPT_OPTIMIZER": "Refine voice descriptions for voice design",
           "SCENE_BUILD": "Analyze and enrich scene descriptions",
           "FREEZONE_TRANSLATION": "Prompt zh/en translation",
           "FREEZONE_TEXT_WRITER": "AI text generation",
