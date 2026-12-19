@@ -193,7 +193,13 @@ async def test_invalid_cursor_sends_one_reset_without_patches(scoped_canvas, mon
         await assert_idle(iterator)
 
 
-async def test_no_cursor_starts_at_log_head_and_delivers_next_save(scoped_canvas):
+@pytest.mark.parametrize("executor", ["browser", "server"])
+async def test_no_cursor_starts_at_log_head_and_delivers_next_save(
+    scoped_canvas, monkeypatch, executor
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_CANVAS_EXECUTOR", executor)
+    if executor == "server":
+        monkeypatch.delenv("DRAMACLAW_CANVAS_PATCH_PUSH", raising=False)
     save(scoped_canvas, 1)
     async with connected_stream() as iterator:
         await asyncio.to_thread(save, scoped_canvas, 2)
@@ -261,6 +267,17 @@ async def test_flag_off_sends_no_change_frames(scoped_canvas, monkeypatch):
     monkeypatch.setenv("DRAMACLAW_CANVAS_PATCH_PUSH", "0")
     async with connected_stream() as iterator:
         await asyncio.to_thread(save, scoped_canvas, 1)
+        await assert_idle(iterator)
+
+
+async def test_invalid_executor_with_unset_push_keeps_save_and_stream_working(
+    scoped_canvas, monkeypatch
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_CANVAS_EXECUTOR", "invalid")
+    monkeypatch.delenv("DRAMACLAW_CANVAS_PATCH_PUSH", raising=False)
+    async with connected_stream() as iterator:
+        result = await asyncio.to_thread(save, scoped_canvas, 1)
+        assert result.payload["revision"] == 1
         await assert_idle(iterator)
 
 
@@ -495,3 +512,33 @@ async def test_live_frame_records_delivery_metrics(scoped_canvas, monkeypatch):
     replay_before = before.get("canvas_push.replay_age_ms", {})
     replay_after = after.get("canvas_push.replay_age_ms", {})
     assert replay_after.get("count", 0) == replay_before.get("count", 0)
+
+
+@pytest.mark.parametrize("signal_name", ["changes.signal", "canvas_command.signal"])
+async def test_macos_detects_fast_signal_replacement(tmp_path, monkeypatch, signal_name):
+    from types import SimpleNamespace
+
+    from watchfiles import Change
+
+    from novelvideo.freezone import canvas_signal_watch as watch
+
+    path = tmp_path / signal_name
+
+    async def coarse_poll(*directories, **options):
+        assert directories == (tmp_path,)
+        assert options["force_polling"] and options["yield_on_timeout"]
+        for _ in range(2):
+            pending = tmp_path / "next"
+            pending.touch()
+            os.utime(pending, (100, 100))
+            pending.replace(path)
+            yield set()  # Same mtime, so a coarse watcher reports no changes.
+            yield set()  # An idle tick must not wake the subscriber again.
+
+    monkeypatch.setattr(watch, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(watch, "awatch", coarse_poll)
+    events = [
+        changes
+        async for changes in watch.watch_canvas_signals(tmp_path, signal_name=signal_name)
+    ]
+    assert events == [{(Change.modified, str(path))}] * 2

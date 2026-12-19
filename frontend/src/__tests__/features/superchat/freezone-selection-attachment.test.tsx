@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildCanvasOntologyContext } from "@/features/canvas/ontology/canvasOntology";
-import { SuperChatPanel } from "@/features/superchat/superchat-panel";
+import { SuperChatPanel, serializeFreezoneSkillEditor } from "@/features/superchat/superchat-panel";
 import type { CanvasNode } from "@/features/canvas/domain/canvasNodes";
 import {
   buildCanvasNodeReferenceAttachment,
@@ -11,6 +11,7 @@ import {
   isCanvasNodeReferenceAttachment,
 } from "@/features/freezone/chatNodeReferences";
 import type { ChatAttachment, ChatMessage } from "@/features/superchat/types";
+import { insertFreezoneNodeMention } from "@/features/superchat/freezone-node-suggestions";
 import * as canvasChatCommands from "@/features/freezone/canvasChatCommands";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { enT } from "@/__tests__/helpers/i18n-fixtures";
@@ -381,6 +382,67 @@ describe("SuperChatPanel Freezone selection attachment state", () => {
     expect(screen.getByText("想画什么、改哪里，直接告诉虾画")).toBeInTheDocument();
   });
 
+  it("pastes rich text as plain text, keeping line breaks and dropping source styles (#1016)", async () => {
+    render(
+      <SuperChatPanel variant="freezone" canvasId="canvas-a" currentCanvasSelection={[]}
+        currentCanvasOntologyContext={buildCanvasOntologyContext([], [], { canvasId: "canvas-a", selectedNodeIds: [] })}
+        pendingAttachments={[]} />,
+    );
+    const input = getFreezoneComposerTextbox();
+    act(() => input.focus());
+    // 真实浏览器走 execCommand("insertHTML") 以进入撤销栈（见 e2e/plain-text-paste.e2e.ts）；
+    // jsdom 没有编辑命令，这里模拟它不可用，验证退回直接改 DOM 的路径。
+    vi.mocked(document.execCommand).mockReturnValueOnce(false);
+    fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/plain"
+            ? "统一入口\r\n聚合模型 OpenRouter"
+            : '<span style="color:#000;background:#fff"><b>统一入口</b></span>',
+      },
+    });
+    expect(input.querySelector("[style], b, span:not([data-freezone-node-id])")).toBeNull();
+    expect(input.textContent).toBe("统一入口\n聚合模型 OpenRouter");
+    fireEvent.click(screen.getByLabelText("发送"));
+    await waitFor(() => expect(superChatMocks.send).toHaveBeenCalledTimes(1));
+    expect((superChatMocks.send.mock.calls[0] as unknown as [string])[0]).toBe("统一入口\n聚合模型 OpenRouter");
+  });
+
+  it("extracts plain text from an HTML-only clipboard and leaves image-only pastes alone (#1016)", () => {
+    render(
+      <SuperChatPanel variant="freezone" canvasId="canvas-a" currentCanvasSelection={[]}
+        currentCanvasOntologyContext={buildCanvasOntologyContext([], [], { canvasId: "canvas-a", selectedNodeIds: [] })}
+        pendingAttachments={[]} />,
+    );
+    const input = getFreezoneComposerTextbox();
+    act(() => input.focus());
+    vi.mocked(document.execCommand).mockReturnValueOnce(false);
+    const htmlOnly = fireEvent.paste(input, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? '<p style="color:#000;background:#fff">第一行</p><p>第二<b>行</b><br>第三行</p><style>p{}</style>'
+            : "",
+      },
+    });
+    expect(htmlOnly).toBe(false);
+    expect(input.querySelector("[style], b, p, span:not([data-freezone-node-id])")).toBeNull();
+    expect(input.textContent).toBe("第一行\n第二行\n第三行");
+
+    const imageOnly = fireEvent.paste(input, { clipboardData: { getData: () => "" } });
+    expect(imageOnly).toBe(true);
+  });
+
+  it("keeps a trailing newline that belongs to text, but drops the one a trailing block adds", () => {
+    const editor = document.createElement("div");
+    editor.append("A\n");
+    expect(serializeFreezoneSkillEditor(editor)).toBe("A\n");
+    editor.innerHTML = "A<div>B</div>";
+    expect(serializeFreezoneSkillEditor(editor)).toBe("AB");
+    editor.innerHTML = "A<br>";
+    expect(serializeFreezoneSkillEditor(editor)).toBe("A");
+  });
+
   it("reads the latest canvas coordinates only when sending a whole-canvas request", async () => {
     useCanvasStore.getState().setCanvasData([{
       id: "moved-shot",
@@ -438,6 +500,44 @@ describe("SuperChatPanel Freezone selection attachment state", () => {
     expect(canvasNodeReferenceAttachmentNodes(attachments[0])).toEqual(expect.arrayContaining([
       expect.objectContaining({ nodeId: node.id }),
     ]));
+  });
+
+  it("keeps the video generation draft editable and sends its node reference with the request", async () => {
+    const node = {
+      id: "video-node-1",
+      type: "videoNode",
+      position: { x: 0, y: 0 },
+      data: { displayName: "雨夜", prompt: "长镜头跟拍雨中的出租车" },
+    } as CanvasNode;
+    useCanvasStore.getState().setCanvasData([node], []);
+    const props = { variant: "freezone", canvasId: "canvas-a", workflowStatusEnabled: false } as const;
+    const view = render(<SuperChatPanel {...props} />);
+    setFreezoneComposerText(getFreezoneComposerTextbox(), "请保持 16:9。");
+
+    const mention = insertFreezoneNodeMention("", node.id, node.data.displayName!).trimEnd();
+    const draft = zhT("node.videoNode.askAgentDraft", { node: mention });
+    view.rerender(
+      <SuperChatPanel
+        {...props}
+        pendingExternalSubmit={{ id: "video-generation:1", text: draft, mode: "draft" }}
+      />,
+    );
+
+    const input = getFreezoneComposerTextbox();
+    expect(input).toHaveFocus();
+    expect(input).toHaveTextContent("请保持 16:9。");
+    expect(input.querySelector("[data-freezone-node-id]")).toHaveAttribute("data-freezone-node-id", node.id);
+    expect(superChatMocks.send).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(superChatMocks.send).toHaveBeenCalledTimes(1));
+    const [text, attachments] = superChatMocks.send.mock.calls[0] as unknown as [string, ChatAttachment[]];
+    expect(text).toContain("请在 [雨夜] 生成视频。");
+    const reference = attachments.find(isCanvasNodeReferenceAttachment);
+    expect(reference).toBeDefined();
+    expect(JSON.parse(reference!.content ?? "{}").nodes).toEqual([
+      expect.objectContaining({ node_id: node.id, text_content: node.data.prompt }),
+    ]);
   });
 
   it("opens message search with focus, filters messages and clears it with Escape", () => {

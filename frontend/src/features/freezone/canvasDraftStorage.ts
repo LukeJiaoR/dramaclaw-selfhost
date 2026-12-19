@@ -56,42 +56,47 @@ function draftStorageKey(project: string, canvasId: string): string {
   return `${CANVAS_DRAFT_PREFIX}${encodeURIComponent(project)}:${encodeURIComponent(canvasId)}`;
 }
 
-function stableCanvasShape(
-  nodes: CanvasNode[],
-  edges: CanvasEdge[],
-  metadata: Record<string, unknown> | null,
-): unknown {
-  return {
-    nodes: nodes.map((node) => ({
-      id: node.id,
-      type: node.type,
-      position: node.position,
-      width: node.width,
-      height: node.height,
-      style: node.style,
-      parentId: node.parentId,
-      extent: node.extent,
-      data: node.data,
-    })),
-    edges: edges.map((edge) => ({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      sourceHandle: edge.sourceHandle,
-      targetHandle: edge.targetHandle,
-      type: edge.type,
-      data: edge.data,
-    })),
-    metadata: metadata ?? null,
+function draftEntrySignature<T extends object>(content: (entry: T) => object): (entry: T) => string {
+  const cache = new WeakMap<T, string>();
+  return (entry) => {
+    const cached = cache.get(entry);
+    if (cached !== undefined) return cached;
+    const signature = stableStringify(content(entry));
+    cache.set(entry, signature);
+    return signature;
   };
 }
+
+const draftNodeSignature = draftEntrySignature((node: CanvasNode) => ({
+  id: node.id,
+  type: node.type,
+  position: node.position,
+  width: node.width,
+  height: node.height,
+  style: node.style,
+  parentId: node.parentId,
+  extent: node.extent,
+  data: node.data,
+}));
+
+const draftEdgeSignature = draftEntrySignature((edge: CanvasEdge) => ({
+  id: edge.id,
+  source: edge.source,
+  target: edge.target,
+  sourceHandle: edge.sourceHandle,
+  targetHandle: edge.targetHandle,
+  type: edge.type,
+  data: edge.data,
+}));
 
 export function canvasDraftSignature(
   nodes: CanvasNode[],
   edges: CanvasEdge[],
   metadata: Record<string, unknown> | null,
 ): string {
-  return stableStringify(stableCanvasShape(nodes, edges, metadata));
+  // Preserve the version-one JSON exactly while reusing unchanged graph entries
+  // across draft writes, saves and their acknowledgements.
+  return `{"edges":[${edges.map(draftEdgeSignature).join(",")}],"metadata":${stableStringify(metadata ?? null)},"nodes":[${nodes.map(draftNodeSignature).join(",")}]}`;
 }
 
 function stableStringify(value: unknown): string {
@@ -229,6 +234,11 @@ export function writeCanvasDraft(
     signature: canvasDraftSignature(input.nodes, input.edges, input.metadata),
   };
   const key = draftStorageKey(project, canvasId);
+  // If the signature alone exceeds the budget, serializing the draft cannot help.
+  if (draft.signature.length > CANVAS_DRAFT_MAX_BYTES) {
+    clearCanvasDraft(project, canvasId);
+    return false;
+  }
   try {
     const withoutHistory = JSON.stringify(draft);
     if (withoutHistory.length <= CANVAS_DRAFT_MAX_BYTES) {

@@ -291,6 +291,7 @@ def _apply_appearance(character: Any, appearance: Any, voice_for: Callable) -> N
     character.age_group = appearance.age_group
     character.body_type = appearance.body_type
     character.face_prompt = appearance.face_prompt
+    character.voice_prompt = appearance.voice_prompt
     character.fish_voice_id = voice_for(appearance.age_group, character.gender)
 
 
@@ -318,6 +319,8 @@ async def _repair_missing_appearances(
         updates: dict[str, Any] = {}
         if not str(existing.face_prompt or "").strip():
             updates["face_prompt"] = appearance.face_prompt
+        if not str(existing.voice_prompt or "").strip() and appearance.voice_prompt:
+            updates["voice_prompt"] = appearance.voice_prompt
         if not str(existing.role or "").strip() and appearance.role:
             updates["role"] = appearance.role
         if not str(existing.body_type or "").strip() and appearance.body_type:

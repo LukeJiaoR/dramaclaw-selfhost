@@ -31,7 +31,7 @@ export const NODE_TEXT_CONTROL_TRIGGER_CLASS =
 export const NODE_TEXT_CONTROL_ICON_CLASS = 'h-3.5 w-3.5 text-text-muted/90';
 
 export const NODE_CONTEXT_CONTROL_TRIGGER_CLASS =
-  'nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 text-[11px] font-medium text-text-dark transition-colors hover:border-white/20 hover:bg-white/[0.07]';
+  'nodrag inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-[var(--ui-border-soft)] bg-text-dark/[0.04] px-2 text-xs font-medium text-text-dark transition-colors hover:border-[var(--ui-border-strong)] hover:bg-text-dark/[0.07]';
 
 export const NODE_REFERENCE_MEDIA_CHIP_CLASS =
   'group/refmedia relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-white/10 bg-white/[0.04] transition-colors hover:border-white/30';
@@ -56,7 +56,7 @@ export const NODE_INLINE_ICON_BUTTON_CLASS =
 export const NODE_INLINE_ICON_BUTTON_ACTIVE_CLASS = 'bg-white/[0.12] text-text-dark';
 
 export const NODE_FLOATING_PANEL_SURFACE_CLASS =
-  'canvas-node-transient-ui rounded-[10px] border border-white/[0.12] bg-[#282828]/96 shadow-[0_14px_34px_rgba(0,0,0,0.42)] backdrop-blur-md';
+  'canvas-node-transient-ui rounded-[var(--ui-radius-xl)] border border-[var(--ui-border-strong)] bg-[var(--ui-surface-modal)] text-text-dark shadow-[var(--ui-shadow-panel)]';
 
 export const NODE_COUNT_POPOVER_CLASS =
   `nodrag nowheel absolute bottom-full right-0 z-50 mb-2 w-[88px] overflow-hidden p-1 ${NODE_FLOATING_PANEL_SURFACE_CLASS}`;
@@ -66,6 +66,6 @@ export const NODE_CREDIT_PILL_FLAT_CLASS = 'rounded-none bg-transparent px-0';
 export const NODE_GENERATE_BUTTON_BASE_CLASS =
   'nodrag inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors';
 
-export const NODE_GENERATE_BUTTON_ENABLED_CLASS = 'bg-white text-bg-dark hover:bg-white/90';
+export const NODE_GENERATE_BUTTON_ENABLED_CLASS = 'bg-text-dark text-bg-dark hover:bg-text-dark/90';
 
-export const NODE_GENERATE_BUTTON_DISABLED_CLASS = 'cursor-not-allowed bg-white/5 text-text-muted/40';
+export const NODE_GENERATE_BUTTON_DISABLED_CLASS = 'cursor-not-allowed bg-text-dark/[0.07] text-text-dark/40';

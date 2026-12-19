@@ -3,6 +3,7 @@ import {
   isStoryGroupNode,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
+import { canvasNodesById } from '../core/graphLookup';
 
 /**
  * 该节点是否为「故事片段」:父组是故事组(storyGroup)的视频节点。
@@ -14,8 +15,9 @@ export function isNodeStoryClip(
   nodeId: string | null | undefined,
 ): boolean {
   if (!nodeId) return false;
-  const self = nodes.find((n) => n.id === nodeId);
+  const byId = canvasNodesById(nodes);
+  const self = byId.get(nodeId);
   if (!self || self.type !== CANVAS_NODE_TYPES.video || !self.parentId) return false;
-  const parent = nodes.find((n) => n.id === self.parentId);
+  const parent = byId.get(self.parentId);
   return isStoryGroupNode(parent);
 }

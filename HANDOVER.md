@@ -1,22 +1,18 @@
 # DramaClaw Selfhost Handover
 
-更新时间：2026-08-18（Asia/Shanghai）
+启动说明更新于 2026-12-12（Asia/Singapore）。第 4 至 8 节记录 2026-08-18 的旧架构。
 
 ## 1. 当前结论
 
-该工作区是 DramaClaw 的独立 selfhost 分支，已经包含可视化、可插拔的
-Provider Hub，以及 AI 声线设计和人物声线提示词生成能力。代码已推送到公开仓库，
-本地服务当前健康运行。创建本文档前，代码工作区无其他未提交修改。
-
-项目不再嵌套在“视频生成管线”父仓库中。旧的独立
-`DramaClawProviderHub` 目录已经停用并移入 macOS 废纸篓。
+本机使用源码版、内置模型直连和 Codex。项目与模型设置在 `state/local`，生成文件在
+`output/local`。旧 Docker 卷已保留，迁移后的项目只在本机数据目录中继续更新。
 
 ## 2. 仓库与远程
 
 - 本地路径：`/Users/luke/WorkSpace/dramaclaw-selfhost`
 - 公开仓库：<https://github.com/LukeJiaoR/dramaclaw-selfhost>
 - 当前分支：`main`
-- 当前提交：`664668d feat: add pluggable selfhost provider and AI voice workflows`
+- 旧版交接时的提交：`664668d feat: add pluggable selfhost provider and AI voice workflows`
 - `origin`：`git@github.com:LukeJiaoR/dramaclaw-selfhost.git`
 - `upstream`：`https://github.com/dramaclaw/dramaclaw.git`
 
@@ -33,34 +29,16 @@ gh api user --jq .login
 
 两者应指向 `LukeJiaoR`。不要使用 `gh auth switch`。
 
-## 3. 当前运行服务
+## 3. 本机启动
 
-| 服务 | 地址 | Compose 项目 | 当前状态 |
-| --- | --- | --- | --- |
-| DramaClaw Web | `http://localhost:19080` | `dramaclaw` | 运行中 |
-| DramaClaw API | `http://localhost:19780` | `dramaclaw` | healthy |
-| Provider Hub | `http://localhost:18001` | `dramaclawproviderhub` | healthy |
-| NewAPI | `http://localhost:13000` | `dramaclaw` | healthy |
+在仓库根目录执行 `./scripts/start-ce.sh`，浏览器打开 <http://127.0.0.1:5173>。
+再次执行可查看已运行实例。API 使用 8780 端口。运行 `./scripts/start-ce.sh --stop`
+可停止这两个进程。无需单独启动 Provider Hub、New API 或另一套前后端。
 
-DramaClaw 当前由以下命令启动，固定 `-p dramaclaw` 是为了继续复用原数据卷：
+本机私有 `.env` 用 `DRAMACLAW_LOCAL_CE_ROOT` 固定数据目录。旧版 Compose
+项目 `dramaclaw` 的数据卷与本机目录分开保存。请保留原卷和备份。详见 [SELFHOST.md](SELFHOST.md)。
 
-```bash
-cd /Users/luke/WorkSpace/dramaclaw-selfhost
-docker compose -p dramaclaw \
-  -f docker-compose.selfhosted.yml \
-  -f docker-compose.yml up -d
-```
-
-Provider Hub 从仓库内置目录运行：
-
-```bash
-cd /Users/luke/WorkSpace/dramaclaw-selfhost/provider-hub
-docker compose -p dramaclawproviderhub up -d --build
-```
-
-停止服务时不要添加 `-v`，否则会删除持久化数据卷。
-
-## 4. 架构与调用链
+## 4. 历史架构与调用链
 
 Provider Hub 是独立的适配层，DramaClaw 只依赖稳定的 OpenAI 兼容入口：
 
@@ -200,12 +178,8 @@ uv sync --extra dev
 uv run pytest -q
 ```
 
-## 9. 已知现状与后续建议
+## 9. 维护建议
 
-- 图片、文本与视觉理解已默认绕过 NewAPI，但当前 DramaClaw 启动方式仍保留
-  `newapi` 容器，用于视频、音频和历史自定义配置兼容。不要删除 NewAPI 或其数据卷。
-- 下一步适合增加一个正式的根级 Provider Hub Compose profile/override，将 Web、API 和
-  Provider Hub 统一编排，并逐步淘汰当前同时叠加两个 Compose 文件的启动方式。
 - 同步官方更新时先 `git fetch upstream`，在单独分支合并或 rebase，并重点检查
   Provider 配置、SQLite schema、人物提取结构和前端声线面板冲突。
 - `provider-hub/.env`、数据库、浏览器产物、生成输出和本地模型不得提交。
@@ -217,15 +191,9 @@ uv run pytest -q
 cd /Users/luke/WorkSpace/dramaclaw-selfhost
 git status --short --branch
 git remote -v
-docker ps --format '{{.Names}}\t{{.Status}}\t{{.Ports}}' \
-  | rg 'dramaclaw|provider-hub'
-curl -fsS http://127.0.0.1:19780/healthz
-curl -fsS http://127.0.0.1:18001/healthz
+./scripts/start-ce.sh --status
+curl -fsS http://127.0.0.1:8780/healthz
+curl -fsS http://127.0.0.1:5173/api/v1/config >/dev/null
 ```
 
-预期 `main` 与 `origin/main` 一致，API 和 Provider Hub 为 healthy，且 Provider Hub
-容器的 Compose working directory 是：
-
-```text
-/Users/luke/WorkSpace/dramaclaw-selfhost/provider-hub
-```
+如果地址或数据目录与预期不一致，检查已运行的实例和仓库根目录的 `.env`。

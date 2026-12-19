@@ -127,9 +127,9 @@ function makeData(
   };
 }
 
-function renderNode(data: BeatContextNodeData = makeData()) {
+function renderNode(data: BeatContextNodeData = makeData(), open = true) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <BeatContextNode
         id="context_beat"
@@ -147,7 +147,22 @@ function renderNode(data: BeatContextNodeData = makeData()) {
       />
     </QueryClientProvider>,
   );
+  if (open) fireEvent.click(view.getByRole("button", { name: "查看详情" }));
+  return view;
 }
+
+it("keeps a compact preview and the source handle until details are requested", async () => {
+  const view = renderNode(makeData(), false);
+  const preview = view.container.querySelector('[data-slot="node-summary"]');
+  expect(preview).toHaveTextContent("全景镜头，兰州拉面馆内。");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  const handle = screen.getByTestId("handle-source-source");
+  fireEvent.doubleClick(preview!);
+  expect(await screen.findByRole("textbox")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "收起" }));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByTestId("handle-source-source")).toBe(handle);
+});
 
 beforeEach(() => {
   updateBeat.mockClear();
@@ -313,7 +328,7 @@ describe("BeatContextNode", () => {
       }),
     );
 
-    expect(screen.getByText("自定义镜头上下文")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "自定义镜头上下文" })).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "同步到主线" }),
     ).not.toBeInTheDocument();
@@ -911,6 +926,52 @@ describe("BeatContextNode", () => {
     expect(useCanvasStore.getState().edges).toEqual(retainedEdges);
     expect(useCanvasStore.getState().nodes).toHaveLength(3);
   });
+
+  it.each(["runtime", "fallback"] as const)(
+    "keeps a previz scene saved while mainline restore is in flight (%s)",
+    async (mode) => {
+      const user = userEvent.setup();
+      setFreezoneCanvasMetadata({ preset: { scope: "beat", episode: 1, beat: 3, primary_slot: "render" } });
+      const data = makeData();
+      const context = { id: "context_beat", type: CANVAS_NODE_TYPES.beatContext, position: { x: 0, y: 0 }, data };
+      // 新建的预演台：`scene` 还是建节点时的初值 null。
+      const previz = {
+        id: "user_previz", type: CANVAS_NODE_TYPES.previz, position: { x: 600, y: 0 },
+        data: { displayName: "预演台", scene: null },
+      };
+      useCanvasStore.getState().setCanvasData([context, previz], []);
+      const savedScene = { version: 1, objects: [], cameras: [{ id: "cam_1" }] };
+      if (mode === "runtime") {
+        unregisterCanvasRuntime = registerFreezoneCanvasRuntime(
+          "demo", "default",
+          (remote, merge) => {
+            const live = useCanvasStore.getState();
+            const next = merge!(
+              (remote.nodes ?? []) as never, (remote.edges ?? []) as never, live.nodes, live.edges,
+            );
+            useCanvasStore.getState().setCanvasData(next.nodes, next.edges);
+            return true;
+          },
+          async () => true,
+        );
+      }
+      // 读基线那一刻（本地快照已经抓过了），编辑器自动保存把场景写进节点。
+      getFreezoneCanvas.mockImplementationOnce(async () => {
+        useCanvasStore.getState().updateNodeData("user_previz", { scene: savedScene });
+        return { nodes: [], edges: [], revision: 7 };
+      });
+      getFreezoneCanvas.mockResolvedValueOnce({ nodes: [context], edges: [], revision: 8 });
+
+      renderNode(data);
+      await user.click(screen.getByRole("button", { name: "同步到主线" }));
+      await waitFor(() => {
+        expect(getFreezoneCanvas).toHaveBeenCalledTimes(2);
+        expect(screen.getByRole("button", { name: "同步到主线" })).toBeEnabled();
+      });
+      const kept = useCanvasStore.getState().nodes.find((node) => node.id === "user_previz");
+      expect(kept?.data).toMatchObject({ scene: savedScene });
+    },
+  );
 
   it("saves identity selection locally and restores the backend preset only after manual sync", async () => {
     const user = userEvent.setup();

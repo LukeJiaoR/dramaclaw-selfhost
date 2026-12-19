@@ -689,7 +689,18 @@ async def generate_scene_reference_image(
     )
     trace: dict[str, str] = {}
 
-    if provider in {"openai", "provider_hub"}:
+    from novelvideo.model_providers.config import image_config
+
+    direct = image_config(model or "") if organization_egress is None else None
+    if direct:
+        provider = "openai"
+        selected_model = direct["model"]
+        image_bytes, _text, error = await _call_openai_image_api(
+            api_key=direct["api_key"], base_url=direct["base_url"], model=selected_model,
+            prompt=prompt, reference_images=references or None,
+            image_config=_scene_image_config(selected_model),
+        )
+    elif provider in {"openai", "provider_hub"}:
         api_key = (
             PROVIDER_HUB_API_KEY or "provider-hub-local"
             if provider == "provider_hub"

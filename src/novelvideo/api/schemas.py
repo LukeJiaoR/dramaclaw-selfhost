@@ -14,6 +14,7 @@ from novelvideo.models import SceneRef
 from novelvideo.director_world.blockout.prompts import MAX_DESCRIPTION_CHARS
 from novelvideo.freezone.asset_copy import MAX_SOURCE_URL_LENGTH, MAX_SOURCES_PER_REQUEST
 from novelvideo.freezone.slots import PushTarget
+from novelvideo.video_backend import DEFAULT_MAINLINE_VIDEO_BACKEND
 
 ProjectStatus = Literal["active", "archived", "deleted"]
 ProjectStatusFilter = Literal["all", "active", "archived", "deleted", "visible"]
@@ -242,7 +243,7 @@ class GlobalOptimizeRequest(BaseModel):
 
 class VideoGenerateRequest(BaseModel):
     resolution: str = "720x1280"
-    video_backend: str = "newapi_seedance-1.0-pro-fast"
+    video_backend: str = DEFAULT_MAINLINE_VIDEO_BACKEND
     use_director_render: bool = False
 
 
@@ -366,7 +367,7 @@ class InsertManualShotRequest(BaseModel):
 
 class SingleVideoRequest(BaseModel):
     resolution: str = "720x1280"
-    video_backend: str = "newapi_seedance-1.0-pro-fast"
+    video_backend: str = DEFAULT_MAINLINE_VIDEO_BACKEND
     use_director_render: bool = False
     seedance2_config_json: Optional[str] = None
     mode: Optional[str] = None
@@ -1841,6 +1842,7 @@ class FreezoneAudioVoiceRef(BaseModel):
 class FreezoneAudioSpeechRequest(FreezoneWorkflowMediaLink):
     """Freezone 音频节点：文本生成语音请求。"""
 
+    clone_model_id: str | None = Field(default=None, min_length=1, max_length=256)
     speech_mode: Literal["preset", "clone"] = Field(
         default="clone",
         description=(
@@ -2324,9 +2326,12 @@ class FreezoneStageAssetAcceptedResponse(BaseModel):
     data: FreezoneStageAssetAcceptedData
 
 
+CanvasLocale = Literal["zh", "en", "vi", "pt", "my", "ko"]
+
+
 class AgentCanvasCommandsRequest(BaseModel):
     envelopes: list[dict] = Field(min_length=1, max_length=20)
-    locale: Optional[Literal["zh", "en", "vi", "pt"]] = None
+    locale: CanvasLocale | None = None
 
 
 class CanvasConfirmationRequest(BaseModel):
@@ -2359,7 +2364,7 @@ class CanvasCreateOrigin(BaseModel):
 class CanvasCreateRequest(BaseModel):
     name: str = Field(max_length=100)
     request_id: str = Field(min_length=1, max_length=128)
-    locale: Optional[Literal["zh", "en", "vi", "pt"]] = None
+    locale: CanvasLocale | None = None
     origin: Optional[CanvasCreateOrigin] = None
 
 

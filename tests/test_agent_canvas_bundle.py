@@ -136,12 +136,13 @@ async def test_real_bundle_saves_structural_batch_and_reads_host_context(executo
     assert result["receipt"]["message"] == (
         "Canvas command finished; see canvas_apply_status for the outcome."
     )
-    assert result["receipt"]["applied_count"] == 5
+    # An explicit layout takes precedence over implicit workflow grouping.
+    assert result["receipt"]["applied_count"] == 4
     assert result["revision"] == 2
     assert len(saved_bodies) == 1 and saved_bodies[0].save_source == "agent_patch"
     saved = canvas_store.read_canvas(root, "default")
     assert saved["save_source"] == "agent_patch"
-    assert len([node for node in saved["nodes"] if node["type"] != "groupNode"]) == 2
+    assert len(saved["nodes"]) == 2
     assert len(saved["edges"]) == 1
     first = next(node["id"] for node in saved["nodes"] if node["type"] == "textAnnotationNode")
     second = next(node["id"] for node in saved["nodes"] if node["type"] == "audioNode")
@@ -180,13 +181,10 @@ async def test_real_bundle_saves_structural_batch_and_reads_host_context(executo
     assert answer["responses"][3]["data"]["options"]
 
 
-@pytest.mark.parametrize("envelope_fields,spacing", [
-    ({"external_mcp_command": True}, 520),
-    ({}, 368),
+@pytest.mark.parametrize("envelope_fields", [
+    {"external_mcp_command": True}, {},
 ], ids=["external-mcp", "unmarked"])
-async def test_real_bundle_horizontal_layout_preserves_external_mcp_geometry(
-    executor, envelope_fields, spacing,
-):
+async def test_real_bundle_horizontal_layout_uses_shared_card_geometry(executor, envelope_fields):
     _, apply, _, root = executor
     created = await apply([
         {"type": "create_node", "node_type": "textAnnotationNode",
@@ -204,8 +202,30 @@ async def test_real_bundle_horizontal_layout_preserves_external_mcp_geometry(
     saved = canvas_store.read_canvas(root, "default")
     positions = [node["position"] for node in saved["nodes"] if node["id"] in node_ids]
     xs = sorted(position["x"] for position in positions)
+    spacing = 440 + 64  # Unmeasured text width and shared column gap, as in the browser.
     assert xs == [xs[0] + index * spacing for index in range(3)]
     assert len({position["y"] for position in positions}) == 1
+
+
+async def test_real_bundle_auto_grid_can_be_reordered_into_three_columns(executor):
+    _, apply, _, root = executor
+    created = await apply([
+        {"type": "create_node", "node_type": "textAnnotationNode", "data": {"content": str(i)}}
+        for i in range(6)
+    ])
+    assert created["status"] == "applied", created
+    before = canvas_store.read_canvas(root, "default")
+    assert len({node["position"]["x"] for node in before["nodes"]}) == 2
+    ids = [node["id"] for node in reversed(before["nodes"])]
+    result = await apply([{
+        "type": "layout_nodes", "node_ids": ids, "mode": "grid", "columns": 3, "focus": False,
+    }])
+    assert result["status"] == "applied", result
+    saved = canvas_store.read_canvas(root, "default")
+    positions = {node["id"]: node["position"] for node in saved["nodes"]}
+    a, b, c, d, e, f = [positions[node_id] for node_id in ids]
+    assert a["x"] == d["x"] < b["x"] == e["x"] < c["x"] == f["x"]
+    assert a["y"] == b["y"] == c["y"] < d["y"] == e["y"] == f["y"]
 
 
 async def test_real_bundle_defers_host_batch_without_saving(executor):

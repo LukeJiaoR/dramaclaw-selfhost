@@ -21,6 +21,7 @@ import { canvasNodesById } from '@/features/canvas/core/graphLookup';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { useCanvasEdgeDragOffset } from '../application/canvasDragPreview';
 import { buildOrthogonalRoute } from './edgeRouting';
 
 function recordValue(value: unknown): Record<string, unknown> {
@@ -63,16 +64,23 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
     source,
     target,
     selected,
-    sourceX,
-    sourceY,
+    sourceX: baseSourceX,
+    sourceY: baseSourceY,
     sourcePosition,
-    targetX,
-    targetY,
+    targetX: baseTargetX,
+    targetY: baseTargetY,
     targetPosition,
     markerEnd,
     style,
     data,
   } = props;
+  const offset = useCanvasEdgeDragOffset(source, target);
+  const sourceOffset = offset?.id === source ? offset : undefined;
+  const targetOffset = offset?.id === target ? offset : undefined;
+  const sourceX = baseSourceX + (sourceOffset?.x ?? 0);
+  const sourceY = baseSourceY + (sourceOffset?.y ?? 0);
+  const targetX = baseTargetX + (targetOffset?.x ?? 0);
+  const targetY = baseTargetY + (targetOffset?.y ?? 0);
   const { t } = useTranslation();
   const deleteEdge = useCanvasStore((state) => state.deleteEdge);
   const selectedNodeId = useCanvasStore((state) => state.selectedNodeId);
@@ -222,11 +230,11 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
   // 处理中的连线始终保持自己的 accent 高亮样式，不参与选中态调光。
   // hover/选中相连连线轻微点亮；常态灰色半透明；选中后无关连线再压暗一档；
   // 减弱的参考线无交互时恒定压暗，不再隐藏。
-  const highlightStroke = 'rgba(205, 209, 216, 0.64)';
-  const bindingStroke = 'rgba(34,211,238,0.66)';
-  const bindingHighlightStroke = 'rgba(172, 226, 236, 0.72)';
-  const baseStroke = 'rgba(176, 176, 183, 0.45)';
-  const dimStroke = 'rgba(176, 176, 183, 0.22)';
+  const highlightStroke = 'rgb(var(--accent-rgb) / 0.82)';
+  const bindingStroke = 'rgb(var(--accent-rgb) / 0.36)';
+  const bindingHighlightStroke = 'rgb(var(--accent-rgb))';
+  const baseStroke = 'rgb(var(--text-rgb) / 0.32)';
+  const dimStroke = 'rgb(var(--text-rgb) / 0.16)';
   const edgeIsActive = isConnectedToSelected || selected || isHovered;
   const resolvedStroke = isProcessingEdge
     ? processingStroke
@@ -238,8 +246,7 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
   const resolvedStrokeWidth = referenceDimmed && !isProcessingEdge && !edgeIsActive
     ? 1.2
     : baseStrokeWidth;
-  const shouldShowDataFlow =
-    !isProcessingEdge && (isHovered || selected || isConnectedToSelected);
+  const shouldShowDataFlow = !isProcessingEdge && (isHovered || selected);
   const flowPathId = `canvas-data-flow-path-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const flowGradientId = `canvas-data-flow-gradient-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
   const flowGlowId = `canvas-data-flow-glow-${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -264,6 +271,7 @@ export const DisconnectableEdge = memo(function DisconnectableEdge(props: EdgePr
       <BaseEdge
         id={id}
         path={edgePath}
+        interactionWidth={isProcessingEdge ? undefined : 0}
         markerEnd={markerEnd}
         style={{
           ...style,

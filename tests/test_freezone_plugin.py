@@ -407,6 +407,46 @@ def test_in_product_codex_turn_still_requires_workflow_result_operation(monkeypa
     assert result["next_action"] == "begin_workflow_result_generation"
 
 
+@pytest.mark.parametrize("tool", ["freezone_prepare_workflow_draft", "freezone_prepare_workflow_plan_draft"])
+def test_hosted_workflow_requests_identify_each_tool_attempt(monkeypatch, tool):
+    from uuid import UUID
+
+    plugin = _load_plugin_module()
+    monkeypatch.setenv("DRAMACLAW_TURN_ID", "turn-runtime")
+    monkeypatch.setenv("DRAMACLAW_EXTERNAL_MCP", "1")
+    monkeypatch.setattr(plugin, "_available", lambda: True)
+    operation_id = "agent_product_" + "0" * 32
+    plan = {"schema_version": "freezone_workflow_plan.v1", "skill": {"id": "video-ad"}}
+    intent = {"skill_id": "video-ad", "user_goal": "广告"}
+    compiled = {"ok": True, "skill_id": "video-ad", "plan": plan}
+    monkeypatch.setattr(plugin, "validate_agent_workflow_plan", lambda _: copy.deepcopy(compiled))
+    monkeypatch.setattr(plugin, "compile_workflow_intent", lambda _: copy.deepcopy(compiled))
+    monkeypatch.setattr(
+        plugin, "_workflow_runtime_preflight", lambda *_args, **_kwargs: {"blockers": []}
+    )
+    submissions = []
+
+    def request(method, path, *, body=None):
+        if method == "GET":
+            return {"ok": True, "data": {"product_kind": "workflow_result", "canvas_id": "c"}}
+        assert method == "POST"
+        assert path.endswith("/workflow-drafts")
+        submissions.append(body)
+        return {"ok": False, "status": "test_stop"}
+
+    monkeypatch.setattr(plugin, "_request", request)
+    handler = next(handler for name, _, handler in plugin.TOOLS if name == tool)
+    args = {"operation_id": operation_id, "project_id": "p", "canvas_id": "c"}
+    args.update({"plan": plan} if tool.endswith("plan_draft") else {"intent": intent})
+    handler(args)
+    handler(args)
+
+    first, second = submissions
+    assert first["operation_id"] == second["operation_id"] == operation_id
+    assert first["workflow_attempt"]["turn_id"] == second["workflow_attempt"]["turn_id"] == "turn-runtime"
+    assert UUID(hex=first["workflow_attempt"]["id"]) != UUID(hex=second["workflow_attempt"]["id"])
+
+
 # What an external MCP host without a product chat turn is told about when to
 # create a canvas and which path builds a generation request. In-product hosts
 # (a chat turn, or no external MCP flag) must keep seeing exactly these texts.
@@ -907,6 +947,7 @@ def _install_workflow_draft_api(monkeypatch, plugin, project_dir: Path) -> None:
         finish_workflow_draft_confirmation,
         patch_workflow_draft,
         read_workflow_draft,
+        workflow_draft_revision_conflict_pending,
     )
 
     monkeypatch.setenv("DRAMACLAW_PROJECT_ID", "project-a")
@@ -927,9 +968,17 @@ def _install_workflow_draft_api(monkeypatch, plugin, project_dir: Path) -> None:
                     "allowed": True,
                 },
             }
+        parts = path.strip("/").split("/")
+        if method == "GET" and path.endswith("/workflow-draft-revision-conflict"):
+            pending = workflow_draft_revision_conflict_pending(
+                project_dir=project_dir, canvas_id=parts[4],
+            )
+            return {
+                "ok": True,
+                "data": {"confirmation_required": pending is not None, **(pending or {})},
+            }
         if "/workflow-drafts" not in path:
             raise AssertionError(path)
-        parts = path.strip("/").split("/")
         project_id = parts[1]
         canvas_id = parts[4]
         draft_id = parts[6] if len(parts) > 6 else ""
@@ -1990,7 +2039,7 @@ def test_external_canvas_write_resolves_recommended_model_from_live_catalog(
     )
     monkeypatch.setattr(plugin, "_request", lambda *_args, **_kwargs: {
         "ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["1K", "2K"],
             "qualityOptions": ["high"],
         }],
@@ -2014,7 +2063,7 @@ def test_external_canvas_write_resolves_recommended_model_from_live_catalog(
     )
 
     assert result == "dispatched"
-    assert captured["commands"][0]["data"]["model"] == "LingShan-G2"
+    assert captured["commands"][0]["data"]["model"] == "DC-image"
     assert captured["commands"][0]["data"]["size"] == "1K"
 
 
@@ -2041,7 +2090,7 @@ def test_existing_media_node_update_resolves_recommendations_before_dispatch(mon
     monkeypatch.setattr(
         plugin, "_request",
         lambda *_args, **_kwargs: {"ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["21:9"], "resolutionOptions": ["3K"],
             "qualityOptions": ["high"],
         }]},
@@ -2058,7 +2107,7 @@ def test_existing_media_node_update_resolves_recommendations_before_dispatch(mon
 
     assert result == "dispatched"
     update = captured["commands"][0]["data"]
-    assert update["model"] == "LingShan-G2"
+    assert update["model"] == "DC-image"
     assert update["size"] == "3K"
     assert update["aspectRatio"] == "21:9"
     assert update["quality"] == "high"
@@ -2133,7 +2182,7 @@ def test_recommended_model_switch_replaces_stale_options_before_generation(monke
         },
     }
     catalog = {
-        "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+        "id": "DC-image", "aliases": ["provider_hub_image"],
         "ratioOptions": ["9:16"], "resolutionOptions": ["1K"],
         "qualityOptions": ["medium"],
     }
@@ -2176,7 +2225,7 @@ def test_recommended_model_switch_replaces_stale_options_before_generation(monke
 
     assert result["status"] == "confirmation_required"
     assert captured["commands"][0]["data"] == {
-        "model": "LingShan-G2", "aspectRatio": "9:16",
+        "model": "DC-image", "aspectRatio": "9:16",
         "size": "1K", "quality": "medium",
     }
 
@@ -2193,7 +2242,7 @@ def test_recommended_model_switch_rejects_incompatible_explicit_ratio(monkeypatc
     monkeypatch.setattr(
         plugin, "_request",
         lambda *_args, **_kwargs: {"ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["1K"],
         }]},
     )
@@ -2273,7 +2322,7 @@ def test_hermes_canvas_write_resolves_recommended_model(monkeypatch):
     )
     monkeypatch.setattr(plugin, "_request", lambda *_args, **_kwargs: {
         "ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["1K"],
             "qualityOptions": ["medium"],
         }],
@@ -2293,7 +2342,7 @@ def test_hermes_canvas_write_resolves_recommended_model(monkeypatch):
     )
 
     assert result == "dispatched"
-    assert captured["commands"][0]["data"]["model"] == "LingShan-G2"
+    assert captured["commands"][0]["data"]["model"] == "DC-image"
     assert captured["commands"][0]["data"]["quality"] == "medium"
 
 
@@ -3480,7 +3529,7 @@ def test_workflow_graph_can_run_validated_nodes_after_create():
     assert layout_command == {
         "type": "layout_nodes",
         "node_ids": ["brief", "image"],
-        "mode": "grid",
+        "mode": "auto",
     }
     assert built["commands"][-1] == {
         "type": "run_workflow",
@@ -4647,6 +4696,43 @@ def test_clarification_without_questions_and_without_card_is_still_rejected(monk
     })
     assert result["ok"] is False
     assert result["status"] == "questions_required"
+    assert "No card was shown" in result["agent_instruction"]
+
+
+@pytest.mark.parametrize("selector", [
+    {"context_key": "interactive_ad_intake:grill"},
+    {"title": "先定下互动广告方向"},
+    {"title": "Interactive ad direction"},
+    {"title": "Direção do anúncio interativo"},
+    {"title": "Quảng cáo tương tác"},
+])
+def test_interactive_ad_clarification_creates_answerable_card(clarification_inbox, selector):
+    plugin, bridge = clarification_inbox
+    args = {"project_id": "project-a", "canvas_id": "canvas-a", **selector}
+    name = "freezone_request_user_clarification"
+    schema = next(schema for tool, schema, _ in plugin.TOOLS if tool == name)
+    call = {**args, "workflow_expected_revision": 0, "questions": []}
+    Draft202012Validator(schema["parameters"]).validate(call)
+    result = _clarification_handler(plugin)(call)
+    pending = bridge.list_pending_bridge_messages(project_id="project-a", canvas_id="canvas-a")
+    assert len(pending) == 1
+    assert pending[0]["key"] == result["bridge_key"]
+    question, = pending[0]["event"]["questions"]
+    assert question["id"] == "ad_direction"
+    assert question["copy_template"] == "interactive_ad_direction"
+    assert question["options"] and question["allow_custom"]
+    assert _clarification_handler(plugin)(args)["bridge_key"] == result["bridge_key"]
+
+
+def test_bound_generation_clarification_still_rejects_zero_revision(clarification_inbox):
+    plugin, bridge = clarification_inbox
+    result = _clarification_handler(plugin)({
+        "project_id": "project-a", "canvas_id": "canvas-a",
+        "workflow_draft_id": "draft-a", "workflow_expected_revision": 0,
+        "generation_media_types": ["image"],
+    })
+    assert result["status"] == "workflow_draft_revision_required"
+    assert not bridge.list_pending_bridge_messages(project_id="project-a", canvas_id="canvas-a")
 
 
 def test_clarification_resume_outside_bound_scope_never_touches_the_bridge(monkeypatch):
@@ -5583,7 +5669,7 @@ def test_generation_clarification_recommendation_has_concrete_answers(monkeypatc
                         lambda _project, _canvas, event: captured.append(event) or "shown")
     monkeypatch.setattr(plugin, "_request", lambda *_args, **_kwargs: {
         "ok": True, "data": [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["2K", "1K"],
             "qualityOptions": ["medium"],
         }],
@@ -5595,7 +5681,7 @@ def test_generation_clarification_recommendation_has_concrete_answers(monkeypatc
     event = captured[0]
     assert event["allow_recommended"] is True
     assert event["recommended_answers"] == {
-        "image_model": {"option_ids": ["LingShan-G2"]},
+        "image_model": {"option_ids": ["DC-image"]},
         "image_aspect_ratio": {"option_ids": ["9:16"]},
         "image_resolution": {"option_ids": ["1K"]},
         "image_quality": {"option_ids": ["medium"]},
@@ -5615,7 +5701,7 @@ def test_generation_recommendation_uses_explicit_specs_and_keeps_delivery_separa
             "resolutionOptions": ["720P", "1080P"], "minDuration": 4,
             "maxDuration": 15, "supportsGenerateAudio": True,
         }] if "/video/models" in path else [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16", "16:9"],
             "resolutionOptions": ["1K"], "qualityOptions": ["medium"],
         }],
@@ -5787,7 +5873,7 @@ def test_generation_recommendation_shares_one_sided_ratio_for_image_video_card(m
             "resolutionOptions": ["720P", "1080P"], "minDuration": 4,
             "maxDuration": 15, "supportsGenerateAudio": True,
         }] if "/video/models" in path else [{
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": image_ratios,
             "resolutionOptions": ["1K"], "qualityOptions": ["medium"],
         }],
@@ -5938,7 +6024,7 @@ def test_use_recommended_ignores_stale_frontend_answer_for_explicit_audio(monkey
 _ISSUE_637_IMAGE_CATALOG = {
     "ok": True, "data": [
         {
-            "id": "LingShan-G2", "aliases": ["newapi_gpt_image2"],
+            "id": "DC-image", "aliases": ["provider_hub_image"],
             "ratioOptions": ["9:16"], "resolutionOptions": ["2K", "1K"],
             "qualityOptions": ["medium"],
         },
@@ -6020,7 +6106,7 @@ def test_generation_clarification_partial_card_recommends_from_confirmed_model(m
         "image_aspect_ratio", "image_variants_per_node",
     ]
     assert event["allow_recommended"] is True
-    # 16:9 comes from Other-Wide, not from the default LingShan-G2 entry.
+    # 16:9 comes from Other-Wide, not from the default DC-image entry.
     assert event["recommended_answers"] == {
         "image_aspect_ratio": {"option_ids": ["16:9"]},
         "image_variants_per_node": {"option_ids": ["1"]},
@@ -6057,12 +6143,12 @@ def test_generation_clarification_partial_card_recommends_for_alias_model(monkey
         "generation_required_choices": {
             "image": ["aspect_ratio", "resolution", "quality", "count"],
         },
-        "answers": {"image_model": {"option_ids": ["newapi_gpt_image2"]}},
+        "answers": {"image_model": {"option_ids": ["provider_hub_image"]}},
     })
 
     event = captured[0]
     assert event["allow_recommended"] is True
-    # Resolved from the LingShan-G2 entry the alias points at.
+    # Resolved from the DC-image entry the alias points at.
     assert event["recommended_answers"] == {
         "image_aspect_ratio": {"option_ids": ["9:16"]},
         "image_resolution": {"option_ids": ["1K"]},
@@ -6091,7 +6177,7 @@ def test_generation_clarification_partial_card_without_model_adds_model_question
     ]
     assert captured[0]["allow_recommended"] is True
     assert captured[0]["recommended_answers"]["image_model"] == {
-        "option_ids": ["LingShan-G2"]
+        "option_ids": ["DC-image"]
     }
 
 
@@ -6147,7 +6233,7 @@ def test_generation_clarification_canonical_questions_offer_recommendation(monke
     event = captured[0]
     assert event["allow_recommended"] is True
     assert event["recommended_answers"] == {
-        "image_model": {"option_ids": ["LingShan-G2"]},
+        "image_model": {"option_ids": ["DC-image"]},
         "image_resolution": {"option_ids": ["1K"]},
         "image_quality": {"option_ids": ["medium"]},
         "image_variants_per_node": {"option_ids": ["1"]},
@@ -6174,12 +6260,12 @@ def test_generation_clarification_recommended_action_returns_concrete_node_data(
     assert result["used_recommended"] is True
     assert result["answers"]["image_aspect_ratio"] == {"option_ids": ["9:16"]}
     assert result["generation_choices"] == {
-        "image_model": "LingShan-G2", "image_aspect_ratio": "9:16",
+        "image_model": "DC-image", "image_aspect_ratio": "9:16",
         "image_resolution": "1K", "image_quality": "medium",
         "image_variants_per_node": 1,
     }
     assert result["node_data"] == {"imageGenNode": {
-        "model": "LingShan-G2", "aspectRatio": "9:16", "size": "1K",
+        "model": "DC-image", "aspectRatio": "9:16", "size": "1K",
         "quality": "medium", "count": 1,
     }}
     assert "node_data.<node_type>" in result["agent_instruction"]
@@ -6302,7 +6388,7 @@ def test_generation_clarification_recommended_draft_writeback_uses_server_answer
     )
     assert error is None
     assert stored["intent"]["inputs"] == {
-        "image_model": "LingShan-G2", "image_aspect_ratio": "9:16",
+        "image_model": "DC-image", "image_aspect_ratio": "9:16",
         "image_resolution": "1K", "image_quality": "medium",
         "image_variants_per_node": 1,
     }
@@ -9099,7 +9185,7 @@ def test_freezone_plugin_recipe_only_manifest_admits_and_delivers_each_recipe(
         )
 
     finished = handlers["freezone_finish_agent_catalog_draft"](base)
-    draft = plugin._PENDING_SKILL_STUDIO_DRAFTS["recipe-only-a"]
+    draft = plugin._OFFLINE_SKILL_STUDIO_DRAFTS["recipe-only-a"]
 
     assert begin["ok"] is True
     assert finished["ok"] is True
@@ -9107,6 +9193,193 @@ def test_freezone_plugin_recipe_only_manifest_admits_and_delivers_each_recipe(
     assert len(draft["operations"]["recipes"]) == 2
     assert len(finished_operations) == 2
     assert all(item[2]["outcome"] == "delivered" for item in finished_operations)
+
+
+def _recipe_only_draft_awaiting_finish(monkeypatch, plugin, session_id):
+    """A two-Recipe draft with open product operations, ready for finish."""
+    handlers = {name: handler for name, _schema, handler in plugin.TOOLS}
+    seen = types.SimpleNamespace(pending=[], waits=[], finished=[], persisted=[])
+    monkeypatch.setattr(
+        plugin,
+        "skill_studio_bridge_key",
+        lambda **_kwargs: f"skill-studio-{len(seen.pending) + 1}",
+    )
+    monkeypatch.setattr(
+        plugin,
+        "put_pending_skill_studio_event",
+        lambda **kwargs: seen.pending.append(kwargs),
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_finish_agent_product_generation",
+        lambda project_id, operation, **kwargs: seen.finished.append(
+            (project_id, operation, kwargs)
+        )
+        or {"ok": True},
+    )
+    base = {
+        "project_id": "project-a",
+        "canvas_id": "canvas-a",
+        "skill_studio_session_id": session_id,
+    }
+    recipe_ids = ("recipe-a", "recipe-b")
+    handlers["freezone_put_agent_catalog_draft_outline"](
+        {
+            **base,
+            "reuse_goal": "只生成节点工艺",
+            "stages": [
+                {
+                    "id": recipe_id,
+                    "recipe_id": recipe_id,
+                    "reuse": "new",
+                    "new_recipe_craft_gap": "现有 Recipe 缺少该阶段的输入输出契约。",
+                }
+                for recipe_id in recipe_ids
+            ],
+            "expected_recipe_count": 2,
+            "catalog_checked": True,
+        }
+    )
+    assert handlers["freezone_begin_agent_catalog_draft"](
+        {
+            **base,
+            "mode": "create",
+            "artifact_mode": "recipe_only",
+            "expected_recipe_count": 2,
+            "recipe_targets": list(recipe_ids),
+            "generation_attempt_id": "attempt-a",
+        }
+    )["ok"] is True
+    for index, recipe_id in enumerate(recipe_ids):
+        assert handlers["freezone_put_agent_catalog_recipe"](
+            {**base, "index": index, "recipe": {"id": recipe_id}}
+        )["ok"] is True
+    draft = plugin._OFFLINE_SKILL_STUDIO_DRAFTS[session_id]
+    assert len(draft["operations"]["recipes"]) == 2
+    original_persist = plugin._persist_skill_studio_session
+    monkeypatch.setattr(
+        plugin,
+        "_persist_skill_studio_session",
+        lambda key, value: seen.persisted.append(copy.deepcopy(value))
+        or original_persist(key, value),
+    )
+    seen.finish = lambda: handlers["freezone_finish_agent_catalog_draft"](base)
+    seen.draft_cards = lambda: [
+        item for item in seen.pending if item["event"]["type"] == "skill_studio.draft"
+    ]
+    return seen
+
+
+def _set_skill_studio_host(monkeypatch, external_mcp, turn_id):
+    for name, value in (
+        ("DRAMACLAW_EXTERNAL_MCP", external_mcp),
+        ("DRAMACLAW_TURN_ID", turn_id),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+def test_finish_draft_on_host_without_chat_turn_returns_at_once_and_keeps_operations_open(
+    monkeypatch,
+):
+    """An external MCP host has no product chat turn, so nothing reads the card."""
+    _set_skill_studio_host(monkeypatch, "1", None)
+    plugin = _load_plugin_module()
+    seen = _recipe_only_draft_awaiting_finish(monkeypatch, plugin, "no-listener-a")
+    monkeypatch.setattr(
+        plugin,
+        "wait_skill_studio_result",
+        lambda key, **kwargs: seen.waits.append((key, kwargs)),
+    )
+
+    finished = seen.finish()
+
+    assert seen.draft_cards() == []
+    assert seen.waits == []
+    assert finished["ok"] is False
+    assert finished["status"] == finished["code"] == "skill_studio_ui_unavailable"
+    assert finished["tool_call_status"] == "completed"
+    assert finished["skill_studio_status"] == "not_shown"
+    assert finished["retryable"] is False
+    assert finished["project_id"] == "project-a"
+    assert finished["canvas_id"] == "canvas-a"
+    assert finished["type"] == "skill_studio.draft"
+    assert finished["skill_studio_session_id"] == "no-listener-a"
+    assert "bridge_key" not in finished
+    message = finished["message"]
+    for phrase in (
+        "no product chat turn",
+        "was not shown",
+        "nothing was saved to the catalog",
+        "Only the user can",
+        "draft session is kept",
+        "in-product chat on this canvas",
+    ):
+        assert phrase in message, message
+    assert finished["next_action"] == "ask_user_to_finish_in_product_chat"
+    assert "Do not repeat this Skill Studio call" in finished["agent_instruction"]
+    # Same as a card nobody answered in time: the operations stay open and the
+    # draft session is kept for the product chat to pick up.
+    assert seen.finished == []
+    assert [item["manifest"]["generation_session_id"] for item in seen.persisted] == [
+        "no-listener-a"
+    ]
+    assert sorted(seen.persisted[0]["recipes"]) == [0, 1]
+    assert "no-listener-a" in plugin._OFFLINE_SKILL_STUDIO_DRAFTS
+
+
+@pytest.mark.parametrize(
+    ("external_mcp", "turn_id"),
+    [
+        (None, "turn-1"),  # in-app Hermes or Codex with a product chat turn
+        (None, None),  # in-app Hermes sessions do not always carry a turn id
+        ("1", "turn-1"),  # in-app Codex sets DRAMACLAW_EXTERNAL_MCP for its MCP server
+    ],
+)
+def test_finish_draft_with_a_listener_still_waits_on_the_card(
+    monkeypatch, external_mcp, turn_id
+):
+    _set_skill_studio_host(monkeypatch, external_mcp, turn_id)
+    plugin = _load_plugin_module()
+    seen = _recipe_only_draft_awaiting_finish(monkeypatch, plugin, "listener-a")
+    monkeypatch.setattr(
+        plugin,
+        "wait_skill_studio_result",
+        lambda key, **kwargs: seen.waits.append((key, kwargs)),
+    )
+
+    finished = seen.finish()
+
+    (card,) = seen.draft_cards()
+    assert [key for key, _kwargs in seen.waits] == [card["key"]]
+    assert finished["status"] == "skill_studio_frontend_timeout"
+    assert finished["skill_studio_status"] == "pending_user_input"
+    assert finished["bridge_key"] == card["key"]
+    assert "code" not in finished
+    assert seen.finished == []
+    assert len(seen.persisted) == 1
+
+
+def test_finish_draft_rejected_by_the_frontend_still_fails_the_operations(monkeypatch):
+    _set_skill_studio_host(monkeypatch, None, "turn-1")
+    plugin = _load_plugin_module()
+    seen = _recipe_only_draft_awaiting_finish(monkeypatch, plugin, "rejected-a")
+    monkeypatch.setattr(
+        plugin,
+        "wait_skill_studio_result",
+        lambda key, **_kwargs: {
+            "ok": False,
+            "status": "skill_studio_frontend_result",
+            "bridge_key": key,
+            "errors": ["invalid draft"],
+        },
+    )
+
+    seen.finish()
+
+    assert [item[2]["outcome"] for item in seen.finished] == ["failed", "failed"]
 
 
 def _begin_catalog_create_with_recipes(handlers, base_args, recipe_ids):
@@ -9187,17 +9460,16 @@ def test_freezone_plugin_rejects_put_for_terminal_generation_operation(
         "operations": operations,
         "recipes": {},
     }
-    plugin._PENDING_SKILL_STUDIO_DRAFTS[session_id] = draft
+    requests = []
+
+    def request(method, path, **_kwargs):
+        requests.append((method, path))
+        if "/agent-generation-sessions/" in path:
+            return {"ok": True, "data": {"draft": draft}}
+        return {"ok": True, "data": {**operation, "status": "delivered"}}
 
     monkeypatch.setattr(plugin, "_available", lambda: True)
-    monkeypatch.setattr(
-        plugin,
-        "_request",
-        lambda method, path, **_kwargs: {
-            "ok": True,
-            "data": {**operation, "status": "delivered"},
-        },
-    )
+    monkeypatch.setattr(plugin, "_request", request)
 
     result = handlers[tool_name](
         {
@@ -9212,6 +9484,7 @@ def test_freezone_plugin_rejects_put_for_terminal_generation_operation(
     assert result["status"] == "agent_product_generation_attempt_required"
     assert draft.get("skill") is None
     assert draft["recipes"] == {}
+    assert [method for method, _path in requests if method != "GET"] == []
 
 
 def test_freezone_plugin_chunked_draft_revision_preserves_unchanged_recipes(
@@ -10439,6 +10712,34 @@ def test_freezone_canvas_command_slim_result_reports_node_action_submission():
     assert "run nodes manually" not in summary["agent_instruction"]
 
 
+def test_node_detail_forwards_source_text_cursor(monkeypatch):
+    plugin = _load_plugin_module()
+    monkeypatch.setattr(plugin, "_request_canvas_context_from_frontend", lambda **kwargs: kwargs)
+
+    result = plugin._handle_node_detail({
+        "project_id": "project-a", "canvas_id": "canvas-a",
+        "node_id": "script", "source_text_offset": 0,
+    })
+
+    assert result["requests"] == [{"type": "node_detail", "node_id": "script", "source_text_offset": 0}]
+
+
+@pytest.mark.parametrize("output", [
+    {"started": False}, {"started": True, "task_key": "video-task"},
+])
+def test_video_action_receipt_preserves_actual_submission_state(output):
+    plugin = _load_plugin_module()
+    command = {"type": "run_node_action", "action": "run_video_breakdown", "node_id": "video"}
+    summary = plugin._summarize_canvas_command_result(
+        {"ok": True, "applied": True, "canvas_apply_status": "applied", "command_results": [{
+            **command, "status": "success", "createdNodeId": "breakdown", "output": output,
+        }]},
+        bridge_key="bridge-video",
+        commands=[command],
+    )
+    assert summary["command_results"][0]["output"] == output
+
+
 def test_freezone_canvas_command_slim_result_reports_open_node_action_as_opened_panel():
     plugin = _load_plugin_module()
 
@@ -10648,7 +10949,7 @@ def test_canvas_command_tools_expose_discriminated_minimal_schema():
     assert set(emit["properties"]) == {"project_id", "canvas_id", "commands"}
 
     variants = emit["properties"]["commands"]["items"]["oneOf"]
-    assert len(variants) == 18
+    assert len(variants) == 23
     by_type = {}
     for variant in variants:
         by_type.setdefault(variant["properties"]["type"]["enum"][0], []).append(variant)
@@ -10755,9 +11056,35 @@ def test_canvas_command_handlers_reject_legacy_scope_instead_of_using_defaults()
         assert "project" in result["error"]
 
 
-def test_revision_conflict_blocks_follow_up_canvas_writes_until_explicit_confirmation():
+def test_revision_conflict_blocks_follow_up_canvas_writes_until_explicit_confirmation(
+    monkeypatch, tmp_path,
+):
+    from novelvideo.freezone.workflow_drafts import (
+        bind_workflow_draft_task,
+        claim_workflow_draft_confirmation,
+        create_workflow_draft,
+        patch_workflow_draft,
+    )
+
     plugin = _load_plugin_module()
-    plugin._block_canvas_after_revision_conflict("project-a", "canvas-a")
+    _install_workflow_draft_api(monkeypatch, plugin, tmp_path)
+    monkeypatch.setattr(plugin, "_available", lambda: True)
+    monkeypatch.setattr(plugin, "_workflow_draft_dependencies_available", lambda: True)
+    compiled = {
+        "ok": True, "skill_id": "video-ad", "edge_count": 0,
+        "plan": {"summary": "ad", "nodes": [], "edges": [], "phases": []},
+    }
+    intent = {"skill_id": "video-ad", "user_goal": "ad"}
+    draft = create_workflow_draft(
+        project_dir=tmp_path, project_id="project-a", canvas_id="canvas-a",
+        intent=intent, compiled=compiled,
+    )
+    scope = {"project_dir": tmp_path, "canvas_id": "canvas-a", "draft_id": draft["draft_id"]}
+    patch_workflow_draft(**scope, expected_revision=1, intent=intent, compiled=compiled)
+    stale = plugin._handle_confirm_workflow_draft(
+        {"draft_id": draft["draft_id"], "revision": 1}
+    )
+    assert stale["status"] == "workflow_draft_revision_conflict"
 
     result = plugin._emit_canvas_commands(
         "project-a",
@@ -10770,7 +11097,9 @@ def test_revision_conflict_blocks_follow_up_canvas_writes_until_explicit_confirm
     assert result["status"] == "canvas_revision_confirmation_required"
     assert "未执行画布操作" in result["user_message"]
 
-    plugin._clear_canvas_revision_conflict("project-a", "canvas-a")
+    _claimed, error = claim_workflow_draft_confirmation(**scope, revision=2)
+    assert error is None
+    bind_workflow_draft_task(**scope, task_id="task-1", root_task_id="task-1")
     # The guard is the only concern of this regression test; the next stage
     # may fail because no local frontend bridge is running.
     assert plugin._revision_conflict_write_error("project-a", "canvas-a") is None
@@ -10877,6 +11206,35 @@ def test_update_node_data_rejects_aliases_and_empty_payloads():
     assert empty_result["status"] == "data_required"
 
 
+def test_layout_tool_preserves_scope_alignment_and_camera_options(monkeypatch):
+    plugin = _load_plugin_module()
+    monkeypatch.setattr(plugin, "_single_write_command", lambda _args, command: command)
+    for args in (
+        {"mode": "auto"},
+        {"mode": "grid", "node_ids": ["b", "a"], "columns": 2, "focus": False},
+        {"mode": "vertical", "align": "center", "node_ids": ["group"]},
+    ):
+        command = plugin._handle_layout_nodes(args)
+        assert command == {"type": "layout_nodes", **args}
+        assert plugin._validate_write_commands_shape("p", "c", [command]) is None
+
+
+@pytest.mark.parametrize("args", [
+    {"mode": "grid", "node_ids": []},
+    {"mode": "grid", "node_ids": "one"},
+    {"mode": "grid", "columns": 0},
+    {"mode": "grid", "columns": True},
+    {"mode": "auto", "columns": 3},
+    {"mode": "graph", "align": "center"},
+    {"mode": "horizontal", "align": "invalid"},
+    {"mode": "horizontal", "focus": "false"},
+])
+def test_malformed_layout_never_expands_to_the_entire_canvas(args):
+    plugin = _load_plugin_module()
+    error = plugin._validate_write_commands_shape("p", "c", [{"type": "layout_nodes", **args}])
+    assert error and error["status"] == "invalid_command_schema"
+
+
 def test_canvas_command_schema_accepts_minimal_variants_and_rejects_union_shell():
     from jsonschema import Draft202012Validator
     from jsonschema.exceptions import ValidationError
@@ -10912,7 +11270,9 @@ def test_canvas_command_schema_accepts_minimal_variants_and_rejects_union_shell(
             "target": "node-2",
             "link_type": "context_for",
         },
-        {"type": "layout_nodes", "mode": "grid"},
+        {"type": "layout_nodes", "mode": "auto"},
+        {"type": "layout_nodes", "mode": "grid", "columns": 3, "focus": False},
+        {"type": "layout_nodes", "mode": "horizontal", "align": "center"},
         {"type": "group_nodes", "node_ids": ["node-1", "node-2"]},
         {"type": "move_nodes", "positions": {"node-1": {"x": 1, "y": 2}}},
         {"type": "move_nodes", "deltas": {"node-1": {"x": 1, "y": -1}}},
@@ -11210,6 +11570,10 @@ def test_freezone_plugin_degrades_when_interactive_story_sibling_is_missing(
     copied = tmp_path / "plugins" / "freezone" / "__init__.py"
     copied.parent.mkdir(parents=True)
     shutil.copyfile(source, copied)
+    # The request-context sibling is required; only the story bundle is optional.
+    shutil.copyfile(
+        source.with_name("_request_context.py"), copied.with_name("_request_context.py")
+    )
 
     tools_module = types.ModuleType("tools")
     registry_module = types.ModuleType("tools.registry")
@@ -11300,16 +11664,29 @@ def test_confirm_draft_revision_conflict_requires_fresh_user_confirmation(monkey
     calls = []
 
     def request(method, path, **kwargs):
-        calls.append(method)
-        assert method == "GET", "Revision conflict must fail before claim or dispatch"
-        return {"ok": True, "data": {"revision": 2, "status": "ready", "run_after_create": True}}
+        calls.append((method, path.rsplit("/", 1)[-1], kwargs.get("body")))
+        if method == "GET":
+            return {
+                "ok": True,
+                "data": {"revision": 2, "status": "ready", "run_after_create": True},
+            }
+        # The server refuses the stale revision and records the conflict.
+        return {
+            "ok": False,
+            "status": "workflow_draft_revision_conflict",
+            "current_revision": 2,
+        }
 
     monkeypatch.setattr(plugin, "_request", request)
     result = plugin._handle_confirm_workflow_draft(
         {"draft_id": "workflow_draft_example", "revision": 1}
     )
     assert result["status"] == "workflow_draft_revision_conflict"
-    assert calls == ["GET"]
+    # Only the stale revision is ever offered to the server, so nothing can be claimed.
+    assert calls == [
+        ("GET", "workflow_draft_example", None),
+        ("POST", "claim", {"revision": 1}),
+    ]
     # The user confirmed revision 1; revision 2 may hold changes they never
     # reviewed, so the agent must re-present it, never confirm it on its own.
     assert result["retryable"] is False
@@ -11323,8 +11700,6 @@ def test_confirm_draft_revision_conflict_requires_fresh_user_confirmation(monkey
         if name == "freezone_confirm_workflow_draft"
     )
     Draft202012Validator(schema["output_schema"]).validate(result)
-
-    assert plugin._revision_conflict_write_error("p", "c") is not None
 
 
 def test_canvas_http_revision_conflict_preserves_current_revision():

@@ -3,6 +3,7 @@ import { type HtmlArtifactReference, parseHtmlArtifactReference, appendHtmlArtif
 import { HtmlArtifactResultCard } from '@/features/html-artifacts/HtmlArtifactResultCard';
 import { WorkflowDraftContinuation, insertWorkflowDraftCancellationMessages, workflowDraftIds, type CancelledWorkflowDraft } from './WorkflowDraftContinuation';
 import { useBackgroundWorkflowNotifications } from './use-background-workflow-notifications';
+import { clipboardPlainText, insertPlainTextAtSelection } from './plainTextPaste';
 import { activeHtmlArtifactContext, HTML_ARTIFACT_REFERENCE_EVENT } from '@/features/html-artifacts/api';
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
@@ -54,6 +55,7 @@ import {
 import type {
   CSSProperties,
   DragEvent as ReactDragEvent,
+  ClipboardEvent as ReactClipboardEvent,
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   ReactElement,
@@ -115,7 +117,7 @@ import {
 } from "@/features/superchat/use-superchat";
 import { buildChatTaskLabel } from "@/features/superchat/task-notification-label";
 import { resolveMessagePresentation } from "@/features/superchat/message-presentation";
-import { bareToolName } from "@/features/superchat/message";
+import { bareToolName, stripTerminalStyleSequences } from "@/features/superchat/message";
 import {
   buildChatTaskBatchNotification,
   resolveChatTaskBatchSummary,
@@ -1821,7 +1823,7 @@ function AgentToolActivityCard({ message }: { message: ChatMessage }) {
   const error = typeof raw?.error === "string"
     ? raw.error.trim()
     : raw?.error ? JSON.stringify(raw.error) : "";
-  const detail = error || (typeof raw?.text === "string" ? raw.text.trim() : "");
+  const detail = error || (typeof raw?.text === "string" ? stripTerminalStyleSequences(raw.text).trim() : "");
   return (
     <div
       className={cn(
@@ -4448,6 +4450,7 @@ type SkillStudioQuestionSelection = {
 type SkillStudioQuestionSelections = Record<string, string | string[] | SkillStudioQuestionSelection>;
 
 type AssistantClarificationQuestion = SkillStudioQuestion & {
+  copy_template?: string;
   mode?: "single" | "multiple";
   options_source?: ClarificationOptionsSource;
   /** Server-verified catalog modes required by the target video nodes. */
@@ -4706,6 +4709,23 @@ function clarificationCapabilityOptions(
   return values.length > 0 ? values : fallback;
 }
 
+function localizeAdDirection(question: AssistantClarificationQuestion, t: TFunction) {
+  if (question.copy_template !== "interactive_ad_direction") return question;
+  return {
+    ...question,
+    title: t("freezone.chat.clarification.adDirection.question"),
+    options: question.options?.map((option) => {
+      if (option.id === "describe") {
+        return { ...option, label: t("freezone.chat.clarification.adDirection.describe") };
+      }
+      if (option.id === "recommend") {
+        return { ...option, label: t("freezone.chat.clarification.adDirection.recommend") };
+      }
+      return option;
+    }),
+  };
+}
+
 function clarificationQuestionsWithLiveModelCatalogs(
   questions: AssistantClarificationQuestion[],
   imageModels: readonly ClarificationCatalogModel[],
@@ -4835,7 +4855,7 @@ function clarificationQuestionsWithLiveModelCatalogs(
         count: Number(value),
       }) ?? `${value} videos`);
     }
-    if (values === null) return question;
+    if (values === null) return t ? localizeAdDirection(question, t) : question;
     return {
       ...question,
       options_source: source,
@@ -6416,9 +6436,29 @@ export function buildSkillStudioQuestionResponseForTest(
   ].join("\n");
 }
 
+// The live frame or stored event may omit scope; the reply must still reach the
+// bridge of the project the card is shown in, so fall back to the current page.
+interface BridgeResultScopeOptions {
+  projectId?: string;
+  canvasId?: string;
+  agentId?: string;
+}
+
+function bridgeResultScope(
+  event: { project_id?: string | null; canvas_id?: string | null; agent_id?: string | null },
+  options: BridgeResultScopeOptions,
+) {
+  return {
+    project_id: event.project_id || options.projectId || undefined,
+    canvas_id: event.canvas_id || options.canvasId || undefined,
+    agent_id: event.agent_id || options.agentId || undefined,
+  };
+}
+
 export function buildSkillStudioQuestionToolResultForTest(
   event: Extract<SkillStudioUiEvent, { type: "skill_studio.questions" }>,
   selections: SkillStudioQuestionSelections,
+  options: BridgeResultScopeOptions = {},
 ) {
   const safeSelections = Object.fromEntries(
     Object.entries(selections).filter(([key]) => !key.startsWith("__")),
@@ -6427,9 +6467,7 @@ export function buildSkillStudioQuestionToolResultForTest(
     turn_id: event.turn_id ?? undefined,
     anchor_text_prefix: event.anchor_text_prefix ?? undefined,
     bridge_key: event.bridge_key ?? "",
-    project_id: event.project_id ?? undefined,
-    canvas_id: event.canvas_id ?? undefined,
-    agent_id: event.agent_id ?? undefined,
+    ...bridgeResultScope(event, options),
     tool_call_status: "completed" as const,
     skill_studio_status: "answered",
     ok: true,
@@ -6469,7 +6507,7 @@ export function buildAssistantClarificationResponseForTest(
 export function buildAssistantClarificationToolResultForTest(
   event: AssistantClarificationUiEvent,
   answers: AssistantClarificationAnswers,
-  options: { skillStudioRevision?: boolean; projectId?: string; canvasId?: string; agentId?: string; cancelMessage?: string } = {},
+  options: BridgeResultScopeOptions & { skillStudioRevision?: boolean; cancelMessage?: string } = {},
 ) {
   const cancelled = answers.__action === "cancel";
   const safeAnswers = Object.fromEntries(
@@ -6493,9 +6531,7 @@ export function buildAssistantClarificationToolResultForTest(
     turn_id: event.turn_id ?? undefined,
     anchor_text_prefix: event.anchor_text_prefix ?? undefined,
     bridge_key: event.bridge_key ?? "",
-    project_id: event.project_id || options.projectId || undefined,
-    canvas_id: event.canvas_id || options.canvasId || undefined,
-    agent_id: event.agent_id || options.agentId || undefined,
+    ...bridgeResultScope(event, options),
     tool_call_status: "completed" as const,
     clarification_status: cancelled ? "cancelled" : "answered",
     ok: !cancelled,
@@ -6598,6 +6634,7 @@ export const normalizeSkillStudioDraftForCatalogForTest = normalizeSkillStudioDr
 export function buildSkillStudioDraftToolResultForTest(
   event: Extract<SkillStudioUiEvent, { type: "skill_studio.draft" }>,
   draft: Record<string, unknown>,
+  options: BridgeResultScopeOptions = {},
 ) {
   const normalizedDraft = normalizeSkillStudioDraftForCatalog(draft);
   const skill = normalizedDraft.skill && typeof normalizedDraft.skill === "object" && !Array.isArray(normalizedDraft.skill)
@@ -6614,9 +6651,7 @@ export function buildSkillStudioDraftToolResultForTest(
   return {
     turn_id: event.turn_id ?? undefined,
     bridge_key: event.bridge_key ?? "",
-    project_id: event.project_id ?? undefined,
-    canvas_id: event.canvas_id ?? undefined,
-    agent_id: event.agent_id ?? undefined,
+    ...bridgeResultScope(event, options),
     tool_call_status: "completed" as const,
     skill_studio_status: "catalog_saved",
     ok: true,
@@ -6646,13 +6681,12 @@ interface SkillStudioToolResultResponse {
 
 export function buildSkillStudioDraftCancelToolResultForTest(
   event: Extract<SkillStudioUiEvent, { type: "skill_studio.draft" }>,
+  options: BridgeResultScopeOptions = {},
 ) {
   return {
     turn_id: event.turn_id ?? undefined,
     bridge_key: event.bridge_key ?? "",
-    project_id: event.project_id ?? undefined,
-    canvas_id: event.canvas_id ?? undefined,
-    agent_id: event.agent_id ?? undefined,
+    ...bridgeResultScope(event, options),
     tool_call_status: "completed" as const,
     skill_studio_status: "catalog_cancelled",
     ok: true,
@@ -6681,6 +6715,7 @@ export function buildSkillStudioDraftCancelToolResultForTest(
 export function buildSkillStudioDraftRevisionToolResultForTest(
   event: Extract<SkillStudioUiEvent, { type: "skill_studio.draft" }>,
   draft: Record<string, unknown>,
+  options: BridgeResultScopeOptions = {},
 ) {
   const skill = draft.skill && typeof draft.skill === "object" && !Array.isArray(draft.skill)
     ? draft.skill as Record<string, unknown>
@@ -6696,9 +6731,7 @@ export function buildSkillStudioDraftRevisionToolResultForTest(
   return {
     turn_id: event.turn_id ?? undefined,
     bridge_key: event.bridge_key ?? "",
-    project_id: event.project_id ?? undefined,
-    canvas_id: event.canvas_id ?? undefined,
-    agent_id: event.agent_id ?? undefined,
+    ...bridgeResultScope(event, options),
     tool_call_status: "completed" as const,
     skill_studio_status: "revision_started",
     ok: true,
@@ -7096,9 +7129,10 @@ function SkillStudioQuestionsCard({
   );
 }
 
-function AssistantClarificationSummaryCard({ event }: { event: AssistantClarificationUiEvent }) {
+export function AssistantClarificationSummaryCard({ event }: { event: AssistantClarificationUiEvent }) {
   const { t } = useTranslation();
-  const questions = Array.isArray(event.questions) ? event.questions : [];
+  const questions = (Array.isArray(event.questions) ? event.questions : [])
+    .map((question) => localizeAdDirection(question, t));
   const answers = event.answers && typeof event.answers === "object" ? event.answers : {};
   const timelineItems = visibleAssistantClarificationTimelineItems(
     questions,
@@ -7109,7 +7143,8 @@ function AssistantClarificationSummaryCard({ event }: { event: AssistantClarific
   const cancelled = event.cancelled === true
     || event.action === "cancel"
     || event.clarification_status === "cancelled";
-  const skipped = event.skipped === true || event.action === "skip";
+  const skipped = event.skipped === true || event.action === "skip"
+    || event.clarification_status === "skip" || event.clarification_status === "skipped";
   const statusLabel = cancelled
     ? t("freezone.chat.clarification.cancelled")
     : skipped
@@ -10653,7 +10688,7 @@ export function shouldShowComposerWaitingStatus(
   return showWaitingIndicator;
 }
 
-function serializeFreezoneSkillEditor(root: HTMLElement): string {
+export function serializeFreezoneSkillEditor(root: HTMLElement): string {
   const readNode = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
     if (!(node instanceof HTMLElement)) return "";
@@ -10668,7 +10703,11 @@ function serializeFreezoneSkillEditor(root: HTMLElement): string {
     if (node.tagName === "DIV" || node.tagName === "P") return `${childText}\n`;
     return childText;
   };
-  return Array.from(root.childNodes).map(readNode).join("").replace(/\n$/u, "");
+  const children = Array.from(root.childNodes);
+  const serialized = children.map(readNode).join("");
+  // 只去掉末尾块元素（div/p）或 <br> 换行带出的那一个换行；文本节点自带的结尾换行
+  // （如粘贴的 "A\n"）是用户内容，要保留。
+  return children[children.length - 1] instanceof HTMLElement ? serialized.replace(/\n$/u, "") : serialized;
 }
 
 const FREEZONE_CHIP_CLASS =
@@ -10903,6 +10942,16 @@ function FreezoneSkillInlineEditor({
     onChange(nextValue);
   }, [onChange]);
 
+  // 粘贴只取纯文本（#1016）。剪贴板里没有文本（如只有图片文件）时不拦，保持默认行为。
+  const handlePaste = useCallback((event: ReactClipboardEvent<HTMLDivElement>) => {
+    const editor = editorRef.current;
+    const text = clipboardPlainText(event.clipboardData);
+    if (!editor || !text) return;
+    event.preventDefault();
+    insertPlainTextAtSelection(editor, text);
+    handleInput();
+  }, [handleInput]);
+
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key === "Backspace" || event.key === "Delete") {
       const editor = editorRef.current;
@@ -10969,6 +11018,7 @@ function FreezoneSkillInlineEditor({
         aria-multiline="true"
         suppressContentEditableWarning
         onInput={handleInput}
+        onPaste={handlePaste}
         onFocus={onFocus}
         onBlur={onBlur}
         onKeyDown={handleKeyDown}
@@ -11413,11 +11463,21 @@ function canvasCommandPlanLabel(command: CanvasChatCommand): string {
     case "layout_nodes":
       return "整理布局";
     case "group_nodes":
-      return "创建普通组";
+      return command.group_kind === "storyboard" ? "创建分镜组" : command.group_kind === "story" ? "创建故事组" : "创建普通组";
+    case "duplicate_nodes":
+      return "复制节点";
+    case "ungroup_nodes":
+      return "解散分组";
+    case "reparent_nodes":
+      return command.group_id ? "移入分组" : "移出分组";
+    case "resize_node":
+      return "调整节点尺寸";
     case "move_nodes":
       return "移动节点";
     case "select_nodes":
       return "选中节点";
+    case "canvas_control":
+      return { undo: "撤销", redo: "重做", fit_view: "适应画布", zoom_in: "放大画布", zoom_out: "缩小画布" }[command.action];
     case "run_node_action":
       if (command.action === "generate_image") return "生成图片";
       if (command.action === "generate_video") return "生成视频";
@@ -11440,6 +11500,7 @@ function canvasCommandPlanPrimary(command: CanvasChatCommand): string | undefine
     case "add_next_node":
       return command.source_node_id;
     case "update_node_data":
+    case "resize_node":
     case "run_node_action":
       return command.node_id;
     case "open_mainline_projection":
@@ -11449,6 +11510,9 @@ function canvasCommandPlanPrimary(command: CanvasChatCommand): string | undefine
     case "delete_nodes":
     case "select_nodes":
     case "group_nodes":
+    case "duplicate_nodes":
+    case "ungroup_nodes":
+    case "reparent_nodes":
       return command.node_ids.join(", ");
     case "layout_nodes":
       return command.node_ids?.length ? command.node_ids.join(", ") : "当前画布";
@@ -11496,11 +11560,24 @@ function canvasCommandPlanDetails(command: CanvasChatCommand): string[] {
   } else if (command.type === "create_edge") {
     details.push(`link_type：${command.link_type}`);
   } else if (command.type === "layout_nodes") {
-    details.push(`模式：${command.mode}`);
+    const modes = { auto: "自动排列", graph: "按连线排列", grid: "网格", horizontal: "水平等距", vertical: "垂直等距" };
+    details.push(modes[command.mode]);
+    if (command.columns) details.push(`${command.columns} 列`);
+    if (command.align) {
+      const labels = command.mode === "horizontal"
+        ? { start: "顶部对齐", center: "垂直居中", end: "底部对齐" }
+        : { start: "左对齐", center: "水平居中", end: "右对齐" };
+      details.push(labels[command.align]);
+    }
+    if (command.focus === false) details.push("保留视角");
     details.push(command.node_ids?.length ? `数量：${command.node_ids.length}` : "范围：当前画布全部节点");
   } else if (command.type === "group_nodes") {
     details.push(`数量：${command.node_ids.length}`);
     if (command.label) details.push(`名称：${command.label}`);
+  } else if (command.type === "resize_node") {
+    details.push(`${command.width} × ${command.height}`);
+  } else if (command.type === "reparent_nodes") {
+    details.push(command.group_id ? `目标组：${command.group_id}` : "目标：画布根层");
   } else if (command.type === "move_nodes") {
     const moveCount = new Set([
       ...Object.keys(command.positions ?? {}),
@@ -12751,6 +12828,7 @@ export function SuperChatPanel({
   const [recording, setRecording] = useState(false);
   const [dragFileState, setDragFileState] = useState<"valid" | "invalid" | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [connectionTimedOut, setConnectionTimedOut] = useState(false);
   const [freezoneSkillCatalog, setFreezoneSkillCatalog] = useState<FreezoneAgentConfigPayload[]>([]);
   const [freezoneSkillCatalogLoaded, setFreezoneSkillCatalogLoaded] = useState(false);
   const [freezoneRecipeCatalog, setFreezoneRecipeCatalog] = useState<FreezoneAgentConfigPayload[]>([]);
@@ -12832,6 +12910,22 @@ export function SuperChatPanel({
   const directorRunStateRef = useRef(directorRunState);
   const [directorRunModeMenuOpen, setDirectorRunModeMenuOpen] = useState(false);
   const isChatInitializing = !chat.historyReady && chat.messages.length === 0 && (chat.connecting || chat.connected);
+
+  useEffect(() => {
+    if (chat.connected || !chat.connecting) {
+      setConnectionTimedOut(false);
+      return;
+    }
+    const timeout = window.setTimeout(() => setConnectionTimedOut(true), 10000);
+    return () => window.clearTimeout(timeout);
+  }, [chat.connected, chat.connecting]);
+
+  const connectionFailure = Boolean(chat.error) || connectionTimedOut;
+  const reconnectChat = chat.reconnect;
+  const retryConnection = useCallback(() => {
+    setConnectionTimedOut(false);
+    reconnectChat();
+  }, [reconnectChat]);
 
   useEffect(() => {
     onFreezoneUserMessageRef.current = onFreezoneUserMessage;
@@ -15436,6 +15530,12 @@ export function SuperChatPanel({
     }
   };
 
+  const bridgeResultScopeOptions = useMemo(() => ({
+    projectId: params.project || undefined,
+    canvasId: effectiveFreezoneCanvasId || undefined,
+    agentId: effectiveFreezoneAgentId || undefined,
+  }), [params.project, effectiveFreezoneCanvasId, effectiveFreezoneAgentId]);
+
   const submitSkillStudioQuestionResponse = useCallback(async (
     event: Extract<SkillStudioUiEvent, { type: "skill_studio.questions" }>,
     selections: SkillStudioQuestionSelections,
@@ -15455,7 +15555,7 @@ export function SuperChatPanel({
           ? "skip"
           : "submit";
       const payload = {
-        ...buildSkillStudioQuestionToolResultForTest(event, selections),
+        ...buildSkillStudioQuestionToolResultForTest(event, selections, bridgeResultScopeOptions),
         action,
         skill_studio_status: action === "submit" ? "answered" : action,
         client_debug: skillStudioResultClientDebug(event, "questions_card_ws", {
@@ -15493,7 +15593,7 @@ export function SuperChatPanel({
       toast.error("提交 Skill Studio 选择失败，请重试");
       return false;
     }
-  }, [chat, updateChatUiEvent]);
+  }, [chat, bridgeResultScopeOptions, updateChatUiEvent]);
 
   const submitAssistantClarificationResponse = useCallback(async (
     event: AssistantClarificationUiEvent,
@@ -15530,10 +15630,8 @@ export function SuperChatPanel({
       const skillStudioRevision = activeAssistantClarificationIsSkillStudioRevision(visibleMessages, event);
       const payload = {
         ...buildAssistantClarificationToolResultForTest(event, answers, {
+          ...bridgeResultScopeOptions,
           skillStudioRevision,
-          projectId: params.project || undefined,
-          canvasId: effectiveFreezoneCanvasId || undefined,
-          agentId: effectiveFreezoneAgentId || undefined,
           cancelMessage: t("freezone.chat.generationParams.catalog.exitMessage"),
         }),
         action,
@@ -15606,7 +15704,7 @@ export function SuperChatPanel({
       toast.error(t("freezone.chat.clarification.submitFailed"));
       return false;
     }
-	  }, [chat, params.project, effectiveFreezoneCanvasId, effectiveFreezoneAgentId, updateChatUiEvent, visibleMessages, t]);
+	  }, [chat, bridgeResultScopeOptions, updateChatUiEvent, visibleMessages, t]);
 
   const submitSkillStudioDraftResponse = useCallback(async (
     event: Extract<SkillStudioUiEvent, { type: "skill_studio.draft" }>,
@@ -15618,7 +15716,7 @@ export function SuperChatPanel({
     }
     try {
       const payload = {
-        ...buildSkillStudioDraftToolResultForTest(event, draftPayload),
+        ...buildSkillStudioDraftToolResultForTest(event, draftPayload, bridgeResultScopeOptions),
         client_debug: skillStudioResultClientDebug(event, "draft_confirm_add_http", {
           active_turn_id: chat.activeTurnId,
           chat_busy: chat.busy,
@@ -15689,7 +15787,7 @@ export function SuperChatPanel({
       toast.error("添加 Skill / Recipe 失败，请检查必填字段后重试");
       return false;
     }
-  }, [chat.activeTurnId, chat.busy, queryClient, updateChatUiEvent]);
+  }, [bridgeResultScopeOptions, chat.activeTurnId, chat.busy, queryClient, updateChatUiEvent]);
 
   const handleSkillStudioDraftChange = useCallback((
     event: Extract<SkillStudioUiEvent, { type: "skill_studio.draft" }>,
@@ -15718,7 +15816,7 @@ export function SuperChatPanel({
     }
     try {
       const payload = {
-        ...buildSkillStudioDraftRevisionToolResultForTest(event, draftPayload),
+        ...buildSkillStudioDraftRevisionToolResultForTest(event, draftPayload, bridgeResultScopeOptions),
         client_debug: skillStudioResultClientDebug(event, "draft_start_revision_button_ws", {
           active_turn_id: chat.activeTurnId,
           chat_busy: chat.busy,
@@ -15746,7 +15844,7 @@ export function SuperChatPanel({
       toast.error("启动草稿调整失败，请重试");
       return false;
     }
-  }, [chat, updateChatUiEvent]);
+  }, [chat, bridgeResultScopeOptions, updateChatUiEvent]);
 
   const handleCancelSkillStudioDraft = useCallback((
     event: Extract<SkillStudioUiEvent, { type: "skill_studio.draft" }>,
@@ -15758,7 +15856,7 @@ export function SuperChatPanel({
       return;
     }
     const payload = {
-      ...buildSkillStudioDraftCancelToolResultForTest(event),
+      ...buildSkillStudioDraftCancelToolResultForTest(event, bridgeResultScopeOptions),
       client_debug: skillStudioResultClientDebug(event, "draft_cancel_button_ws", {
         active_turn_id: chat.activeTurnId,
         chat_busy: chat.busy,
@@ -15778,7 +15876,7 @@ export function SuperChatPanel({
         cancelled: true,
       }),
     );
-  }, [chat, updateChatUiEvent]);
+  }, [chat, bridgeResultScopeOptions, updateChatUiEvent]);
 
   const handleComposerKeyDown = (event: ReactKeyboardEvent) => {
     if (!shouldSubmitComposerEnter(event)) return;
@@ -15995,9 +16093,24 @@ export function SuperChatPanel({
             )}
           </div>
         )}
-        {chat.error && (
-          <div className="border-b border-destructive/20 bg-destructive/8 px-3 py-2 text-xs text-destructive">
-            {chat.error}
+        {connectionFailure && (
+          <div
+            className="flex items-center gap-3 border-b border-destructive/20 bg-destructive/8 px-3 py-2 text-xs text-destructive"
+            role="alert"
+          >
+            <span className="min-w-0 flex-1 truncate" title={chat.error ?? undefined}>
+              {chat.error || t("aiAssistant.reconnecting")}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={retryConnection}
+              className="shrink-0 border-destructive/35 text-destructive hover:bg-destructive/10 hover:text-destructive"
+            >
+              <RefreshCw className="mr-1.5 size-3" />
+              {t("common.refresh")}
+            </Button>
           </div>
         )}
         {chat.historyIncomplete && <ChatHistoryNotice />}
@@ -16031,7 +16144,7 @@ export function SuperChatPanel({
               isFreezoneLayout && "px-2.5 py-3",
             )}
           >
-            {isChatInitializing ? (
+            {isChatInitializing && !connectionFailure ? (
               <div className={cn("mx-auto flex h-full w-full max-w-[760px] items-center justify-center text-center", isFreezoneLayout && "max-w-none")}>
                 <div className="max-w-72 text-sm text-muted-foreground">
                   <div className="mb-3 flex justify-center text-primary" aria-hidden="true">

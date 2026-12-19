@@ -23,8 +23,10 @@ from typing import Any
 
 import portalocker
 
+from novelvideo.ports.video_receipts import VideoReceiptRef
 from novelvideo.shared.failure_signals import with_upstream_status
 from novelvideo.freezone.paths import freezone_root
+from novelvideo.video_backend import RETIRED_SEEDANCE_MODELS
 from novelvideo.video_duration import (
     normalize_video_duration_for_backend as normalize_video_duration_for_backend,
     video_duration_bounds_for_backend,
@@ -121,8 +123,6 @@ FREEZONE_NEWAPI_VIDEO_BACKENDS = {
     "newapi_seedance-2.0-fast",
     "newapi_seedance-2.0-value",
     "newapi_seedance-2.0-fast-value",
-    "newapi_seedance-1.0-pro-fast",
-    "newapi_seedance-1.5-pro",
     "newapi_happyhorse-1.0",
 }
 FREEZONE_DISABLED_VIDEO_BACKENDS = {"newapi_grok-video-channel"}
@@ -205,6 +205,17 @@ def _freezone_video_model_from_backend(backend: str | None) -> str:
     return text
 
 
+def is_retired_video_node_model(model: str | None) -> bool:
+    """Match the execution model, including IDs saved by older canvases."""
+    token = str(model or "").strip().casefold()
+    canonical = (
+        LEGACY_FREEZONE_VIDEO_BACKEND_ALIASES.get(token)
+        or LEGACY_FREEZONE_VIDEO_LABEL_ALIASES.get(token)
+        or token
+    )
+    return _freezone_video_model_from_backend(canonical) in RETIRED_SEEDANCE_MODELS
+
+
 def freezone_video_resolution_options(backend: str | None) -> tuple[str, ...]:
     model = _freezone_video_model_from_backend(backend)
     if model == "grok-video-channel":
@@ -281,6 +292,10 @@ def freezone_video_duration_bounds(
 def _freezone_newapi_video_options() -> dict[str, str]:
     from novelvideo.generators.video_generator import newapi_video_backend_options
 
+    from novelvideo.model_providers.config import active_config
+
+    if active_config():
+        return newapi_video_backend_options()
     options = {
         key: value
         for key, value in newapi_video_backend_options().items()
@@ -341,6 +356,8 @@ def get_freezone_video_model_names() -> list[str]:
 def resolve_freezone_video_backend(model: str | None) -> str:
     text = str(model or "").strip()
     options = _freezone_newapi_video_options()
+    if not options:
+        raise ValueError("Select a video model in Settings → Models.")
     if not text:
         return (
             FREEZONE_DEFAULT_VIDEO_BACKEND
@@ -349,7 +366,7 @@ def resolve_freezone_video_backend(model: str | None) -> str:
         )
     if text in options:
         return text
-    if text in FREEZONE_DISABLED_VIDEO_BACKENDS:
+    if text in FREEZONE_DISABLED_VIDEO_BACKENDS or is_retired_video_node_model(text):
         raise ValueError(f"unknown video model: {text}")
 
     folded = text.casefold()
@@ -366,10 +383,8 @@ def resolve_freezone_video_backend(model: str | None) -> str:
 
     from novelvideo.generators.video_generator import parse_newapi_video_backend
 
-    if (
-        parse_newapi_video_backend(text)
-        and text not in FREEZONE_DISABLED_VIDEO_BACKENDS
-    ):
+    parsed = parse_newapi_video_backend(text)
+    if parsed and not is_retired_video_node_model(parsed):
         return text
     raise ValueError(f"unknown video model: {text}")
 
@@ -755,6 +770,23 @@ def effective_video_human_review(
     )
 
 
+def create_freezone_video_generator(
+    *, poll_once, accepted_job_receipt: VideoReceiptRef | None, **settings
+):
+    from novelvideo.generators.video_generator import create_video_generator
+
+    try:
+        return create_video_generator(**settings)
+    except (OSError, ValueError, RuntimeError) as exc:
+        if not poll_once or accepted_job_receipt is None:
+            raise
+        from novelvideo.freezone.video_submission import VideoSubmissionUnknown
+
+        raise VideoSubmissionUnknown(
+            accepted_job_receipt.job_id, "poll_configuration_unavailable"
+        ) from exc
+
+
 async def run_trusted_freezone_video_gen(
     *,
     project_dir: Path,
@@ -778,6 +810,10 @@ async def run_trusted_freezone_video_gen(
     gen_mode: str | None = None,
     model_params: dict[str, Any] | None = None,
     request_schema: dict[str, Any] | None = None,
+    accepted_job_receipt: VideoReceiptRef | None = None,
+    allow_new_video_submission: bool = True,
+    video_resume: dict | None = None,
+    poll_once: bool = False,
 ) -> Path:
     """Run the Freezone video leaf without losing its verified egress context."""
 
@@ -785,7 +821,6 @@ async def run_trusted_freezone_video_gen(
     from novelvideo.generators.video_generator import (
         ShotReference,
         VideoGenStatus,
-        create_video_generator,
     )
 
     output_path = outputs_dir(project_dir, "freezone_video_gen") / f"{job_id}.mp4"
@@ -799,7 +834,9 @@ async def run_trusted_freezone_video_gen(
         for item in (reference_items or [])
         if str(item.get("path") or "").strip()
     ]
-    generator = create_video_generator(
+    generator = create_freezone_video_generator(
+        poll_once=poll_once,
+        accepted_job_receipt=accepted_job_receipt,
         backend=backend,
         resolution=resolution,
         generate_audio=generate_audio,
@@ -832,6 +869,17 @@ async def run_trusted_freezone_video_gen(
         "beat_num": beat_num,
         "scope": scope,
     }
+    if (
+        accepted_job_receipt is not None
+        and egress_context.billing_principal.kind == "local"
+    ):
+        generate_kwargs.update(
+            accepted_job_receipt=accepted_job_receipt,
+            allow_new_video_submission=allow_new_video_submission,
+            video_resume=video_resume,
+        )
+        if poll_once:
+            generate_kwargs.update(max_polls=1, poll_interval=0, recovery_poll_once=True)
     if audio_setting:
         generate_kwargs["audio_setting"] = audio_setting
     result = await generator.generate(**generate_kwargs)
@@ -844,6 +892,7 @@ async def run_trusted_freezone_video_gen(
     if not output_path.exists():
         raise RuntimeError("video generation returned success without output")
     return output_path
+
 
 # 全能参考音频时长：厂商（doubao-seedance-2-0 / r2v）有**两条互相独立**的规则，
 # 两条都以 400 打回，只卡其中一条就等于没卡：

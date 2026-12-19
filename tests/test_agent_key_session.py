@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 import pytest
 from mcp import types
 
-from novelvideo.chat import dramaclaw_mcp
+from novelvideo.chat import agent_key_session, dramaclaw_mcp
 
 
 KEY = "fake-agent-key-DO-NOT-USE-1111"
@@ -52,6 +52,7 @@ class FakeAPI:
     business_location: str = ""
     echo_secrets: bool = False
     allow_anonymous: bool = False
+    business_bodies: dict[str, Any] = field(default_factory=dict)
     lock: Lock = field(default_factory=Lock)
 
     @property
@@ -106,7 +107,9 @@ class FakeAPI:
                 if status == 401:
                     self.invalidated.add(token)
                 return status, self.error_body(request)
-            return 200, {"ok": True, "data": {"pong": True}}
+            return 200, self.business_bodies.get(
+                request["path"], {"ok": True, "data": {"pong": True}},
+            )
 
     def error_body(self, request: dict[str, Any]) -> dict[str, Any]:
         if not self.echo_secrets:
@@ -117,6 +120,20 @@ class FakeAPI:
         secrets = [KEY, *self.issued, request["authorization"] or ""]
         return {"detail": "rejected " + " ".join(secrets),
                 "debug": {"credentials": secrets}, "extra": secrets}
+
+
+@pytest.fixture(autouse=True)
+def clear_agent_key_session_state():
+    """Clear process-wide sessions keyed by API base, as random ports can recur in a worker."""
+    agent_key_session._state.cache.clear()
+    agent_key_session._state.locks.clear()
+    agent_key_session._state.secrets.clear()
+    try:
+        yield
+    finally:
+        agent_key_session._state.cache.clear()
+        agent_key_session._state.locks.clear()
+        agent_key_session._state.secrets.clear()
 
 
 @pytest.fixture
@@ -209,6 +226,15 @@ def request_result(plugin, method="GET", path=PROJECT_PATH, **kwargs):
 def assert_success(result):
     assert result.get("ok") is True
     assert result.get("status_code") == 200
+
+
+def test_each_test_starts_without_cached_agent_sessions(plugin, api, monkeypatch):
+    assert agent_key_session._state.cache == {}
+    assert agent_key_session._state.locks == {}
+
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    assert_success(request_result(plugin))
+    assert len(agent_key_session._state.cache) == 1
 
 
 @pytest.mark.parametrize("source", ["DRAMACLAW_AGENT_KEY", "DRAMACLAW_AGENT_KEY_FILE"])
@@ -701,3 +727,377 @@ def test_key_mode_preserves_path_validation_errors(plugin, api, monkeypatch, pat
     assert type(key_error.value) is type(local_error.value)
     assert str(key_error.value) == str(local_error.value)
     assert api.requests == []
+
+
+@pytest.mark.parametrize("status,kind,reason", [
+    (401, "rejected", "agent_key_rejected"),
+    (403, "rejected", "agent_key_project_forbidden"),
+    (503, "unavailable", "agent_key_service_unavailable"),
+    (500, "unavailable", "agent_key_service_unavailable"),
+])
+def test_exchange_failure_says_whether_key_was_rejected(
+    plugin, api, monkeypatch, status, kind, reason,
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    api.exchange_status = status
+    result = request_result(plugin)
+    assert result.get("code") == "agent_key_exchange_failed"
+    assert result.get("status_code") == status
+    assert result.get("status") == kind
+    assert result.get("reason") == reason
+    assert result.get("next_action") == ("tell_user" if kind == "rejected" else "retry")
+    assert result.get("retryable") is (kind == "unavailable")
+    message = result.get("message", "")
+    if status == 403:
+        assert message == (
+            "The agent key is valid but cannot be used on this project (HTTP 403). "
+            "You can switch to a project the key can access, or ask the key owner "
+            "to check that their account has access to this project and that the key "
+            "includes it."
+        )
+        assert result["agent_instruction"] == (
+            "Do not retry with the same key for this project. Tell the user the agent "
+            "key cannot be used on this project and that they can switch to a project "
+            "the key can access, or ask the key owner to check that their account has "
+            "access to this project and that the key includes it."
+        )
+        for guidance in (message, result["agent_instruction"]):
+            assert "new agent key" not in guidance.lower()
+            assert "new key" not in guidance.lower()
+            assert "replace" not in guidance.lower()
+    elif status == 401:
+        assert "rejected" in message and "new agent key" in message
+    else:
+        assert "temporarily unavailable" in message and "try again later" in message
+
+
+def test_exchange_401_guidance_is_unchanged():
+    assert agent_key_session._failure_guidance(401) == {
+        "status": "rejected",
+        "reason": "agent_key_rejected",
+        "retryable": False,
+        "next_action": "tell_user",
+        "message": (
+            "The server rejected the agent key (HTTP 401): it is invalid, revoked, "
+            "expired or not allowed for this project. Ask the key owner for a new agent key "
+            "and configure the agent with it."
+        ),
+        "agent_instruction": (
+            "Do not retry with the same key. Tell the user the agent key was rejected "
+            "and that a new agent key must be configured."
+        ),
+    }
+
+
+@pytest.mark.parametrize("nested", [True, False], ids=["nested-code", "top-level-code"])
+def test_exchange_deleted_project_guides_user_to_restore_it(plugin, api, monkeypatch, nested):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    api.exchange_status = 409
+    server_message = "Untrusted exchange response text"
+    detail = {"code": "agent_key_project_deleted", "message": server_message}
+    monkeypatch.setattr(api, "error_body", lambda _: {"detail": detail} if nested else detail)
+
+    result = request_result(plugin)
+
+    assert len(api.exchanges) == 1
+    assert api.business == []
+    assert result["status_code"] == 409
+    assert result["reason"] == "agent_key_project_deleted"
+    assert result["status"] == "rejected"
+    assert result["retryable"] is False
+    assert result["next_action"] == "tell_user"
+    assert server_message not in json.dumps(result)
+    for guidance_field in ("message", "agent_instruction"):
+        guidance = result[guidance_field].lower()
+        for phrase in ("agent key", "valid", "project", "deleted", "restor", "owner", "web app"):
+            assert phrase in guidance
+        assert "new agent key" not in guidance
+        assert "new key" not in guidance
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": {"code": "another_conflict"}}, {"detail": "conflict"}]
+)
+def test_exchange_conflict_without_deleted_project_code_is_unavailable(
+    plugin, api, monkeypatch, body
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    api.exchange_status = 409
+    monkeypatch.setattr(api, "error_body", lambda _: body)
+
+    result = request_result(plugin)
+
+    assert result["status_code"] == 409
+    assert result["reason"] == "agent_key_service_unavailable"
+    assert result["status"] == "unavailable"
+    assert result["retryable"] is True
+    assert result["next_action"] == "retry"
+    assert api.business == []
+
+
+def test_exchange_network_failure_is_unavailable(plugin, monkeypatch):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    monkeypatch.setenv("DRAMACLAW_API_URL", "http://127.0.0.1:9")
+    result = request_result(plugin)
+    assert result.get("code") == "agent_key_exchange_failed"
+    assert result.get("status") == "unavailable"
+    assert result.get("retryable") is True
+
+
+CONFIG_PATH = "/api/v1/config"
+CANVAS_LIST_PATH = "/api/v1/projects/project-a/freezone/canvases:agent-view"
+SERVER_EXECUTOR = {"ok": True, "data": {"agent_canvas_executor": "server"}}
+BROWSER_EXECUTOR = {"ok": True, "data": {"agent_canvas_executor": "browser"}}
+CANVAS_LIST = {"ok": True, "data": {
+    "canvases": [], "quota": {"status": "available", "used": 0, "limit": 25},
+}}
+CANVAS_MANAGEMENT_TOOLS = [
+    ("freezone_list_canvases", {"project_id": "project-a"}),
+    ("freezone_create_canvas", {"project_id": "project-a", "name": "Plan"}),
+]
+
+
+@pytest.fixture
+def canvas_tools(monkeypatch, api):
+    """The stdio launcher's tools mode: the Freezone canvas tools over MCP."""
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DRAMACLAW_API_URL", api.url)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setenv("DRAMACLAW_TOOL_MODE", "freezone_canvas")
+    monkeypatch.setenv("DRAMACLAW_PROJECT_ID", "project-a")
+    monkeypatch.setattr(dramaclaw_mcp, "_PLUGIN_CACHE", {})
+    monkeypatch.setattr(dramaclaw_mcp, "_PLUGIN_TOOL_CACHE", {})
+    monkeypatch.delitem(sys.modules, "tools.registry", raising=False)
+    monkeypatch.delitem(sys.modules, "tools", raising=False)
+    dramaclaw_mcp._install_hermes_registry_shim()
+    return api
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,arguments", CANVAS_MANAGEMENT_TOOLS, ids=["list", "create"])
+@pytest.mark.parametrize("status,kind", [
+    (401, "rejected"), (403, "rejected"), (503, "unavailable"),
+])
+async def test_canvas_tools_report_key_session_failure_not_missing_executor(
+    canvas_tools, monkeypatch, tool, arguments, status, kind,
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    canvas_tools.exchange_status = status
+    result = await dramaclaw_mcp.call_tool(tool, arguments)
+    content = result.structuredContent
+    assert content.get("code") != "canvas_server_executor_required", content
+    assert content.get("code") == "agent_key_exchange_failed"
+    assert content.get("status") == kind
+    assert content.get("retryable") is (kind == "unavailable")
+    assert content.get("next_action") == ("tell_user" if kind == "rejected" else "retry")
+    assert content.get("message") and content.get("agent_instruction")
+    assert result.isError is True
+    assert canvas_tools.business == []
+
+
+@pytest.mark.asyncio
+async def test_canvas_executor_is_not_remembered_from_a_refused_key(canvas_tools, monkeypatch):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    canvas_tools.business_bodies = {CONFIG_PATH: SERVER_EXECUTOR, CANVAS_LIST_PATH: CANVAS_LIST}
+    canvas_tools.exchange_status = 401
+    refused = await dramaclaw_mcp.call_tool(*CANVAS_MANAGEMENT_TOOLS[0])
+    assert refused.structuredContent.get("status") == "rejected"
+    # Once the key is accepted again, the server executor is used without a restart.
+    canvas_tools.exchange_status = 200
+    listed = await dramaclaw_mcp.call_tool(*CANVAS_MANAGEMENT_TOOLS[0])
+    assert listed.structuredContent.get("status") == "listed", listed.structuredContent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["agent_key", "local_trust"])
+@pytest.mark.parametrize("executor,expected", [
+    (SERVER_EXECUTOR, "listed"), (BROWSER_EXECUTOR, "canvas_server_executor_required"),
+])
+async def test_canvas_executor_selection_unchanged_for_working_credentials(
+    canvas_tools, monkeypatch, credential, executor, expected,
+):
+    if credential == "agent_key":
+        monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    else:
+        monkeypatch.setenv("DRAMACLAW_LOCAL_AGENT_TRUST", "1")
+        canvas_tools.allow_anonymous = True
+    canvas_tools.business_bodies = {CONFIG_PATH: executor, CANVAS_LIST_PATH: CANVAS_LIST}
+    result = await dramaclaw_mcp.call_tool(*CANVAS_MANAGEMENT_TOOLS[0])
+    content = result.structuredContent
+    assert expected in {content.get("status"), content.get("code")}, content
+    assert len(canvas_tools.exchanges) == (1 if credential == "agent_key" else 0)
+
+
+@pytest.mark.asyncio
+async def test_canvas_request_keeps_key_refusal_after_executor_was_chosen(canvas_tools, monkeypatch):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    # Sessions this short are exchanged again on every call.
+    canvas_tools.expires_in = 30
+    canvas_tools.business_bodies = {CONFIG_PATH: SERVER_EXECUTOR, CANVAS_LIST_PATH: CANVAS_LIST}
+    listed = await dramaclaw_mcp.call_tool(*CANVAS_MANAGEMENT_TOOLS[0])
+    assert listed.structuredContent.get("status") == "listed", listed.structuredContent
+    canvas_tools.exchange_status = 403
+    refused = await dramaclaw_mcp.call_tool(*CANVAS_MANAGEMENT_TOOLS[0])
+    content = refused.structuredContent
+    assert content.get("code") == "agent_key_exchange_failed", content
+    assert content.get("status") == "rejected"
+    assert "cannot be used on this project" in content.get("message", "")
+
+
+def assert_session_failure(content: dict[str, Any], kind: str, status: int) -> None:
+    """The agent key session's own refusal, with its guidance, reached the agent."""
+    assert content.get("code") == "agent_key_exchange_failed", content
+    assert content.get("status") == kind, content
+    assert content.get("retryable") is (kind == "unavailable"), content
+    assert content.get("next_action") == ("tell_user" if kind == "rejected" else "retry"), content
+    assert content.get("message") and content.get("agent_instruction"), content
+    assert ("new agent key" in content["message"]) is (status == 401), content
+
+
+KEY_FAILURES = pytest.mark.parametrize("status,kind", [
+    (401, "rejected"), (403, "rejected"), (503, "unavailable"),
+])
+BOUND_CANVAS_WRITES = [
+    ("freezone_delete_nodes", {
+        "project_id": "project-a", "canvas_id": "canvas-a", "node_ids": ["node-a"],
+    }),
+    ("freezone_move_nodes", {
+        "project_id": "project-a", "canvas_id": "canvas-a",
+        "positions": {"node-a": {"x": 10, "y": 20}},
+    }),
+]
+
+
+@pytest.mark.asyncio
+@KEY_FAILURES
+@pytest.mark.parametrize("tool,arguments", BOUND_CANVAS_WRITES, ids=["delete", "move"])
+async def test_bound_canvas_write_reports_key_session_failure(
+    canvas_tools, monkeypatch, tool, arguments, status, kind,
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    canvas_tools.exchange_status = status
+    result = await dramaclaw_mcp.call_tool(tool, arguments)
+    assert result.structuredContent.get("code") != "canvas_revision_check_unavailable"
+    assert_session_failure(result.structuredContent, kind, status)
+    assert result.isError is True
+    assert canvas_tools.business == []
+
+
+@pytest.mark.asyncio
+async def test_bound_canvas_write_keeps_revision_check_failure_for_server_errors(
+    canvas_tools, monkeypatch,
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    canvas_tools.business_statuses = [503]
+    result = await dramaclaw_mcp.call_tool(*BOUND_CANVAS_WRITES[0])
+    content = result.structuredContent
+    assert content.get("code") == "canvas_revision_check_unavailable", content
+    assert content.get("retryable") is True
+
+
+@pytest.mark.asyncio
+@KEY_FAILURES
+async def test_canvas_context_reports_key_session_failure_with_executor_remembered(
+    canvas_tools, monkeypatch, status, kind,
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    # Sessions this short are exchanged again on every call.
+    canvas_tools.expires_in = 30
+    canvas_tools.business_bodies = {
+        CONFIG_PATH: SERVER_EXECUTOR,
+        "/api/v1/projects/project-a/freezone/canvases/canvas-a/agent-context": {
+            "ok": True, "data": {
+                "canvas_context_status": "resolved",
+                "responses": [{"type": "selection_detail", "data": {"nodes": []}}],
+            },
+        },
+    }
+    arguments = {"project_id": "project-a", "canvas_id": "canvas-a"}
+    selected = await dramaclaw_mcp.call_tool("freezone_get_selection", arguments)
+    assert selected.structuredContent.get("ok") is not False, selected.structuredContent
+    canvas_tools.exchange_status = status
+    result = await dramaclaw_mcp.call_tool("freezone_get_selection", arguments)
+    assert_session_failure(result.structuredContent, kind, status)
+
+
+@pytest.fixture
+def mainline_tools(monkeypatch, api):
+    """The stdio launcher's default mode: the DramaClaw production tools over MCP."""
+    for name in ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DRAMACLAW_API_URL", api.url)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    monkeypatch.setenv("DRAMACLAW_PROJECT_ID", "project-a")
+    monkeypatch.setattr(dramaclaw_mcp, "_PLUGIN_CACHE", {})
+    monkeypatch.setattr(dramaclaw_mcp, "_PLUGIN_TOOL_CACHE", {})
+    monkeypatch.delitem(sys.modules, "tools.registry", raising=False)
+    monkeypatch.delitem(sys.modules, "tools", raising=False)
+    dramaclaw_mcp._install_hermes_registry_shim()
+    return api
+
+
+@pytest.mark.asyncio
+@KEY_FAILURES
+async def test_production_tool_reports_key_session_failure(
+    mainline_tools, monkeypatch, status, kind,
+):
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    mainline_tools.exchange_status = status
+    result = await dramaclaw_mcp.call_tool(
+        "dramaclaw_generate_sketches", {"project_id": "project-a", "episode": 1},
+    )
+    assert_session_failure(result.structuredContent, kind, status)
+    assert mainline_tools.business == []
+
+
+@pytest.mark.asyncio
+@KEY_FAILURES
+async def test_workflow_catalog_reports_key_session_failure(
+    mainline_tools, monkeypatch, status, kind,
+):
+    from novelvideo.chat import workflow_mcp
+
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    mainline_tools.exchange_status = status
+    result = await workflow_mcp.call_tool(
+        "workflow_catalog_search", {"kind": "skills", "query": "storyboard"},
+    )
+    assert result.structuredContent.get("status") != "catalog_read_failed"
+    assert_session_failure(result.structuredContent, kind, status)
+    assert result.isError is True
+
+
+@pytest.mark.asyncio
+async def test_workflow_catalog_keeps_read_failure_for_server_errors(mainline_tools, monkeypatch):
+    from novelvideo.chat import workflow_mcp
+
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    mainline_tools.business_statuses = [503]
+    result = await workflow_mcp.call_tool(
+        "workflow_catalog_search", {"kind": "skills", "query": "storyboard"},
+    )
+    assert result.structuredContent == {
+        "ok": False, "status": "catalog_read_failed",
+        "error": "Workflow catalog is unavailable for this agent key",
+    }
+
+
+PLUGIN_FAILED_STAGE_TOOLS = {
+    # A failed preparation request becomes the tool's own failed stage or check.
+    "dramaclaw": ("dramaclaw_generate_sketches", {"project_id": "project-a", "episode": 1}),
+    "freezone": BOUND_CANVAS_WRITES[0],
+}
+
+
+@KEY_FAILURES
+def test_plugin_tool_result_carries_key_session_failure(plugin, api, monkeypatch, status, kind):
+    """What a host that reads the plugin's own result, not the MCP view, gets."""
+    monkeypatch.setenv("DRAMACLAW_AGENT_KEY", KEY)
+    api.exchange_status = status
+    name, arguments = PLUGIN_FAILED_STAGE_TOOLS[plugin.TOOLSET]
+    handler = next(handler for tool, _, handler in plugin.TOOLS if tool == name)
+    assert_session_failure(json.loads(handler(dict(arguments))), kind, status)
+    assert api.business == []

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { submitFreezoneAnalyzeVideoStory } from '@/api/ops';
+import { submitFreezoneAnalyzeVideoStory, type FreezoneVideoAnalysisJobRef } from '@/api/ops';
 import { awaitTaskCompletion } from '@/api/tasks';
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import { readUrl } from '@/lib/url-params';
@@ -15,6 +15,8 @@ const STORY_LAYOUT_HEIGHT = 360;
 export interface VideoAnalyzeStoryResult {
   /** 同步建好的 videoStory 节点 id（loading 态，数据回来后原地回填）。 */
   nodeId: string;
+  /** Resolves after the analysis API accepts the request. */
+  submission: Promise<FreezoneVideoAnalysisJobRef>;
   /** 后台链（提交 → 轮询 → 归一化回填 / 写错）settle 时 resolve（不 reject）。 */
   completion: Promise<void>;
 }
@@ -31,68 +33,40 @@ function runStoryAnalysis(
   storyNodeId: string,
   sourceNodeId: string | null,
   opts: { videoUrl: string; durationSec?: number },
-): Promise<void> {
-  return (async () => {
-    try {
-      const submitResp = (await submitFreezoneAnalyzeVideoStory(projectId, {
-        videoUrl: opts.videoUrl,
-        durationSec: opts.durationSec,
-      })) as unknown;
-      console.info('[video-analyze] submit response', submitResp);
-
-      const submitRecord =
-        submitResp && typeof submitResp === 'object'
-          ? (submitResp as Record<string, unknown>)
-          : {};
-      const taskKey =
-        typeof submitRecord.task_key === 'string' ? submitRecord.task_key : null;
-
-      let rawResult: Record<string, unknown>;
-      if (taskKey) {
-        const completed = await awaitTaskCompletion(taskKey, projectId);
-        console.info('[video-analyze] task completed', completed.result);
-        rawResult = (completed.result ?? {}) as Record<string, unknown>;
-      } else {
-        // Endpoint returned the result synchronously (OpenAPI 200 is `{}` —
-        // not guaranteed to be the async FreezoneJobAcceptedResponse).
-        console.info('[video-analyze] no task_key, treating response as inline result');
-        rawResult = submitRecord;
-      }
-
-      const rows = normalizeVideoStoryRows(rawResult);
-      console.info('[video-analyze] normalized rows', rows.length, rows);
-
-      // 把解析结果回填到承载结果的故事节点。
-      const done = useCanvasStore.getState();
-      done.updateNodeData(storyNodeId, {
-        rows,
-        rawResult,
-        isAnalyzing: false,
-        analysisError: null,
-      } as unknown as Parameters<typeof done.updateNodeData>[1]);
-      if (sourceNodeId) {
-        done.updateNodeData(sourceNodeId, {
-          isAnalyzing: false,
-          analysisError: null,
-        });
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error('[video-analyze] failed', error);
-      // 把错误写到故事节点,清掉它的 loading 态。
-      const failed = useCanvasStore.getState();
-      failed.updateNodeData(storyNodeId, {
-        isAnalyzing: false,
-        analysisError: message,
-      });
-      if (sourceNodeId) {
-        failed.updateNodeData(sourceNodeId, {
-          isAnalyzing: false,
-          analysisError: message,
-        });
-      }
+): Omit<VideoAnalyzeStoryResult, 'nodeId'> {
+  const location = readUrl();
+  const isCurrentCanvas = () => {
+    const current = readUrl();
+    return current.project === location.project && current.canvas === location.canvas;
+  };
+  const submission = submitFreezoneAnalyzeVideoStory(projectId, opts);
+  const completion = submission.then(async (response) => {
+    const taskKey = response?.task_key;
+    const result = taskKey
+      ? (await awaitTaskCompletion(taskKey, projectId, { taskType: response.task_type })).result
+      : response;
+    if (!isCurrentCanvas()) return;
+    const rawResult = (result ?? {}) as Record<string, unknown>;
+    const state = useCanvasStore.getState();
+    state.updateNodeData(storyNodeId, {
+      rows: normalizeVideoStoryRows(rawResult),
+      rawResult,
+      isAnalyzing: false,
+      analysisError: null,
+    });
+    if (sourceNodeId) {
+      state.updateNodeData(sourceNodeId, { isAnalyzing: false, analysisError: null });
     }
-  })();
+  }).catch((error: unknown) => {
+    if (!isCurrentCanvas()) return;
+    const analysisError = error instanceof Error ? error.message : String(error);
+    const state = useCanvasStore.getState();
+    state.updateNodeData(storyNodeId, { isAnalyzing: false, analysisError });
+    if (sourceNodeId) {
+      state.updateNodeData(sourceNodeId, { isAnalyzing: false, analysisError });
+    }
+  });
+  return { submission, completion };
 }
 
 /**
@@ -109,11 +83,12 @@ export function analyzeVideoStory(
   sourceNodeId: string,
   opts: {
     videoUrl: string;
+    projectId?: string;
     /** 源视频时长（秒）——没有就不下发，让后端自己探测。 */
     durationSec?: number;
   },
 ): VideoAnalyzeStoryResult | null {
-  const projectId = readUrl().project;
+  const projectId = opts.projectId ?? readUrl().project;
   if (!projectId) {
     console.error('[video-analyze] no project in URL');
     return null;
@@ -141,12 +116,14 @@ export function analyzeVideoStory(
     isAnalyzing: true,
     analysisStartedAt: Date.now(),
     analysisError: null,
-  } as unknown as Parameters<typeof store.addNode>[2]);
+  }, { avoidOverlap: true });
   store.addEdge(sourceNodeId, storyNodeId);
 
   return {
     nodeId: storyNodeId,
-    completion: runStoryAnalysis(projectId, storyNodeId, sourceNodeId, opts),
+    ...runStoryAnalysis(projectId, storyNodeId, sourceNodeId, {
+      videoUrl: opts.videoUrl, durationSec: opts.durationSec,
+    }),
   };
 }
 
@@ -186,7 +163,7 @@ export function reanalyzeVideoStory(
 
   return {
     nodeId: storyNodeId,
-    completion: runStoryAnalysis(projectId, storyNodeId, null, {
+    ...runStoryAnalysis(projectId, storyNodeId, null, {
       videoUrl: sourceVideoUrl,
       durationSec: opts?.durationSec,
     }),

@@ -270,7 +270,7 @@ export function resolveBeatContextForNode(
 }
 
 export function collectCandidateBindingsForNode(
-  edges: MainlineContextEdgeLike[],
+  edges: readonly MainlineContextEdgeLike[],
   nodeId: string,
 ): CandidateBinding[] {
   const out: CandidateBinding[] = [];

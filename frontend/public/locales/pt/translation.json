@@ -1,6 +1,7 @@
 {
   "chatSnapshot": {
     "historyIncomplete": "Parte do histórico desta conversa é grande demais para ser carregada por completo. O texto das mensagens continua disponível. Peça a um administrador para compactar o histórico.",
+    "historyUnavailable": "O histórico do assistente está temporariamente indisponível. A conversa exibida neste dispositivo foi preservada. Quando o assistente voltar a ficar disponível, a conversa será completada ao reabri-la ou ao enviar a próxima mensagem.",
     "ceHistory": {
       "title": "Parte do histórico não pôde ser carregada por completo",
       "description": "Esta conversa contém registros grandes ou inválidos, por isso parte do raciocínio e dos registros de ferramentas não foi carregada. O texto das mensagens continua disponível. Isso não significa que uma chamada ao modelo falhou.",
@@ -540,7 +541,9 @@
         "initializeExpired": "Este início de sessão por OTP já não é suficientemente recente. Inicie sessão com um novo código e tente novamente.",
         "error": "Não foi possível alterar a palavra-passe. Tente novamente."
       },
-      "languagePortuguese": "Português"
+      "languagePortuguese": "Português",
+      "languageBurmese": "မြန်မာဘာသာ",
+      "languageKorean": "한국어"
     },
     "pikoHub": {
       "play": "Piko Play",
@@ -1069,6 +1072,11 @@
         "audioOff": "Sem som"
       },
       "clarification": {
+        "adDirection": {
+          "question": "Como você prefere definir a direção criativa deste anúncio interativo?",
+          "describe": "Quero descrever a direção",
+          "recommend": "Sugira uma direção com base nos diferenciais do produto"
+        },
         "cancelled": "Cancelado",
         "skipped": "Ignorado",
         "submitted": "Enviado",
@@ -2164,6 +2172,9 @@
       "configureHint": "Configure o estilo do projeto na página de importação"
     },
     "voiceSamples": {
+      "aiGenerate": "Gerar voz com IA",
+      "aiGenerateTitle": "Gerar voz com IA para «{{slot}}»",
+      "generated": "Voz gerada com IA e guardada",
       "title": "Amostras de voz (IndexTTS2)",
       "hint": "Normalmente, carregue apenas a voz predefinida. Substitua as faixas etárias apenas quando as variantes precisarem de um som diferente.",
       "defaultRequired": "Predefinida (obrigatória)",
@@ -2744,6 +2755,9 @@
   },
   "assets": {
     "common": {
+    "legacyProjectTitle": "Importe o texto novamente",
+    "legacyProjectReimport": "Crie um projeto e importe o texto original para continuar. O projeto e a mídia existentes continuam disponíveis.",
+    "legacyProjectCreate": "Criar projeto",
       "renameTitle": "Mudar o nome do recurso",
       "confirmRename": "Mudar o nome altera o ID do recurso. Os planos, storyboards e resultados gerados existentes não serão migrados automaticamente. Poderá ser necessário voltar a planear e gerar depois de guardar. Continuar?",
       "edit": "Editar",
@@ -3152,6 +3166,7 @@
       "drama": "Drama premium"
     },
     "visualStyles": {
+      "epicScifiLiveAction": "Ficção científica épica em imagem real",
       "anime": "Anime",
       "chinesePeriodDrama": "Drama do Período Chinês",
       "guomanFantasy": "Xianxia Guoman 3D",
@@ -3857,6 +3872,8 @@
       "video": "Vídeo"
     },
     "script": {
+      "aiSuggestSettings": "Sugestão da IA",
+      "aiSuggestionApplied": "Sugestão da IA aplicada: {{reason}}",
       "rhythmDuration": "Duração",
       "rhythmLiteral": "Linha a linha",
       "rhythmDurationHint": "Dividir as cenas pela duração pretendida",
@@ -4141,6 +4158,9 @@
         "prereqHintVoices": ". Aceda a Ativos > Vozes para carregar ou aparar uma voz predefinida para o narrador."
       },
       "video": {
+        "narratorVoiceAiGenerate": "Gerar com IA",
+        "narratorVoiceAiGenerateTitle": "Gerar voz de narração",
+        "narratorVoiceGenerated": "Voz de narração gerada com IA e guardada",
         "started": "Vídeo da batida n.º {{n}} iniciado",
         "regenFailed": "Falha na regeneração",
         "model": "Modelo",
@@ -6304,6 +6324,8 @@
     "annotateResultTitle": "Resultado da anotação"
   },
   "nodeToolbar": {
+    "moreActions": "Mais ações",
+    "copyFailed": "Falha ao copiar",
     "aiEdit": "Edição com IA",
     "panorama": "Panorama",
     "generateDirectorWorld": "Gerar mundo 3DGS",
@@ -6334,6 +6356,7 @@
     "copied": "Copiado",
     "download": "Transferir",
     "ungroup": "Desagrupar",
+    "deleteGroup": "Excluir",
     "saveAs": "Guardar como...",
     "noDownloadPresetPathsHint": "Nenhuma pasta de gravação rápida configurada. Utilize a pasta de transferências predefinida.",
     "storyboardLine": "Célula {{index}}: {{content}}",
@@ -6584,6 +6607,7 @@
     }
   },
   "modelPicker": {
+    "details": "Detalhes de {{model}}",
     "provider": "Fornecedor",
     "model": "Modelo",
     "empty": "Nenhum modelo disponível"
@@ -6950,6 +6974,7 @@
     },
     "upload": {
       "uploadedAlt": "Recurso carregado",
+      "unsupportedHeif": "Imagens HEIC/HEIF ainda não são compatíveis. Envie um arquivo JPEG ou PNG.",
       "hint": "Arraste para aqui ou clique em carregar para adicionar uma imagem ou um vídeo",
       "uploadImage": "Carregar imagem",
       "uploading": "A carregar",
@@ -6986,6 +7011,8 @@
       "generateFailed": "A geração falhou"
     },
     "operationPanel": {
+      "details": "Ver detalhes",
+      "options": "Definições avançadas",
       "expand": "Expandir",
       "collapse": "Recolher"
     },
@@ -6996,7 +7023,8 @@
         "textToVideo": "Texto para vídeo",
         "imageToPrompt": "Imagem para instrução",
         "textToMusic": "Clonar áudio",
-        "textToMusicGen": "Texto para música"
+        "textToMusicGen": "Texto para música",
+        "textToVoiceDesign": "Texto para voz"
       },
       "placeholder": "Escreva uma ideia para uma história, cena ou personagem. Por exemplo: numa estação antiga, numa noite chuvosa, uma carta que chega tarde muda a decisão de todos.",
       "generatePlaceholder": "Descreva a história, cena, personagem, diálogo ou instrução criativa que pretende gerar…",
@@ -7009,7 +7037,8 @@
         "textToVideo": "Grupo de texto para vídeo",
         "imageToPrompt": "Grupo de imagem para pedido",
         "textToMusic": "Grupo de texto para música",
-        "cloneAudio": "Grupo de clonagem de voz"
+        "cloneAudio": "Grupo de clonagem de voz",
+        "textToVoiceDesign": "Grupo de texto para voz"
       },
       "detachUpstreamImage": "Desligar esta referência"
     },
@@ -7047,6 +7076,8 @@
       }
     },
     "videoNode": {
+      "askAgent": "Gerar com Xia Director",
+      "askAgentDraft": "Gera um vídeo em {{node}}. Usa a instrução, as referências e as definições existentes e escolhe valores predefinidos adequados para o restante.",
       "uploading": "A carregar...",
       "generating": "A gerar...",
       "noVideo": "Sem vídeo",
@@ -7207,6 +7238,7 @@
         "modelUnsupported": "Este modelo não suporta referências universais. Mude de modelo ou escolha outro modo de geração."
       },
       "generation": {
+        "awaitingReceipt": "A verificar o pedido de vídeo. Aguarde o resultado original antes de voltar a enviar.",
         "noResult": "A geração de vídeo não devolveu resultados",
         "failed": "A geração de vídeo falhou",
         "faceBlockedMessage": "Os recursos contêm um rosto humano real e foram bloqueados pela política de segurança de conteúdos. Ative abaixo a opção «Revisão de recursos com pessoas reais» e tente novamente (a revisão pode demorar mais tempo e não há garantia de aprovação).",
@@ -7411,6 +7443,10 @@
       "voiceMissing": "Não está selecionada nenhuma voz personalizada utilizável",
       "translate": "Traduzir (chinês ⇄ inglês)",
       "voiceSettings": "Definições de voz",
+      "cloneModel": "Modelo de voz",
+      "noCloneModel": "Selecione um modelo de voz disponível",
+      "cloneModelsLoadFailed": "Falha ao carregar os modelos de voz",
+      "cloneVoiceIdRequired": "Este modelo exige um ID de voz do fornecedor e não aceita diretamente um áudio de referência.",
       "advancedSettings": "Definições avançadas",
       "generate": "Gerar",
       "generateWithoutVoice": "Gerar (ignorar quando não estiver selecionada uma voz personalizada)",
@@ -7425,6 +7461,14 @@
       "copied": "Copiado",
       "copyFailed": "Falha ao copiar",
       "copyVoiceRef": "Copiar referência da voz",
+      "currentVoice": "Voz: {{name}}",
+      "voiceMissingShort": "Nenhuma",
+      "browseVoices": "Explorar biblioteca de vozes…",
+      "designVoice": "Descrever uma nova voz",
+      "uploadCloneVoice": "Clonar de uma gravação",
+      "backToSpeech": "Voltar à fala",
+      "quickDesignSave": "Salvar e usar aqui",
+      "quickVoiceApplied": "Usando a nova voz: {{name}}",
       "switchVoice": "Escolher voz"
     },
     "voiceRef": {
@@ -7439,6 +7483,18 @@
       "identityFallback": "Identidade"
     },
     "voiceModal": {
+      "deleteVoice": "Excluir \"{{name}}\"",
+      "deleteTitle": "Excluir a voz \"{{name}}\"?",
+      "deleteDescription": "Esta ação não pode ser desfeita. Os nós que usam esta voz precisarão de outra.",
+      "delete": "Excluir",
+      "deleted": "\"{{name}}\" excluída",
+      "deleteFailed": "Não foi possível excluir a voz. Tente novamente.",
+      "playPreview": "Ouvir \"{{name}}\"",
+      "pausePreview": "Pausar prévia",
+      "previewFailed": "Não foi possível reproduzir a prévia",
+      "noPreview": "Sem áudio de prévia",
+      "backToList": "Voltar às vozes",
+      "saveAndUse": "Salvar e usar",
       "title": "Escolher uma voz",
       "close": "Fechar",
       "tab": {
@@ -8001,6 +8057,7 @@
         }
       },
       "skillStatus": {
+        "inputs": "Entradas",
         "generating": "A gerar...",
         "submit": "Submeter",
         "queued": "Em fila...",
@@ -8119,10 +8176,66 @@
     "secretSavedBadge": "Guardado",
     "secretSavedPlaceholder": "Guardado · {{preview}} (introduza um novo valor para substituir)",
     "pages": {
-      "models": "Modelos e canais",
+      "models": "Modelos",
       "storage": "Armazenamento de multimédia",
       "freezoneSkills": "Competências da Freezone",
-      "freezoneRecipes": "Receitas da Freezone"
+      "freezoneRecipes": "Receitas da Freezone",
+      "agentKeys": "Agent Key"
+    },
+    "agentKeys": {
+      "title": "Agent Key",
+      "intro": "Uma agent key permite que ferramentas de IA externas (clientes MCP) ajam em seu nome nos projetos selecionados e gastem seus créditos. Não a compartilhe. Se a chave for perdida ou vazada, revogue-a imediatamente.",
+      "create": {
+        "title": "Criar chave",
+        "label": "Nome",
+        "labelPlaceholder": "ex.: Meu cliente MCP",
+        "scope": "Acesso a projetos",
+        "scopeSelected": "Projetos selecionados",
+        "scopeAll": "Todos os projetos",
+        "allWarning": "Esta chave pode agir em todos os seus projetos atuais e em qualquer projeto que você criar depois.",
+        "projectsLoading": "Carregando projetos…",
+        "projectsError": "Não foi possível carregar seus projetos.",
+        "noProjects": "Você ainda não tem projetos.",
+        "selectProject": "Selecione pelo menos um projeto.",
+        "submit": "Criar chave",
+        "created": "Agent key criada"
+      },
+      "reveal": {
+        "title": "Sua nova agent key",
+        "keyLabel": "Agent key",
+        "warning": "Esta chave é exibida apenas uma vez. Copie-a agora e guarde-a em local seguro; não será possível vê-la novamente.",
+        "usage": "No seu cliente MCP, use o endpoint {{tools}} ou {{workflows}} e envie o cabeçalho HTTP {{header}}.",
+        "copy": "Copiar",
+        "copied": "Agent key copiada",
+        "copyFailed": "Falha ao copiar. Copie a chave manualmente.",
+        "done": "Concluir"
+      },
+      "list": {
+        "title": "Suas chaves",
+        "loading": "Carregando chaves…",
+        "empty": "Você ainda não tem agent keys.",
+        "retry": "Tentar novamente",
+        "allProjects": "Todos os projetos",
+        "projects": "Projetos: {{names}}",
+        "created": "Criada em {{time}}",
+        "lastUsed": "Último uso {{time}}",
+        "neverUsed": "Nunca usada",
+        "expires": "Expira em {{time}}"
+      },
+      "status": {
+        "active": "Ativa",
+        "revoked": "Revogada",
+        "expired": "Expirada"
+      },
+      "revoke": {
+        "button": "Revogar",
+        "aria": "Revogar {{label}}",
+        "confirmTitle": "Revogar agent key",
+        "confirmDescription": "Revogar “{{label}}”? As ferramentas que usam esta chave deixarão de funcionar imediatamente. Esta ação não pode ser desfeita.",
+        "confirm": "Revogar",
+        "cancel": "Cancelar",
+        "done": "Agent key revogada"
+      }
     },
     "freezoneCatalog": {
       "skills": {
@@ -8364,7 +8477,93 @@
       "statusActive": "Ativo",
       "gatewayWarningIconLabel": "O gateway de modelos não está configurado",
       "gatewayNotConfiguredImpact": "O gateway de modelos ativo não está configurado. As chamadas a modelos de texto, imagem, vídeo e áudio irão falhar; configure o canal oficial ou inicialize a NewAPI local antes de gerar conteúdo.",
+      "builtin": {
+        "activate": "Guardar e ativar",
+        "loading": "Carregando configurações de modelos",
+        "select": "Selecionar modelo",
+        "intro": "Adicione um serviço e escolha os modelos. O servidor local envia as solicitações diretamente.",
+        "purpose": "Uso",
+        "feature": "Função",
+        "other": "Outras funções",
+        "hint": "Escolha o serviço e o modelo de cada uso ou digite o nome do modelo. Por padrão, o storyboard usa o modelo de imagem.",
+        "overrideHint": "Estas escolhas têm prioridade. Escolha o padrão para voltar ao modelo desse uso.",
+        "retry": "Recarregar configurações de modelo",
+        "features": {
+          "COGNEE_LLM_MODEL": "Extração de conhecimento",
+          "KEYFRAME_PROMPT_MODEL": "Prompts de quadro-chave",
+          "SCENE_OVERLAP_ANALYSIS_MODEL": "Sobreposição de cenas",
+          "SCENE_SPATIAL_CONTRACT_MODEL": "Restrições espaciais de cena"
+        },
+        "search": "Buscar serviço ou modelo",
+        "models": "Modelos",
+        "noMatch": "Nenhum serviço encontrado",
+        "unsupported": "Protocolo incompatível com este uso",
+        "tooManyModels": "A combinação excederia 4.096 modelos. A lista original foi mantida.",
+        "provider": "Serviços",
+        "name": "Nome do serviço",
+        "protocol": "Protocolo",
+        "add": "Adicionar serviço",
+        "remove": "Remover",
+        "confirm": "Limpar também as seleções desse serviço ao salvar?",
+        "test": "Conectar e listar modelos",
+        "selectAll": "Selecionar tudo",
+        "selectNew": "Selecionar novos",
+        "removeAll": "Remover tudo",
+        "restoreAll": "Restaurar tudo",
+        "removeSelected": "Remover seleção",
+        "restoreSelected": "Restaurar seleção",
+        "removeMatches": "Remover resultados",
+        "restoreMatches": "Restaurar resultados",
+        "syncTitle": "Escolher modelos para sincronizar",
+        "listed": "Já na lista",
+        "addSelected": "Adicionar à lista",
+        "cancel": "Cancelar",
+        "connectedEmpty": "Ligado. Nenhum modelo devolvido. Pode introduzir um nome manualmente.",
+        "syncHint": "Os modelos atuais mantêm-se. A seleção de novos modelos aplica-se aos resultados da pesquisa. Marque os removidos individualmente para os restaurar e guarde as alterações.",
+        "manageModels": "Gerir modelos",
+        "findModel": "Pesquisar modelos",
+        "removed": "Removidos",
+        "restore": "Restaurar",
+        "inUse": "Em uso",
+        "noModels": "Sem modelos para mostrar",
+        "removeHint": "Os modelos removidos ficam fora da lista nas próximas sincronizações. As escolhas existentes mantêm-se ativas.",
+        "removeService": "Remover serviço",
+        "listLimit": "A lista de destino atingiu o limite de 4096 modelos.",
+        "connected": "Ligado · {{total}} disponíveis · {{added}} adicionados",
+        "optional": "Opcional para serviços locais",
+        "retained": "Salvo, deixe em branco para manter",
+        "clearKey": "Limpar chave salva",
+        "keyChanged": "Insira ou limpe a chave após mudar a URL ou o protocolo.",
+        "defaults": "Modelos padrão",
+        "agent": "Agente",
+        "text": "Texto",
+        "vision": "Visão",
+        "image": "Imagem",
+        "storyboard_image": "Storyboard",
+        "video": "Vídeo",
+        "tts": "Voz",
+        "music": "Música",
+        "embedding": "Embeddings",
+        "dimensions": "Dimensões",
+        "model": "Nome do modelo",
+        "inherit": "Usar padrão",
+        "unset": "Sem modelo",
+        "incompatible": "Escolha novamente",
+        "probe": "Testar agente",
+        "cost": "Uma solicitação será enviada e poderá gerar custos.",
+        "agentOk": "Teste de ferramentas do agente concluído.",
+        "advanced": "Ajustes por função",
+        "reset": "Redefinir",
+        "save": "Salvar alterações",
+        "saved": "Conexão direta salva e ativada.",
+        "invalid": "Verifique nomes, URLs, protocolos e parâmetros.",
+        "incomplete": "Defina um modelo padrão e preencha os nomes selecionados.",
+        "workflow": "Cole o fluxo ComfyUI em JSON no formato API.",
+        "stale": "As configurações mudaram. Redefina antes de editar.",
+        "failed": "Verifique a URL, a chave e o protocolo. Você pode digitar o modelo manualmente."
+      },
       "modes": {
+        "builtin": "Direto",
         "official": "Oficial",
         "custom": "Personalizado",
         "hybrid": "Híbrido local + oficial"
@@ -8590,6 +8789,8 @@
           "novelImport": "XiaLiao · Base de conhecimento de romances (Cognee)"
         },
         "features": {
+          "SKETCH_GATE": "Verificar a qualidade visual do esboço",
+          "VIDEO_PROMPT_TRANSLATOR": "Otimizar as instruções de vídeo em inglês",
           "HERMES": "Modelo de conversação do AI Director",
           "GLOBAL_VIDEO_OPTIMIZER": "Otimizar prompts de vídeo a partir de elementos visuais",
           "SEEDANCE2_PROMPT_COMPOSER": "Compor prompts de geração de vídeo",
@@ -8641,7 +8842,13 @@
       },
       "mediaModels": {
         "title": "Modelos de geração de imagem/vídeo/áudio",
-        "description": "Os modelos provêm da configuração local personalizada atual. Adicione modelos de imagem ou vídeo e configure as capacidades apresentadas no XiaHua.",
+        "description": "Gira modelos locais de imagem, vídeo, áudio e blockout e as suas capacidades.",
+        "audioPurpose": "Finalidade do áudio",
+        "speech": "Síntese de voz",
+        "promptedSpeech": "Criar voz por descrição",
+        "voiceDesign": "Criar voz com modelo de destino",
+        "audioTarget": "Modelo de síntese de destino",
+        "audioTargetRequired": "Selecione um modelo de síntese compatível. Ative-o se o modelo de criação de voz estiver ativo.",
         "addModel": "Adicionar modelo",
         "addModelTitle": "Adicionar modelo multimédia",
         "editModelTitle": "Editar modelo multimédia",
@@ -10139,6 +10346,7 @@
       "collapsePanels": "Collapse panels",
       "expandPanels": "Expand panels",
       "sceneTooLarge": "The scene is too large to save. Remove some objects and try again.",
+      "externalSceneAdopted": "O agente alterou esta cena e ela foi carregada. Desfaça para recuperar suas edições.",
       "limitReached": "This object type has reached its limit",
       "noProject": "No project in the current URL — cannot upload a model",
       "propUpload": {

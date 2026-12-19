@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 import numpy as np
 from PIL import Image
 
+from novelvideo.ports.video_receipts import VideoReceiptRef
 from novelvideo.shared.failure_signals import with_upstream_status
 from novelvideo.freezone.paths import output_path_for_job, outputs_dir
 from novelvideo.freezone.video_slowdown import slowdown_factor
@@ -67,6 +68,7 @@ async def run_freezone_gen(
     request_schema: Optional[dict[str, Any]] = None,
     output_task_type: str = "freezone_gen",
     egress_context: TrustedEgressContext | None = None,
+    egress_business_task_id: str | None = None,
 ) -> Path:
     """text → image (with optional reference images).
 
@@ -135,6 +137,7 @@ async def run_freezone_gen(
             config=cfg,
             egress_context=egress_context,
             egress_capability="freezone.image.generate",
+            egress_business_task_id=egress_business_task_id,
         )
     else:
         await generate_text_to_image(
@@ -147,6 +150,7 @@ async def run_freezone_gen(
             config=cfg,
             egress_context=egress_context,
             egress_capability="freezone.image.generate",
+            egress_business_task_id=egress_business_task_id,
         )
     return out
 
@@ -1829,7 +1833,10 @@ async def run_freezone_video_gen(
     gen_mode: Optional[str] = None,
     model_params: Optional[dict[str, Any]] = None,
     request_schema: Optional[dict[str, Any]] = None,
-    accepted_job_receipt: Path | None = None,
+    accepted_job_receipt: VideoReceiptRef | None = None,
+    allow_new_video_submission: bool = True,
+    video_resume: dict | None = None,
+    poll_once: bool = False,
 ) -> Path:
     """Freezone 文生视频。
 
@@ -1844,7 +1851,6 @@ async def run_freezone_video_gen(
 
     from novelvideo.generators.video_generator import (
         ShotReference,
-        create_video_generator,
         parse_newapi_video_backend,
     )
 
@@ -1858,6 +1864,7 @@ async def run_freezone_video_gen(
         if str(item.get("path") or "").strip()
     ]
     from novelvideo.freezone.video_node import (
+        create_freezone_video_generator,
         effective_video_human_review,
         is_freezone_seedance2_backend,
     )
@@ -1869,7 +1876,9 @@ async def run_freezone_video_gen(
         last_frame_path=last_frame_path,
     )
 
-    video_gen = create_video_generator(
+    video_gen = create_freezone_video_generator(
+        poll_once=poll_once,
+        accepted_job_receipt=accepted_job_receipt,
         backend=backend,
         resolution=resolution,
         generate_audio=generate_audio,
@@ -1914,6 +1923,8 @@ async def run_freezone_video_gen(
                 f"backend {backend} requires a first-frame image reference"
             )
         extra_kwargs: dict[str, object] = {}
+        if poll_once:
+            extra_kwargs.update(max_polls=1, poll_interval=0, recovery_poll_once=True)
         if audio_setting:
             extra_kwargs["audio_setting"] = audio_setting
         result = await video_gen.generate(
@@ -1934,6 +1945,8 @@ async def run_freezone_video_gen(
             ),
             gen_mode=gen_mode,
             accepted_job_receipt=accepted_job_receipt,
+            allow_new_video_submission=allow_new_video_submission,
+            video_resume=video_resume,
             **extra_kwargs,
         )
     if not result or result.status.value != "done":

@@ -205,7 +205,13 @@ async def generate_prop_reference(
         or prop_provider
         or str(config.get("provider") or "google").strip().lower()
     )
-    if provider == "provider_hub":
+    from novelvideo.model_providers.config import image_config
+
+    direct = image_config(selected_model or "")
+    if direct:
+        provider = "openai"
+        api_key, model, base_url = direct["api_key"], direct["model"], direct["base_url"]
+    elif provider == "provider_hub":
         hub_config = get_grid_generation_config(selection_override="provider_hub_image")
         api_key = hub_config.get("api_key")
         model = selected_model or resolve_prop_reference_image_model()

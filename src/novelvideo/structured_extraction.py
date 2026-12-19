@@ -1010,6 +1010,10 @@ class CharacterAppearance(BaseModel):
         default="", description="纯面部特征描述（发型、眼睛、肤色、脸型），不含服装"
     )
 
+    voice_prompt: str = Field(
+        default="", description="可直接用于声音设计模型的中文声线描述"
+    )
+
 
 class CharacterAppearanceList(BaseModel):
     characters: list[CharacterAppearance] = Field(default_factory=list)
@@ -1031,6 +1035,8 @@ role、body_type、face_prompt 必须使用用户消息指定的输出语言。
    格式：[性别]，[年龄段]，[发型发色]，[眼睛特征]，[肤色]，[脸型/骨骼]
    示例："女性，二十多岁，黑色长发马尾，黑色杏眼，小麦肤色，瓜子脸"
    ⚠️ 绝对不要在 face_prompt 中描述服装、配饰或场景。服装由后续身份规划单独处理。
+7. voice_prompt: 可直接用于语音设计的中文声线提示词，约 80–180 个汉字。
+   描述年龄感、音高、音色、语速、咬字、情绪与录音质感，不写外貌、剧情或具体台词。
 
 不要新增角色，不要删除角色，不要合并角色。输入给几个就返回几个。"""
 
@@ -1065,7 +1071,7 @@ def _create_character_appearance_agent(agent: Any = None):
 #
 # 2: ``is_main`` left the payload for the cast-level key below.
 # 4: pass verified extraction evidence_text into appearance prompts.
-CHARACTER_APPEARANCE_CACHE_VERSION = 4
+CHARACTER_APPEARANCE_CACHE_VERSION = 5
 
 CHARACTER_APPEARANCE_CACHE_TYPE = "character_appearance"
 
@@ -1162,6 +1168,7 @@ def appearance_to_cache_payload(appearance: CharacterAppearance) -> str:
             "age_group": appearance.age_group,
             "body_type": appearance.body_type,
             "face_prompt": appearance.face_prompt,
+            "voice_prompt": appearance.voice_prompt,
         },
         ensure_ascii=False,
     )
@@ -1200,6 +1207,7 @@ def appearance_from_cache_payload(payload: str) -> CharacterAppearance | None:
         age_group=normalize_age_group(data.get("age_group", "")),
         body_type=str(data.get("body_type") or ""),
         face_prompt=str(data.get("face_prompt") or ""),
+        voice_prompt=str(data.get("voice_prompt") or ""),
     )
     return appearance if is_usable_appearance(appearance) else None
 
@@ -1476,6 +1484,7 @@ async def enrich_character_appearances(
                 age_group=normalize_age_group(entry.age_group),
                 body_type=entry.body_type,
                 face_prompt=entry.face_prompt,
+                voice_prompt=entry.voice_prompt.strip(),
             )
             if is_usable_appearance(appearance):
                 produced[item.name] = appearance

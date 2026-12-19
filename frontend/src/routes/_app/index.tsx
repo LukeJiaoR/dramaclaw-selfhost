@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  useNavigate,
+  useRouter,
+} from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -86,7 +90,10 @@ import {
   useEpisodeWorkbenchStore,
 } from "@/stores/episode-workbench-store";
 import { useProjectNavStore } from "@/stores/project-nav-store";
-import { surfaceAccess, useProductSurfaces } from "@/lib/queries/product-surfaces";
+import {
+  surfaceAccess,
+  useProductSurfaces,
+} from "@/lib/queries/product-surfaces";
 
 type PendingAction =
   | { kind: "archive"; project: string; name: string }
@@ -111,7 +118,8 @@ export function getProjectNameValidationKey(name: string): string | null {
 }
 
 const PROJECT_CARD_MIN_HEIGHT_CLASS = "min-h-[12.75rem]";
-const RECENTLY_CREATED_PROJECT_KEY = "supertale-dashboard-recent-created-project";
+const RECENTLY_CREATED_PROJECT_KEY =
+  "supertale-dashboard-recent-created-project";
 
 function readRecentlyCreatedProject(): string | null {
   if (typeof window === "undefined") return null;
@@ -206,237 +214,232 @@ function ProjectCard({
   const relativeDeleted = summary.deletedAt
     ? formatRelativeTime(summary.deletedAt, t)
     : null;
-
-  const clickable = !isDeleted;
-  const containerClick = (e: React.MouseEvent) => {
-    const target = e.target as HTMLElement;
-    if (target.closest("[data-project-menu]")) return;
-    if (clickable) onOpen();
-  };
-
   const sm = size === "sm";
 
   return (
     <div
-      onFocus={() => {
-        if (clickable) onPreload?.();
-      }}
-      onMouseEnter={() => {
-        if (clickable) onPreload?.();
-      }}
-      onClick={containerClick}
-      onKeyDown={(e) => {
-        if (!clickable) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpen();
-        }
-      }}
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
       className={cn(
-        "group relative flex h-full flex-col rounded-lg border border-white/10 bg-white/[0.04] transition-all duration-300 ease-out",
-        PROJECT_CARD_MIN_HEIGHT_CLASS,
-        sm ? "p-2 pt-4" : "p-3 pt-5",
-        clickable && "cursor-pointer hover:border-foreground/15 hover:bg-white/[0.08]",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+        "group relative h-full",
         isArchived && "opacity-70",
         isDeleted && "opacity-50",
       )}
     >
-      <div className="mx-auto flex w-full flex-col">
-        <div
-          className={cn(
-            "project-cover relative mx-auto mb-3 flex aspect-[16/10] w-[90%] items-end justify-center overflow-visible rounded-lg pb-1",
-            isDeleted && "grayscale",
-          )}
-        >
-          <ProjectFolder
-            color={primary}
-            initial={initial}
-            width="100%"
-            size={sm ? 0.92 : 1}
-            className="translate-y-1"
-          />
-          {isArchived && (
-            <div className="absolute bottom-2 right-2 rounded-full bg-background/60 px-2 py-0.5 text-[10px] font-medium text-foreground backdrop-blur-sm">
-              {t("project.archivedBadge")}
-            </div>
-          )}
-        </div>
-
-        <div className="flex w-full items-start justify-between gap-1">
-          <h3
-            className="ml-[5%] min-w-0 truncate text-sm font-semibold text-foreground"
-            title={summary.name}
-          >
-            {summary.name}
-          </h3>
+      <button
+        type="button"
+        onClick={onOpen}
+        onFocus={() => onPreload?.()}
+        onMouseEnter={() => onPreload?.()}
+        disabled={isDeleted}
+        aria-label={summary.name}
+        className={cn(
+          "flex h-full w-full flex-col rounded-lg border border-white/10 bg-white/[0.04] text-left transition-all duration-300 ease-out",
+          PROJECT_CARD_MIN_HEIGHT_CLASS,
+          sm ? "p-2 pt-4" : "p-3 pt-5",
+          "hover:border-foreground/15 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+        )}
+      >
+        <div className="mx-auto flex w-full flex-col">
           <div
-            data-project-menu
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
+            className={cn(
+              "project-cover relative mx-auto mb-3 flex aspect-[16/10] w-[90%] items-end justify-center overflow-visible rounded-lg pb-1",
+              isDeleted && "grayscale",
+            )}
           >
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <button
-                    type="button"
-                    className="shrink-0 p-0.5 text-muted-foreground opacity-0 transition-colors hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
-                    aria-label={t("project.actionsLabel")}
-                  />
-                }
-              >
-                <MoreHorizontal className="size-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                side="right"
-                align="start"
-                sideOffset={8}
-                className="w-32 rounded-md p-1 shadow-xl shadow-black/20 [&_[data-slot=dropdown-menu-item]]:min-h-8 [&_[data-slot=dropdown-menu-item]]:gap-2 [&_[data-slot=dropdown-menu-item]]:rounded-sm [&_[data-slot=dropdown-menu-item]]:px-2 [&_[data-slot=dropdown-menu-item]]:py-1.5 [&_[data-slot=dropdown-menu-item]]:text-xs [&_[data-slot=dropdown-menu-item]:focus]:bg-white/8 [&_[data-slot=dropdown-menu-item]:focus]:text-current [&_[data-slot=dropdown-menu-item][data-variant=destructive]:focus]:bg-white/8 [&_[data-slot=dropdown-menu-item][data-variant=destructive]:focus]:text-destructive [&_[data-slot=dropdown-menu-item]_svg]:size-3.5"
-              >
-                <DropdownMenuGroup>
-                  {isActive && (
-                    <>
-                      <DropdownMenuItem onClick={onOpen}>
-                        <FolderOpen className="size-4" />
-                        {t("project.actions.open")}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => openFreezoneProject(projectRouteParam(summary))}
-                      >
-                        <Brush className="size-4" />
-                        {t("project.actions.openFreezone")}
-                      </DropdownMenuItem>
-                      {canLifecycle && (
-                        <>
-                          <DropdownMenuItem onClick={() => onAction("archive")}>
-                            <ArchiveRestore className="size-4" />
-                            {t("project.actions.archive")}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => onAction("delete")}
-                            variant="destructive"
-                          >
-                            <Trash2 className="size-4" />
-                            {t("project.actions.delete")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </>
-                  )}
-                  {isArchived && (
-                    <>
-                      <DropdownMenuItem onClick={onOpen}>
-                        <FolderOpen className="size-4" />
-                        {t("project.actions.open")}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => openFreezoneProject(projectRouteParam(summary))}
-                      >
-                        <Brush className="size-4" />
-                        {t("project.actions.openFreezone")}
-                      </DropdownMenuItem>
-                      {canManageGrants && (
-                        <DropdownMenuItem onClick={onShare}>
-                          <Share2 className="size-4" />
-                          {t("project.actions.share")}
-                        </DropdownMenuItem>
-                      )}
-                      {canLifecycle && (
-                        <>
-                          <DropdownMenuItem onClick={() => onAction("unarchive")}>
-                            <ArchiveRestore className="size-4" />
-                            {t("project.actions.unarchive")}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => onAction("delete")}
-                            variant="destructive"
-                          >
-                            <Trash2 className="size-4" />
-                            {t("project.actions.delete")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </>
-                  )}
-                  {isDeleted && (
-                    <>
-                      {canLifecycle && (
-                        <>
-                          <DropdownMenuItem onClick={() => onAction("restore")}>
-                            <Undo2 className="size-4" />
-                            {t("project.actions.restore")}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => onAction("purge")}
-                            variant="destructive"
-                          >
-                            <Trash2 className="size-4" />
-                            {t("project.actions.purge")}
-                          </DropdownMenuItem>
-                        </>
-                      )}
-                    </>
-                  )}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <ProjectFolder
+              color={primary}
+              initial={initial}
+              width="100%"
+              size={sm ? 0.92 : 1}
+              className="translate-y-1"
+            />
+            {isArchived && (
+              <div className="absolute bottom-2 right-2 rounded-full bg-background/60 px-2 py-0.5 text-[10px] font-medium text-foreground backdrop-blur-sm">
+                {t("project.archivedBadge")}
+              </div>
+            )}
           </div>
-        </div>
 
-        {!isDeleted && (
-          <div className="mx-auto mt-2 flex w-[90%] min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums">
-            <span className="tabular-nums">
-              {t("project.card.episodes", { count: summary.episodeCount ?? 0 })}
-            </span>
-            {relativeEdited ? (
-              <>
-                <span className="text-muted-foreground/45" aria-hidden>
-                  ·
-                </span>
-                <span className="min-w-0 truncate">
-                  {t("project.card.editedAgo", { time: relativeEdited })}
-                </span>
-              </>
-            ) : null}
+          <div className="flex w-full items-start gap-1">
+            <h3
+              className="ml-[5%] min-w-0 truncate text-sm font-semibold text-foreground"
+              title={summary.name}
+            >
+              {summary.name}
+            </h3>
           </div>
-        )}
 
-        {isDeleted && (
-          <div className="mt-1 text-[11px] tabular-nums text-muted-foreground/80">
-            <span className="font-medium text-destructive/80">
-              {relativeDeleted
-                ? t("project.card.deletedAgo", { time: relativeDeleted })
-                : t("project.archivedBadge")}
-            </span>
-          </div>
-        )}
-
-        {!isDeleted && (
-          <div className="mt-3.5 flex min-w-0 items-center justify-between gap-1.5 text-[10px] leading-none text-muted-foreground/80">
-            <div className="ml-[5%] flex min-w-0 items-center gap-1.5" title={ownershipMetaLabel}>
-              <span className="min-w-0 truncate">{visibleOwnershipLabel}</span>
-              {!isShared ? <span className="sr-only">{roleLabel}</span> : null}
+          {!isDeleted && (
+            <div className="mx-auto mt-2 flex w-[90%] min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums">
+              <span className="tabular-nums">
+                {t("project.card.episodes", {
+                  count: summary.episodeCount ?? 0,
+                })}
+              </span>
+              {relativeEdited ? (
+                <>
+                  <span className="text-muted-foreground/45" aria-hidden>
+                    ·
+                  </span>
+                  <span className="min-w-0 truncate">
+                    {t("project.card.editedAgo", { time: relativeEdited })}
+                  </span>
+                </>
+              ) : null}
             </div>
-            {isActive && canManageGrants ? (
+          )}
+
+          {isDeleted && (
+            <div className="mt-1 text-[11px] tabular-nums text-muted-foreground/80">
+              <span className="font-medium text-destructive/80">
+                {relativeDeleted
+                  ? t("project.card.deletedAgo", { time: relativeDeleted })
+                  : t("project.archivedBadge")}
+              </span>
+            </div>
+          )}
+
+          {!isDeleted && (
+            <div className="mt-3.5 flex min-w-0 items-center gap-1.5 text-[10px] leading-none text-muted-foreground/80">
+              <div
+                className="ml-[5%] flex min-w-0 items-center gap-1.5"
+                title={ownershipMetaLabel}
+              >
+                <span className="min-w-0 truncate">
+                  {visibleOwnershipLabel}
+                </span>
+                {!isShared ? (
+                  <span className="sr-only">{roleLabel}</span>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+      </button>
+
+      <div className="absolute right-3 top-3 z-10" data-project-menu>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
               <button
                 type="button"
-                data-project-menu
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onShare();
-                }}
-                className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-                aria-label={t("project.actions.share")}
-              >
-                <Share2 className="size-3" />
-                <span>{t("project.actions.share")}</span>
-              </button>
-            ) : null}
-          </div>
-        )}
+                className="shrink-0 rounded p-0.5 text-muted-foreground opacity-70 transition-opacity hover:bg-white/[0.08] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 group-hover:opacity-100"
+                aria-label={t("project.actionsLabel")}
+              />
+            }
+          >
+            <MoreHorizontal className="size-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side="right"
+            align="start"
+            sideOffset={8}
+            className="w-32 rounded-md p-1 shadow-xl shadow-black/20 [&_[data-slot=dropdown-menu-item]]:min-h-8 [&_[data-slot=dropdown-menu-item]]:gap-2 [&_[data-slot=dropdown-menu-item]]:rounded-sm [&_[data-slot=dropdown-menu-item]]:px-2 [&_[data-slot=dropdown-menu-item]]:py-1.5 [&_[data-slot=dropdown-menu-item]]:text-xs [&_[data-slot=dropdown-menu-item]:focus]:bg-white/8 [&_[data-slot=dropdown-menu-item]:focus]:text-current [&_[data-slot=dropdown-menu-item][data-variant=destructive]:focus]:bg-white/8 [&_[data-slot=dropdown-menu-item][data-variant=destructive]:focus]:text-destructive [&_[data-slot=dropdown-menu-item]_svg]:size-3.5"
+          >
+            <DropdownMenuGroup>
+              {isActive && (
+                <>
+                  <DropdownMenuItem onClick={onOpen}>
+                    <FolderOpen className="size-4" />
+                    {t("project.actions.open")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      openFreezoneProject(projectRouteParam(summary))
+                    }
+                  >
+                    <Brush className="size-4" />
+                    {t("project.actions.openFreezone")}
+                  </DropdownMenuItem>
+                  {canLifecycle && (
+                    <>
+                      <DropdownMenuItem onClick={() => onAction("archive")}>
+                        <ArchiveRestore className="size-4" />
+                        {t("project.actions.archive")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => onAction("delete")}
+                        variant="destructive"
+                      >
+                        <Trash2 className="size-4" />
+                        {t("project.actions.delete")}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </>
+              )}
+              {isArchived && (
+                <>
+                  <DropdownMenuItem onClick={onOpen}>
+                    <FolderOpen className="size-4" />
+                    {t("project.actions.open")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() =>
+                      openFreezoneProject(projectRouteParam(summary))
+                    }
+                  >
+                    <Brush className="size-4" />
+                    {t("project.actions.openFreezone")}
+                  </DropdownMenuItem>
+                  {canManageGrants && (
+                    <DropdownMenuItem onClick={onShare}>
+                      <Share2 className="size-4" />
+                      {t("project.actions.share")}
+                    </DropdownMenuItem>
+                  )}
+                  {canLifecycle && (
+                    <>
+                      <DropdownMenuItem onClick={() => onAction("unarchive")}>
+                        <ArchiveRestore className="size-4" />
+                        {t("project.actions.unarchive")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => onAction("delete")}
+                        variant="destructive"
+                      >
+                        <Trash2 className="size-4" />
+                        {t("project.actions.delete")}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </>
+              )}
+              {isDeleted && (
+                <>
+                  {canLifecycle && (
+                    <>
+                      <DropdownMenuItem onClick={() => onAction("restore")}>
+                        <Undo2 className="size-4" />
+                        {t("project.actions.restore")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => onAction("purge")}
+                        variant="destructive"
+                      >
+                        <Trash2 className="size-4" />
+                        {t("project.actions.purge")}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </>
+              )}
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+
+      {!isDeleted && isActive && canManageGrants ? (
+        <button
+          type="button"
+          data-project-menu
+          onClick={onShare}
+          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+          aria-label={t("project.actions.share")}
+        >
+          <Share2 className="size-3" />
+          <span>{t("project.actions.share")}</span>
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -552,102 +555,87 @@ function ProjectRow({
     ? formatRelativeTime(summary.deletedAt, t)
     : null;
 
-  const clickable = !isDeleted;
-  const rowClick = (e: React.MouseEvent) => {
-    const target = e.target as HTMLElement;
-    if (target.closest("[data-project-menu]")) return;
-    if (clickable) onOpen();
-  };
-
   return (
     <div
-      onFocus={() => {
-        if (clickable) onPreload?.();
-      }}
-      onMouseEnter={() => {
-        if (clickable) onPreload?.();
-      }}
-      onClick={rowClick}
-      onKeyDown={(e) => {
-        if (!clickable) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpen();
-        }
-      }}
-      role={clickable ? "button" : undefined}
-      tabIndex={clickable ? 0 : undefined}
       className={cn(
-        "group flex items-center gap-3 rounded-lg border border-border/65 bg-card/50 px-3.5 py-3 transition-colors",
-        clickable &&
-          "cursor-pointer hover:border-foreground/15 hover:bg-card/65",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+        "flex items-center gap-3 rounded-lg border border-border/65 bg-card/50 px-3.5 py-3 transition-colors",
+        "hover:border-foreground/15 hover:bg-card/65",
         isArchived && "opacity-70",
         isDeleted && "opacity-50",
       )}
     >
-      <div
-        className={cn(
-          "relative size-10 shrink-0 overflow-hidden rounded-[9px]",
-          isDeleted && "grayscale",
-        )}
-        style={{ background: gradient }}
+      <button
+        type="button"
+        onClick={onOpen}
+        onFocus={() => onPreload?.()}
+        onMouseEnter={() => onPreload?.()}
+        disabled={isDeleted}
+        aria-label={summary.name}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
       >
         <div
-          aria-hidden
-          className="absolute inset-0 mix-blend-overlay opacity-[0.08]"
-          style={{
-            backgroundImage: `url("${NOISE_DATA_URI}")`,
-            backgroundSize: "200px 200px",
-          }}
-        />
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span
-            className="text-lg font-bold leading-none text-white/68 drop-shadow-[0_1px_6px_rgba(0,0,0,0.32)]"
-            style={{ fontFeatureSettings: '"cv01", "ss03"' }}
-          >
-            {initial}
-          </span>
-        </div>
-      </div>
-
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <h3
-          className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground"
-          title={summary.name}
+          className={cn(
+            "relative size-10 shrink-0 overflow-hidden rounded-[9px]",
+            isDeleted && "grayscale",
+          )}
+          style={{ background: gradient }}
         >
-          {summary.name}
-        </h3>
-        <span className="hidden shrink-0 rounded-full bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
-          {sourceLabel}
-        </span>
-        <span className="hidden shrink-0 rounded-full bg-primary/12 px-2 py-0.5 text-[10px] font-medium text-primary sm:inline">
-          {roleLabel}
-        </span>
-        {isArchived && (
-          <span className="hidden shrink-0 rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
-            {t("project.archivedBadge")}
-          </span>
-        )}
-        {!isDeleted && summary.episodeCount != null && (
-          <div className="hidden shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground/80 md:flex">
-            <span>
-              {t("project.card.episodes", {
-                count: summary.episodeCount ?? 0,
-              })}
+          <div
+            aria-hidden
+            className="absolute inset-0 mix-blend-overlay opacity-[0.08]"
+            style={{
+              backgroundImage: `url("${NOISE_DATA_URI}")`,
+              backgroundSize: "200px 200px",
+            }}
+          />
+          <div className="absolute inset-0 flex items-center justify-center">
+            <span
+              className="text-lg font-bold leading-none text-white/68 drop-shadow-[0_1px_6px_rgba(0,0,0,0.32)]"
+              style={{ fontFeatureSettings: '"cv01", "ss03"' }}
+            >
+              {initial}
             </span>
           </div>
-        )}
-        <div className="hidden shrink-0 text-xs tabular-nums text-muted-foreground sm:block">
-          {isDeleted
-            ? relativeDeleted
-              ? t("project.card.deletedAgo", { time: relativeDeleted })
-              : t("project.archivedBadge")
-            : relativeEdited
-              ? t("project.card.editedAgo", { time: relativeEdited })
-              : null}
         </div>
-      </div>
+
+        <div className="flex min-w-0 flex-1 items-center gap-3">
+          <h3
+            className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground"
+            title={summary.name}
+          >
+            {summary.name}
+          </h3>
+          <span className="hidden shrink-0 rounded-full bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
+            {sourceLabel}
+          </span>
+          <span className="hidden shrink-0 rounded-full bg-primary/12 px-2 py-0.5 text-[10px] font-medium text-primary sm:inline">
+            {roleLabel}
+          </span>
+          {isArchived && (
+            <span className="hidden shrink-0 rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline">
+              {t("project.archivedBadge")}
+            </span>
+          )}
+          {!isDeleted && summary.episodeCount != null && (
+            <div className="hidden shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground/80 md:flex">
+              <span>
+                {t("project.card.episodes", {
+                  count: summary.episodeCount ?? 0,
+                })}
+              </span>
+            </div>
+          )}
+          <div className="hidden shrink-0 text-xs tabular-nums text-muted-foreground sm:block">
+            {isDeleted
+              ? relativeDeleted
+                ? t("project.card.deletedAgo", { time: relativeDeleted })
+                : t("project.archivedBadge")
+              : relativeEdited
+                ? t("project.card.editedAgo", { time: relativeEdited })
+                : null}
+          </div>
+        </div>
+      </button>
 
       {isActive && canManageGrants && (
         <button
@@ -667,8 +655,6 @@ function ProjectRow({
 
       <div
         data-project-menu
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => e.stopPropagation()}
       >
         <DropdownMenu>
           <DropdownMenuTrigger
@@ -694,7 +680,9 @@ function ProjectRow({
                     {t("project.actions.open")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onClick={() => openFreezoneProject(projectRouteParam(summary))}
+                    onClick={() =>
+                      openFreezoneProject(projectRouteParam(summary))
+                    }
                   >
                     <Brush className="size-4" />
                     {t("project.actions.openFreezone")}
@@ -723,7 +711,9 @@ function ProjectRow({
                     {t("project.actions.open")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    onClick={() => openFreezoneProject(projectRouteParam(summary))}
+                    onClick={() =>
+                      openFreezoneProject(projectRouteParam(summary))
+                    }
                   >
                     <Brush className="size-4" />
                     {t("project.actions.openFreezone")}
@@ -920,11 +910,7 @@ function TabEmpty({
   );
 }
 
-function ActiveEmptyWithCreate({
-  onCreate,
-}: {
-  onCreate: () => void;
-}) {
+function ActiveEmptyWithCreate({ onCreate }: { onCreate: () => void }) {
   return (
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7">
       <div>
@@ -1082,7 +1068,15 @@ function ProjectDashboard() {
   const router = useRouter();
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("updated-desc");
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(
+    () => window.location.hash === "#create-project",
+  );
+  const closeCreateDialog = () => {
+    setCreateOpen(false);
+    if (window.location.hash === "#create-project") {
+      void navigate({ to: "/", replace: true });
+    }
+  };
   const [newName, setNewName] = useState("");
   const [recentlyCreatedProject, setRecentlyCreatedProject] = useState<
     string | null
@@ -1096,10 +1090,13 @@ function ProjectDashboard() {
   const allSummaries = useAllProjectSummaries();
   const productSurfaces = useProductSurfaces();
   const mainlineAvailable =
-    surfaceAccess(productSurfaces.data, "mainline")?.available ?? productSurfaces.isPending;
+    surfaceAccess(productSurfaces.data, "mainline")?.available ??
+    productSurfaces.isPending;
   const freezoneAvailable =
-    surfaceAccess(productSurfaces.data, "freezone")?.available ?? productSurfaces.isPending;
-  const assistantAvailable = surfaceAccess(productSurfaces.data, "assistant")?.available ?? false;
+    surfaceAccess(productSurfaces.data, "freezone")?.available ??
+    productSurfaces.isPending;
+  const assistantAvailable =
+    surfaceAccess(productSurfaces.data, "assistant")?.available ?? false;
   // Only animate the grid entry on a cold load (data wasn't cached). When the
   // user navigates back from a project page, the Sidebar has already warmed
   // the query — render instantly instead of flashing an empty grid.
@@ -1143,16 +1140,13 @@ function ProjectDashboard() {
 
   const all = allSummaries.data ?? [];
 
-  const activeList = useMemo(
-    () => {
-      const sorted = sortSummaries(
-        all.filter((p) => p.status === "active" && matchesSearch(p)),
-        sort,
-      );
-      return prioritizeRecentlyCreatedProject(sorted, recentlyCreatedProject);
-    },
-    [all, matchesSearch, recentlyCreatedProject, sort],
-  );
+  const activeList = useMemo(() => {
+    const sorted = sortSummaries(
+      all.filter((p) => p.status === "active" && matchesSearch(p)),
+      sort,
+    );
+    return prioritizeRecentlyCreatedProject(sorted, recentlyCreatedProject);
+  }, [all, matchesSearch, recentlyCreatedProject, sort]);
   const archivedList = useMemo(
     () =>
       sortSummaries(
@@ -1196,6 +1190,14 @@ function ProjectDashboard() {
       window.localStorage.setItem(RECENTLY_CREATED_PROJECT_KEY, createdName);
       setNewName("");
       setCreateOpen(false);
+      const projectId = res.data.project_id ?? res.data.id;
+      if (window.location.hash === "#create-project" && projectId) {
+        void navigate({
+          to: "/projects/$project/ingest",
+          params: { project: projectId },
+          replace: true,
+        });
+      }
     } catch {
       toast.error(t("project.toasts.createFailed"));
     }
@@ -1203,22 +1205,28 @@ function ProjectDashboard() {
 
   // 进项目恢复上次停留的区块（虾画 / 虾集子页，默认虾画）；上次在虾镜且
   // 有剧集深链则直达该集。
-  const resolveProjectEntry = useCallback((project: string): string => {
-    let section =
-      useProjectNavStore.getState().lastSectionByProject[project] ?? "freezone";
-    if (section === "freezone" && !freezoneAvailable) section = "ingest";
-    if (section === "assistant" && !assistantAvailable) section = "ingest";
-    if (section !== "freezone" && !mainlineAvailable) section = "freezone";
-    if (section === "episodes") {
-      const remembered =
-        useEpisodeWorkbenchStore.getState().lastEpisodeLocationByProject[project];
-      if (remembered) {
-        const normalized = normalizeLastEpisodeLocation(project, remembered);
-        if (normalized) return normalized;
+  const resolveProjectEntry = useCallback(
+    (project: string): string => {
+      let section =
+        useProjectNavStore.getState().lastSectionByProject[project] ??
+        "freezone";
+      if (section === "freezone" && !freezoneAvailable) section = "ingest";
+      if (section === "assistant" && !assistantAvailable) section = "ingest";
+      if (section !== "freezone" && !mainlineAvailable) section = "freezone";
+      if (section === "episodes") {
+        const remembered =
+          useEpisodeWorkbenchStore.getState().lastEpisodeLocationByProject[
+            project
+          ];
+        if (remembered) {
+          const normalized = normalizeLastEpisodeLocation(project, remembered);
+          if (normalized) return normalized;
+        }
       }
-    }
-    return PROJECT_SECTION_ROUTES[section] ?? PROJECT_SECTION_ROUTES.freezone;
-  }, [assistantAvailable, freezoneAvailable, mainlineAvailable]);
+      return PROJECT_SECTION_ROUTES[section] ?? PROJECT_SECTION_ROUTES.freezone;
+    },
+    [assistantAvailable, freezoneAvailable, mainlineAvailable],
+  );
 
   const openProject = (project: string) => {
     const to = resolveProjectEntry(project);
@@ -1255,8 +1263,10 @@ function ProjectDashboard() {
   ) => {
     const project = projectRouteParam(summary);
     const { name } = summary;
-    if (action === "archive") return setPending({ kind: "archive", project, name });
-    if (action === "delete") return setPending({ kind: "delete", project, name });
+    if (action === "archive")
+      return setPending({ kind: "archive", project, name });
+    if (action === "delete")
+      return setPending({ kind: "delete", project, name });
     if (action === "purge") return setPending({ kind: "purge", project, name });
     if (action === "unarchive") {
       return runWithUndo(
@@ -1329,7 +1339,12 @@ function ProjectDashboard() {
               />
             </div>
           )}
-          <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+          <Dialog
+            open={createOpen}
+            onOpenChange={(open) =>
+              open ? setCreateOpen(true) : closeCreateDialog()
+            }
+          >
             <DialogContent className="gap-4 overflow-hidden rounded-2xl border border-white/8 bg-background/68 p-7 shadow-none backdrop-blur-3xl sm:max-w-md">
               <DialogHeader className="gap-2">
                 <DialogTitle className="flex items-center gap-2 text-lg font-medium tracking-tight">
@@ -1354,7 +1369,9 @@ function ProjectDashboard() {
                       }
                     }}
                     aria-invalid={!!createNameError || undefined}
-                    aria-describedby={createNameError ? "project-name-error" : undefined}
+                    aria-describedby={
+                      createNameError ? "project-name-error" : undefined
+                    }
                     autoFocus
                     className="h-11 rounded-[8px] border-white/12 bg-white/[0.04] px-3 pr-10 text-sm placeholder:text-muted-foreground/70 focus-visible:border-white/25 focus-visible:ring-2 focus-visible:ring-white/8 dark:bg-white/[0.04]"
                   />
@@ -1381,7 +1398,7 @@ function ProjectDashboard() {
               <DialogFooter className="-mx-7 -mb-7 border-t-0 bg-transparent p-7 pt-3 sm:flex-row sm:justify-end">
                 <Button
                   variant="outline"
-                  onClick={() => setCreateOpen(false)}
+                  onClick={closeCreateDialog}
                   className="h-10 w-18 rounded-md border-white/18 bg-white/[0.06] px-0 text-sm font-normal text-foreground/80 hover:border-white/28 hover:bg-white/[0.1] hover:text-foreground"
                 >
                   {t("common.cancel")}
@@ -1389,7 +1406,9 @@ function ProjectDashboard() {
                 <Button
                   onClick={handleCreate}
                   disabled={
-                    createProject.isPending || !trimmedNewName || !!createNameError
+                    createProject.isPending ||
+                    !trimmedNewName ||
+                    !!createNameError
                   }
                   className="h-10 w-18 rounded-md bg-primary px-0 text-sm font-normal text-primary-foreground shadow-lg shadow-primary/15 hover:bg-primary/90"
                 >
@@ -1473,9 +1492,7 @@ function ProjectDashboard() {
               return realProjects === 0 ? (
                 <FirstTimeEmpty onCreate={() => setCreateOpen(true)} />
               ) : (
-                <ActiveEmptyWithCreate
-                  onCreate={() => setCreateOpen(true)}
-                />
+                <ActiveEmptyWithCreate onCreate={() => setCreateOpen(true)} />
               );
             }
             if (currentTab === "archived") {
@@ -1537,7 +1554,9 @@ function ProjectDashboard() {
                     <ProjectRow
                       summary={summary}
                       onOpen={() => openProject(projectRouteParam(summary))}
-                      onPreload={() => preloadProject(projectRouteParam(summary))}
+                      onPreload={() =>
+                        preloadProject(projectRouteParam(summary))
+                      }
                       onShare={() => setShareProject(summary)}
                       onAction={(action) => onAction(summary, action)}
                     />
@@ -1546,7 +1565,9 @@ function ProjectDashboard() {
                       summary={summary}
                       size="md"
                       onOpen={() => openProject(projectRouteParam(summary))}
-                      onPreload={() => preloadProject(projectRouteParam(summary))}
+                      onPreload={() =>
+                        preloadProject(projectRouteParam(summary))
+                      }
                       onShare={() => setShareProject(summary)}
                       onAction={(action) => onAction(summary, action)}
                     />
@@ -1561,7 +1582,9 @@ function ProjectDashboard() {
                       key={projectRouteParam(summary)}
                       summary={summary}
                       onOpen={() => openProject(projectRouteParam(summary))}
-                      onPreload={() => preloadProject(projectRouteParam(summary))}
+                      onPreload={() =>
+                        preloadProject(projectRouteParam(summary))
+                      }
                       onShare={() => setShareProject(summary)}
                       onAction={(action) => onAction(summary, action)}
                     />
@@ -1571,7 +1594,9 @@ function ProjectDashboard() {
                       summary={summary}
                       size="md"
                       onOpen={() => openProject(projectRouteParam(summary))}
-                      onPreload={() => preloadProject(projectRouteParam(summary))}
+                      onPreload={() =>
+                        preloadProject(projectRouteParam(summary))
+                      }
                       onShare={() => setShareProject(summary)}
                       onAction={(action) => onAction(summary, action)}
                     />

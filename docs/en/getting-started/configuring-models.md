@@ -3,21 +3,88 @@
 
 # Configuring Models
 
-DramaClaw CE uses a NewAPI-compatible gateway for text, vision, embedding, image, video, and audio models. Model settings are stored in the local CE `settings.db`. Secrets are never returned to the browser; only masked saved-state previews are shown.
+The self-hosted source build uses direct connections under **Feature Settings → Models**. The backend calls the selected provider directly. No separate Provider Hub or New API service is required. Older release images may have a different interface.
 
-After startup, open `http://localhost:8080` and go to **Settings → Models & Channels**. The “Active” badge at the top shows the actual runtime mode, not merely the tab currently being viewed.
+## Connect a provider and select models
 
-## Choose a gateway mode
+1. A new installation opens **Providers**. Enter a name, protocol, API root and any required key. OpenAI-compatible addresses usually end in `/v1`. Use a host that the API container can reach.
+2. Choose **Connect and list models**, check the models you want, and click **Add to list**. **Select new** targets new IDs in the current search results. Existing IDs stay in place. Only checking a removed ID individually restores it. Cancel to leave the list unchanged. You can also enter IDs manually in the next step.
+3. In **Default models**, choose a provider and model for each task, including Agent. Incompatible protocols appear disabled. Storyboards inherit the image model when unset. Other unassigned tasks stay off.
+4. Use **Feature overrides** to select a different provider or model for an individual feature. Restore inheritance to use the default again.
+5. Select **Save changes** or **Save & Enable** when switching from a legacy setup. All three tabs share a draft. Saving does not run inference. **Test Agent** makes one potentially billable request to check streaming Responses tool calls.
 
-| Mode | Use case | What you configure |
+Keys stay in the local `settings.db`. The browser only receives their saved status. Changing the URL or protocol requires a new key or explicitly clearing the previous one. Switching to direct connections preserves old gateway settings. Protect the database and backups.
+
+## Remove or restore a model
+
+Select a provider in **Providers**. Open **Manage models** and choose **Remove**, **Remove selected**, or **Remove all**, then **Save changes**. During a search, **Remove matches** acts on the filtered list. Future syncs skip removed IDs for this provider. Other providers, existing defaults, feature overrides and media mappings keep working. To change an assignment, select a replacement and save.
+
+To undo a removal, open **Manage models → Removed**, click **Restore** or **Restore all** and save.
+
+## Troubleshooting
+
+- **Missing model**. Reconnect and select the missing models to add them to your list. Enter an ID manually if the provider does not support discovery.
+- **A feature still uses the previous model**. Check its entry under **Feature overrides**.
+- **Embedding changes**. Existing projects retain their original vector space and require the corresponding service, model and dimensions.
+- **ComfyUI connection errors**. The address must be reachable from the backend. Provide one API-format workflow per service.
+
+See the [protocol guide](../../../SELFHOST.md) for video, speech and music endpoint requirements.
+
+## Reference media storage
+
+Image editing, video first/last frames, reference images, and identity images require upstream services to read local files. Go to **Settings → Media Storage** and configure a publicly reachable temporary media relay.
+
+Saving first uploads a tiny test image and reads it back. A failed check leaves the previous configuration intact. Before paid image, video, or audio calls, CE also checks configured media storage. Successful checks are reused for up to 60 seconds; configuration changes require a fresh check. Local workflows without configured media storage or reference uploads remain available.
+
+Probe objects have random names under the normal relay prefix. OSS deletion is best effort and is not a required permission. Retention rules should clean up undeleted objects and Cloudinary probes. Preflight does not guarantee continued network availability or add automatic refunds or result recovery.
+
+### Aliyun OSS
+
+Provide a Bucket and an AccessKey with read/write permission for that Bucket. A narrowly scoped RAM sub-account is recommended.
+
+| UI field | Environment variable | Example or notes |
 |---|---|---|
-| Official | Use the models provided by RelayClaw | DC Key only |
-| Custom | Route every model through your NewAPI configuration | NewAPI initialization, providers, feature models, embedding, and media models |
-| Local + Official Hybrid | Keep official models while adding Local ComfyUI video models or overriding official models with matching IDs | Official DC Key, Local NewAPI, ComfyUI URL, and workflows |
+| Endpoint | `OSS_RELAY_ENDPOINT` | `oss-cn-chengdu.aliyuncs.com`, without `https://` |
+| Bucket | `OSS_RELAY_BUCKET` | Temporary-media Bucket |
+| AccessKey ID | `OSS_RELAY_AK` | Bucket-scoped AK |
+| AccessKey Secret | `OSS_RELAY_SK` | Matching SK |
+| TTL | `MEDIA_RELAY_TTL_SECONDS` | Default: 1800 seconds |
 
-Enable the intended mode after configuring it. New jobs read the latest mode, key, and mappings. Jobs already running do not switch gateways midway.
+The Bucket does not need public-read access. DramaClaw generates temporary signed URLs for upstream access.
 
-## Agent model
+### S3-compatible storage
+
+Select **S3 compatible** under Media Storage. This configures reference-media relay only; it does not migrate project files, backups, or OSS download acceleration.
+
+| UI field | Environment variable | Example or notes |
+|---|---|---|
+| Endpoint | `S3_RELAY_ENDPOINT` | Full origin URL, e.g. `https://s3.us-east-1.amazonaws.com`; no bucket or path |
+| Bucket | `S3_RELAY_BUCKET` | Existing private bucket |
+| AccessKey ID / Secret | `S3_RELAY_AK` / `S3_RELAY_SK` | Explicit long-lived credentials; host AWS credentials are not used |
+| Region | `S3_RELAY_REGION` | Default `us-east-1`; use the value required by your service |
+| Path-style | `S3_RELAY_PATH_STYLE` | Default `0` (virtual-hosted); set `1` when required, e.g. local MinIO |
+| TTL | `MEDIA_RELAY_TTL_SECONDS` | 1–604800 seconds; some media calls raise it to at least 7200 seconds |
+
+For environment-only configuration, set `MEDIA_RELAY_PROVIDER=s3`. Saved CE database settings take precedence as a whole; environment credentials are not mixed into saved settings. S3 credentials are stored separately from OSS and Cloudinary. Leave saved credentials blank to keep them; complete keys are not returned to the browser or persisted in browser storage.
+
+The credential needs `PutObject` and `GetObject` for `relay/*`. `DeleteObject` is optional for probe cleanup; public-read ACL and `ListBucket` are not required. Configure bucket lifecycle expiration: signed URL expiry does not delete objects. Temporary session tokens, automatic credential discovery/refresh, and separate upload/signing endpoints are not supported.
+
+HTTPS is recommended. HTTP is supported for local MinIO testing. The returned signed URL must be reachable by the upstream model; a successful local probe does not prove external reachability. S3-compatible services vary, so validate against your target service rather than assuming every S3 extension is supported.
+
+### Cloudinary
+
+Enter Cloud name, API Key, API Secret, and an optional folder. Find them under **Product environment settings → API Keys** in Cloudinary. Saved database settings take precedence over environment variables, and full secrets are never returned to the frontend.
+
+## Related files
+
+- [Provider protocols and deployment](../../../SELFHOST.md)
+- [Self-Hosting Handbook](../guides/self-hosting.md)
+- [Environment Variable Reference](../reference/environment-variables.md)
+
+<details>
+<summary>Legacy gateway controls in older releases (archived)</summary>
+
+## Agent model for other modes
 
 The Xia Director Agent can either follow the active gateway mode or use an independent third-party endpoint. Under **Agent model**, select **Third party** and provide an OpenAI-compatible Base URL, API Key, and model name. The endpoint must support the OpenAI Responses API and tool calls. This setting affects the Agent only; image, video, audio, embedding, and other feature-model routes continue to use the selected gateway mode.
 
@@ -34,6 +101,14 @@ Official mode is the shortest setup path:
 DramaClaw manages the official gateway URL. RelayClaw already provides the `DC-*-LLM`, `DC-cognee-embedding`, and official media model mappings, so CE-side upstream mappings are unnecessary.
 
 The official image/video list and its resolutions, aspect ratios, durations, and reference-media capabilities come from the bundled `src/novelvideo/official_media_models.json`.
+
+### Preview model capabilities on the canvas
+
+Image and video models can show up to two tags beside the name and a short introduction below it. Only models with an expanded description show a divider and that description when you hover, focus the model with the keyboard, or tap its info button on a touchscreen. The list does not add specifications; you can still adjust parameters on the node after selecting a model.
+
+Custom catalogs can add localized display copy in the model’s `config.pickerGuide`, for example
+`{"en":{"summary":"Storyboard drafting","detail":"Choose the composition before rendering at the final resolution.","tags":["Storyboards"]}}`.
+Supported languages are `zh`, `en`, `pt`, and `vi`. All fields are optional; you can supply just tags. These fields do not change generation parameters or billing.
 
 ### Update the official media model catalog
 
@@ -63,15 +138,15 @@ To obtain a DC Key, visit <https://relayclaw.cdnfg.com>.
 
 ### 1. Start the local stack
 
-Use the repository compose file (the bundled NewAPI is always part of it):
+For this mode, set `NEWAPI_PROVISIONER_ENABLED=true` in `.env`. Source builds also need the gateway source at `../dramaclaw-gateway` or `DRAMACLAW_GATEWAY_SRC`.
 
 ```bash
-docker compose up -d
+docker compose --profile newapi up -d --build
 ```
 
 It starts the DramaClaw API, web frontend, and bundled NewAPI. DramaClaw normally reaches NewAPI through the container network. The browser-facing host port may differ and does not need to replace the internal URL.
 
-The repository compose file enables the setup and channel-management features required by the settings UI. The bundled NewAPI SQLite database is stored in the Compose `newapi-data` volume. Its path is `/data/one-api.db` inside the NewAPI container, while the DramaClaw API manages it through the shared `/newapi-data/one-api.db` mount. Normally you do not enter a SQLite path or DSN manually.
+The bundled NewAPI SQLite database is stored in the Compose `newapi-data` volume. Its path is `/data/one-api.db` inside the NewAPI container, while the DramaClaw API manages it through the shared `/newapi-data/one-api.db` mount. Normally you do not enter a SQLite path or DSN manually.
 
 ### 2. Initialize Local NewAPI
 
@@ -100,9 +175,9 @@ After initialization, start with **Recommended**. One profile configures:
 
 Enter each provider key separately, then click **Save & Apply All**. Keys are stored separately and never written into profile JSON. Leave an already saved key blank; entering a new value replaces it.
 
-The current recommended template includes OpenRouter, VolcEngine, fal.ai, and DoubaoAudio. The recommended speech mapping keeps `index-tts-2` as DramaClaw's model ID while routing it through the DoubaoAudio channel to the upstream `seed-audio-1.0` model.
+The recommended profile uses OpenRouter (`openai/gpt-6-luna`) for both text and vision, `qwen/qwen3-embedding-8b` for embeddings, and VolcEngine for Seedance video. For audio, it maps `seed-audio-1.0` to the same upstream ID on DoubaoAudio. Audio cloning nodes prefer this model when available. Use the picker at the bottom of the node to switch to another configured speech model without changing your voice selection. Recordings stay in your local voice library. For cloning, configure a media relay that provides a publicly reachable HTTPS URL. Only the selected recording is uploaded for the request; a relay failure stops synthesis before the model is called. CosyVoice requires a provider-issued voice ID and cannot use the recording directly in this node.
 
-The built-in recommended profile is read-only. Switch to **My Config** to edit and persist your own JSON. The main shape is:
+The built-in recommended profile is read-only. Switch to **My Config** to edit and persist your own JSON. The example below shows the Seed Audio mapping alongside text, vision, and embedding. It is a minimal example, not the full recommended profile; keep any other channels and mappings you still need.
 
 ```json
 {
@@ -115,28 +190,39 @@ The built-in recommended profile is read-only. Switch to **My Config** to edit a
       "baseUrl": "",
       "priority": 0,
       "settings": {}
+    },
+    {
+      "id": "doubao_audio",
+      "provider": "doubao_audio",
+      "type": 62,
+      "baseUrl": "",
+      "priority": 0,
+      "settings": {}
     }
   ],
   "featureModels": {
-    "text": {"channel": "openrouter", "model": "upstream-text-model"},
-    "vision": {"channel": "openrouter", "model": "upstream-vision-model"},
+    "text": {"channel": "openrouter", "model": "openai/gpt-6-luna"},
+    "vision": {"channel": "openrouter", "model": "openai/gpt-6-luna"},
     "overrides": {}
   },
   "embedding": {
     "channel": "openrouter",
-    "model": "upstream-embedding-model",
+    "model": "qwen/qwen3-embedding-8b",
     "dimension": 1024,
     "batchSize": 10
   },
   "mediaModels": {
-    "my-video-model": {
-      "channel": "openrouter",
-      "model": "upstream-video-model",
-      "mediaType": "video",
-      "label": "My Video Model",
+    "seed-audio-1.0": {
+      "channel": "doubao_audio",
+      "model": "seed-audio-1.0",
+      "mediaType": "audio",
+      "label": "Seed Audio",
       "enabled": true,
       "sortOrder": 100,
-      "config": {}
+      "config": {
+        "request": {"endpoint": "audio/speech", "parameters": []},
+        "voiceDesignMode": "prompted_speech"
+      }
     }
   }
 }
@@ -202,9 +288,23 @@ Media model configuration controls:
 - Human-review control visibility.
 - Model-specific request parameters.
 
-Built-in mainline models provide the default capability baseline and cannot be removed from the configuration. My Config may add image or video models and edit custom-model capabilities. Save the complete configuration and refresh XiaHua to load the latest catalog and controls.
+Custom mode lists only locally configured, enabled image and video models. An empty configuration produces an empty list; matching IDs do not inherit official descriptions or tags. Official and Hybrid modes show only the official catalog.
 
 The **Model ID** is DramaClaw’s stable identifier. **Upstream Model** is the actual model used by the NewAPI channel; the two may differ.
+
+##### Add an audio model in Custom mode
+
+1. Under **Advanced Settings → Provider channels**, configure a channel that supports the intended audio operation and save its upstream key. For Seed Audio, use **DoubaoAudio** (`doubao_audio`), not the VolcEngine video channel.
+2. Under **Image / Video / Audio Generation Models → Add model**, select **Audio**. Enter the model ID, select the configured channel, set the upstream model name, and turn on **Enable in XiaHua**.
+3. Select **Audio purpose** using the table below. Click **Apply to config** to update the draft, then **Save Image / Video / Audio Config** below the list to write the mapping. Applying the draft alone does not activate it.
+
+| Audio purpose | When to select it | What to check |
+|---|---|---|
+| **Speech synthesis** | A model reads text aloud (`audio/speech`). | A speech-only entry does not appear under **Design a voice**. For cloning, the upstream must accept a reference recording. |
+| **Voice design via prompted speech** | One model creates a voice preview from a description and audition text. Use this for `seed-audio-1.0`. | Uses `audio/speech` with `voiceDesignMode: "prompted_speech"`. No target model or provider-issued voice ID is required. |
+| **Voice design with a target model** | The provider has a separate design model that issues a voice ID for a synthesis model. | Add the synthesis model first (e.g. `cosyvoice-v3.5-flash`, **Speech synthesis**). Then add the design model (e.g. `voice-enrollment`, `audio/voice-designs`) and select the synthesis entry as its target. Both must be enabled and the provider must support the pair. |
+
+To verify without starting a paid job, reopen the voice design dialog. With Seed Audio configured as above, its label appears under **Design model**. With the two-model setup, select the **design** entry there; its details should show the synthesis target. In profile JSON, `config.targetModel` is the target’s **local model ID**, not its display name or necessarily its upstream name.
 
 ### 5. ComfyUI Configuration
 
@@ -242,52 +342,7 @@ The ComfyUI API key is optional. Workflows must use API Format, not the browser 
 
 While the ComfyUI channel exists, the MiniMax H3 template button remains in that channel's **ComfyUI Workflows** area so missing templates can be restored. Loading it again merges the templates into existing workflows and preserves user-configured workflows with the same Workflow IDs. If the ComfyUI URL is empty, the UI fills `http://127.0.0.1:8188`; it does not replace a non-empty custom URL.
 
-Routing is based on model ID. A Local ComfyUI model may appear in XiaHua as a new model; if it shares an ID with an official video model, the local model overrides that official model. All other models continue through RelayClaw. Saving video configuration persists the ComfyUI channel first and then its media models. DramaClaw does not automatically fall back to the official model after a local failure. The user chooses whether to retry or switch models. Hybrid mode manages Local ComfyUI video models only, so it does not require OpenRouter, VolcEngine, or other official upstream provider settings.
-
-## Reference media storage
-
-Image editing, video first/last frames, reference images, and identity images require upstream services to read local files. Go to **Settings → Media Storage** and configure a publicly reachable temporary media relay.
-
-Saving first uploads a tiny test image and reads it back. A failed check leaves the previous configuration intact. Before paid image, video, or audio calls, CE also checks configured media storage. Successful checks are reused for up to 60 seconds; configuration changes require a fresh check. Local workflows without configured media storage or reference uploads remain available.
-
-Probe objects have random names under the normal relay prefix. OSS deletion is best effort and is not a required permission. Retention rules should clean up undeleted objects and Cloudinary probes. Preflight does not guarantee continued network availability or add automatic refunds or result recovery.
-
-### Aliyun OSS
-
-Provide a Bucket and an AccessKey with read/write permission for that Bucket. A narrowly scoped RAM sub-account is recommended.
-
-| UI field | Environment variable | Example or notes |
-|---|---|---|
-| Endpoint | `OSS_RELAY_ENDPOINT` | `oss-cn-chengdu.aliyuncs.com`, without `https://` |
-| Bucket | `OSS_RELAY_BUCKET` | Temporary-media Bucket |
-| AccessKey ID | `OSS_RELAY_AK` | Bucket-scoped AK |
-| AccessKey Secret | `OSS_RELAY_SK` | Matching SK |
-| TTL | `MEDIA_RELAY_TTL_SECONDS` | Default: 1800 seconds |
-
-The Bucket does not need public-read access. DramaClaw generates temporary signed URLs for upstream access.
-
-### S3-compatible storage
-
-Select **S3 compatible** under Media Storage. This configures reference-media relay only; it does not migrate project files, backups, or OSS download acceleration.
-
-| UI field | Environment variable | Example or notes |
-|---|---|---|
-| Endpoint | `S3_RELAY_ENDPOINT` | Full origin URL, e.g. `https://s3.us-east-1.amazonaws.com`; no bucket or path |
-| Bucket | `S3_RELAY_BUCKET` | Existing private bucket |
-| AccessKey ID / Secret | `S3_RELAY_AK` / `S3_RELAY_SK` | Explicit long-lived credentials; host AWS credentials are not used |
-| Region | `S3_RELAY_REGION` | Default `us-east-1`; use the value required by your service |
-| Path-style | `S3_RELAY_PATH_STYLE` | Default `0` (virtual-hosted); set `1` when required, e.g. local MinIO |
-| TTL | `MEDIA_RELAY_TTL_SECONDS` | 1–604800 seconds; some media calls raise it to at least 7200 seconds |
-
-For environment-only configuration, set `MEDIA_RELAY_PROVIDER=s3`. Saved CE database settings take precedence as a whole; environment credentials are not mixed into saved settings. S3 credentials are stored separately from OSS and Cloudinary. Leave saved credentials blank to keep them; complete keys are not returned to the browser or persisted in browser storage.
-
-The credential needs `PutObject` and `GetObject` for `relay/*`. `DeleteObject` is optional for probe cleanup; public-read ACL and `ListBucket` are not required. Configure bucket lifecycle expiration: signed URL expiry does not delete objects. Temporary session tokens, automatic credential discovery/refresh, and separate upload/signing endpoints are not supported.
-
-HTTPS is recommended. HTTP is supported for local MinIO testing. The returned signed URL must be reachable by the upstream model; a successful local probe does not prove external reachability. S3-compatible services vary, so validate against your target service rather than assuming every S3 extension is supported.
-
-### Cloudinary
-
-Enter Cloud name, API Key, API Secret, and an optional folder. Find them under **Product environment settings → API Keys** in Cloudinary. Saved database settings take precedence over environment variables, and full secrets are never returned to the frontend.
+Hybrid routing uses the model ID without changing the official image or video list, descriptions, or tags. A matching official video model can run via local ComfyUI. To select a local-only model on the canvas, use Custom mode. Saving video configuration persists the ComfyUI channel first and then its media models. DramaClaw does not automatically fall back to the official model after a local failure. The user chooses whether to retry or switch models. Hybrid mode manages Local ComfyUI video models only, so it does not require OpenRouter, VolcEngine, or other official upstream provider settings.
 
 ## Troubleshooting
 
@@ -306,10 +361,4 @@ Enter Cloud name, API Key, API Secret, and an optional folder. Find them under *
 | ComfyUI cannot connect to `127.0.0.1:8188` | `127.0.0.1` means the environment running the DramaClaw backend. For containers or remote deployments, use a host or LAN address reachable from that backend. |
 | A MiniMax H3 workflow reports missing nodes or models | Install the custom nodes and model files referenced by the recommended workflow, then adjust the workflow for local filenames and versions. |
 
-## Related files
-
-- `src/novelvideo/official_media_models.json`: CE official media models and capabilities.
-- `.env.example`: environment variable reference.
-- `docker-compose.yml` (source build) / `docker-compose.release.yml` (images): the deployment files (api + bundled NewAPI + web); the gateway mode is chosen in Settings.
-- [Self-Hosting Handbook](../guides/self-hosting.md)
-- [Environment Variable Reference](../reference/environment-variables.md)
+</details>

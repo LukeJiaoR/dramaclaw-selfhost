@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from novelvideo.model_gateway_settings import (
     get_effective_newapi_config,
     get_newapi_embedding_model_config,
 )
+from novelvideo.model_providers.config import MODE_BUILTIN, Target, active_config
 from novelvideo.official_defaults import OFFICIAL_NEWAPI_BASE_URL
 from novelvideo.shared.runtime_env import is_ce_effective
 
@@ -53,9 +55,19 @@ def embedding_model_for_new_project() -> str:
     return embedding_model_binding_for_new_project().internal_model
 
 
+def _builtin_id(target: Target) -> str:
+    identity = f"{target.provider.id}\n{target.provider.url}\n{target.model}"
+    return "builtin:" + hashlib.sha256(identity.encode()).hexdigest()
+
+
 def embedding_model_binding_for_new_project() -> EmbeddingModelSpec:
     """Snapshot the embedding model contract for a project created now."""
 
+    builtin = active_config()
+    if builtin and "embedding" in builtin.bindings:
+        return EmbeddingModelSpec(
+            _builtin_id(builtin.target("embedding")), builtin.embedding_dimensions, True, MODE_BUILTIN,
+        )
     if active_gateway_uses_custom_embedding():
         saved = get_newapi_embedding_model_config()
         dimensions = int(saved.get("dimension") or COGNEE_EMBEDDING_DIMENSIONS)
@@ -87,6 +99,10 @@ def embedding_model_spec(
         raise RuntimeError(
             f"Unsupported embedding dimensions: {project_dimensions}"
         )
+    if clean_model.startswith("builtin:") and is_ce_effective() and project_dimensions:
+        digest = clean_model.removeprefix("builtin:")
+        if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+            return EmbeddingModelSpec(clean_model, project_dimensions, True, MODE_BUILTIN)
     if clean_model == COGNEE_EMBEDDING_MODEL_V1:
         if project_dimensions not in {None, COGNEE_EMBEDDING_DIMENSIONS}:
             raise RuntimeError(
@@ -132,9 +148,20 @@ def embedding_model_spec(
     raise RuntimeError(f"Unsupported embedding model: {clean_model or '<empty>'}")
 
 
+def builtin_embedding_target(spec: EmbeddingModelSpec) -> Target:
+    builtin = active_config()
+    if builtin and "embedding" in builtin.bindings:
+        target = builtin.target("embedding")
+        if spec.internal_model == _builtin_id(target) and spec.dimensions == builtin.embedding_dimensions:
+            return target
+    raise RuntimeError("Restore the project's original embedding provider, model and dimensions.")
+
+
 def embedding_gateway_credentials(spec: EmbeddingModelSpec) -> tuple[str, str]:
     """Resolve credentials for the gateway permanently implied by a model spec."""
 
+    if spec.gateway == MODE_BUILTIN:
+        return builtin_embedding_target(spec).credentials
     if is_ce_effective():
         gateway = get_ce_newapi_config_for_mode(spec.gateway)
         return gateway.api_key, gateway.base_url

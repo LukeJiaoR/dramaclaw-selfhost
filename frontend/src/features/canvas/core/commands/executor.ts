@@ -10,10 +10,11 @@
  * UI run only when the host passes a handler for them.
  */
 import { dedupeGenerationErrors } from "@/features/canvas/application/generationErrorReport";
-import { placeGroupsOutsideStory } from "@/features/canvas/application/storyGroupPlacement";
+import { FIXED_CANVAS_NODE_SIZES } from "@/features/canvas/application/autoLayout";
+import { applyShotEdits } from "@/features/canvas/domain/shotTable";
+import { canvasNodeRect, type CanvasLayoutMode, type CanvasLayoutOptions } from "@/features/canvas/application/canvasLayout";
 import {
   CANVAS_NODE_TYPES,
-  DEFAULT_NODE_WIDTH,
   type BeatContextNodeData,
   type CanvasEdge,
   type CanvasNode,
@@ -21,6 +22,7 @@ import {
   type CanvasNodeType,
   isGroupNode,
   isProtectedProjectionGroupNode,
+  isStoryGroupNode,
   isStoryboardGroupNode,
 } from "@/features/canvas/domain/canvasNodes";
 import { inheritMainlineFields, type MainlineFieldsSource } from "@/features/canvas/domain/inheritMainlineFields";
@@ -45,7 +47,7 @@ import {
   normalizeCanvasEdgeSemanticKind,
   type CanvasEdgeSemanticKind,
 } from "@/features/freezone/canvasEdgeSemantics";
-import type { CanvasStoreApi } from "../canvasStore";
+import { resolveAbsolutePosition, type CanvasStoreApi } from "../canvasStore";
 import { selectAndFocusNode } from "../selection";
 import { syncStoryVideoReferencePrompt } from "../storyVideoReferencePrompt";
 import type {
@@ -82,6 +84,7 @@ export interface CanvasCommandEnvironment {
 /** Commands that start generation, persist artifacts or open UI, run by host handlers. */
 export type HostCanvasCommandType =
   | "html_artifact"
+  | "canvas_control"
   | "run_node_action"
   | "open_mainline_projection"
   | "run_workflow";
@@ -158,11 +161,21 @@ export function canvasCommandLabel(
     case "layout_nodes":
       return "整理布局";
     case "group_nodes":
-      return "创建普通组";
+      return command.group_kind === "storyboard" ? "创建分镜组" : command.group_kind === "story" ? "创建故事组" : "创建普通组";
+    case "duplicate_nodes":
+      return "复制节点";
+    case "ungroup_nodes":
+      return "解散分组";
+    case "reparent_nodes":
+      return command.group_id ? "移入分组" : "移出分组";
+    case "resize_node":
+      return "调整节点尺寸";
     case "move_nodes":
       return "移动节点";
     case "select_nodes":
       return "选中节点";
+    case "canvas_control":
+      return { undo: "撤销", redo: "重做", fit_view: "适应画布", zoom_in: "放大画布", zoom_out: "缩小画布" }[command.action];
     case "run_node_action":
       if (command.action === "translate_text") return "翻译文本";
       if (command.action === "reverse_prompt") return "图片反推提示词";
@@ -232,11 +245,12 @@ export function canvasCommandLabel(
 }
 
 function fallbackCreatePosition(store: CanvasStoreApi): { x: number; y: number } {
-  const nodes = store.getState().nodes;
+  const nodes = store.getState().nodes.filter((node) => !node.parentId && !node.hidden);
   if (nodes.length === 0) return { x: 0, y: 0 };
-  const maxX = Math.max(...nodes.map((node) => node.position.x));
-  const minY = Math.min(...nodes.map((node) => node.position.y));
-  return { x: maxX + DEFAULT_NODE_WIDTH + 120, y: minY };
+  return {
+    x: Math.floor(Math.min(...nodes.map((node) => node.position.x))),
+    y: Math.floor(Math.min(...nodes.map((node) => node.position.y))),
+  };
 }
 
 function chooseNextNodeType(sourceNode: CanvasNode, requestedType?: CanvasNodeType): CanvasNodeType {
@@ -378,6 +392,36 @@ function isMainlineProjectionManagedNode(node: CanvasNode): boolean {
   return isPresetManagedNode(node) || isSystemManagedNodeData(node.data);
 }
 
+function nodeAncestors(node: CanvasNode, byId: ReadonlyMap<string, CanvasNode>): CanvasNode[] {
+  const ancestors: CanvasNode[] = [];
+  const visited = new Set([node.id]);
+  let parentId = node.parentId;
+  while (parentId && !visited.has(parentId)) {
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    ancestors.push(parent);
+    visited.add(parentId);
+    parentId = parent.parentId;
+  }
+  return ancestors;
+}
+
+function editableNodes(store: CanvasStoreApi, ids: string[]) {
+  const byId = new Map(store.getState().nodes.map((node) => [node.id, node]));
+  const selected = new Set(ids);
+  const nodes = [...selected].map((id) => {
+    const node = byId.get(id);
+    if (!node) throw new Error(`node not found: ${id}`);
+    if (node.hidden || isMainlineProjectionManagedNode(node) || isProtectedProjectionGroupNode(node)
+      || nodeAncestors(node, byId).some((parent) => isProtectedProjectionGroupNode(parent)
+        || isStoryGroupNode(parent) || isStoryboardGroupNode(parent))) {
+      throw new Error(`node belongs to a managed group: ${id}`);
+    }
+    return node;
+  });
+  return { byId, nodes: nodes.filter((node) => !nodeAncestors(node, byId).some((parent) => selected.has(parent.id))) };
+}
+
 function projectionKeyFromNode(node: CanvasNode): string | null {
   const data = node.data as { projection_key?: unknown } | undefined;
   return typeof data?.projection_key === "string" && data.projection_key.trim()
@@ -463,139 +507,6 @@ function deleteNodesOrEdges(
   };
 }
 
-type LayoutMode = "horizontal" | "vertical" | "grid";
-
-function layoutNodesInternal(
-  store: CanvasStoreApi,
-  env: CanvasCommandEnvironment,
-  nodeIds: string[],
-  mode: LayoutMode,
-  refineAfterMeasurement = true,
-  hermesLegacy = false,
-): void {
-  const state = store.getState();
-  const nodesById = new Map(state.nodes.map((node) => [node.id, node] as const));
-  const nodes = nodeIds
-    .map((nodeId) => nodesById.get(nodeId))
-    .filter((node): node is CanvasNode => Boolean(node));
-  if (nodes.length < 2) return;
-  const needsMeasuredRefinement =
-    !hermesLegacy &&
-    refineAfterMeasurement &&
-    nodes.some(
-      (node) =>
-        typeof node.measured?.width !== "number" ||
-        typeof node.measured?.height !== "number",
-    );
-  const refineAfterMeasure = () => env.afterNodesMeasured(() => {
-    layoutNodes(store, env, nodeIds, mode, false, hermesLegacy);
-  });
-
-  // External MCP workflows use the exact legacy Hermes geometry and preserve
-  // the node_ids command order. Hermes websocket commands keep the existing
-  // adaptive frontend layout path below.
-  if (hermesLegacy) {
-    const minX = Math.min(...nodes.map((node) => node.position.x));
-    const minY = Math.min(...nodes.map((node) => node.position.y));
-    const columns = Math.max(1, Math.ceil(Math.sqrt(nodes.length)));
-    state.setNodePositions(Object.fromEntries(nodes.map((node, index) => {
-      if (mode === "vertical") {
-        return [node.id, { x: minX, y: minY + index * 320 }];
-      }
-      if (mode === "grid") {
-        return [node.id, {
-          x: minX + (index % columns) * 520,
-          y: minY + Math.floor(index / columns) * 360,
-        }];
-      }
-      return [node.id, { x: minX + index * 520, y: minY }];
-    })));
-    return;
-  }
-
-  const parentIds = new Set(nodes.map((node) => node.parentId).filter(Boolean));
-  if (parentIds.size === 1) {
-    const groupId = [...parentIds][0] as string;
-    const group = nodesById.get(groupId);
-    const targetIds = new Set(nodes.map((node) => node.id));
-    const groupChildren = state.nodes.filter((node) => node.parentId === groupId);
-    const targetsWholePlainGroup =
-      isGroupNode(group) &&
-      !isProtectedProjectionGroupNode(group) &&
-      !isStoryboardGroupNode(group) &&
-      groupChildren.length === targetIds.size &&
-      groupChildren.every((node) => targetIds.has(node.id));
-    if (targetsWholePlainGroup) {
-      state.arrangeGroupChildren(groupId, mode);
-      if (needsMeasuredRefinement) {
-        refineAfterMeasure();
-      }
-      return;
-    }
-  }
-
-  const ordered = nodes;
-  const minX = Math.min(...ordered.map((node) => node.position.x));
-  const minY = Math.min(...ordered.map((node) => node.position.y));
-  const positions: Record<string, { x: number; y: number }> = {};
-  const gap = 48;
-  if (mode === "horizontal") {
-    ordered.forEach((node, index) => {
-      positions[node.id] = { x: minX + index * (DEFAULT_NODE_WIDTH + gap), y: minY };
-    });
-  } else if (mode === "vertical") {
-    ordered.forEach((node, index) => {
-      positions[node.id] = { x: minX, y: minY + index * 360 };
-    });
-  } else {
-    const cols = Math.ceil(Math.sqrt(ordered.length));
-    ordered.forEach((node, index) => {
-      positions[node.id] = {
-        x: minX + (index % cols) * (DEFAULT_NODE_WIDTH + gap),
-        y: minY + Math.floor(index / cols) * 360,
-      };
-    });
-  }
-  state.setNodePositions(positions);
-  if (needsMeasuredRefinement) {
-    refineAfterMeasure();
-  }
-}
-
-function placeWorkflowGroups(store: CanvasStoreApi, groupIds: ReadonlySet<string>): void {
-  const state = store.getState();
-  const placed = placeGroupsOutsideStory(state.nodes, groupIds);
-  if (placed === state.nodes) return;
-  const positions: Record<string, { x: number; y: number }> = {};
-  placed.forEach((node, index) => {
-    if (node.position !== state.nodes[index].position) positions[node.id] = node.position;
-  });
-  state.setNodePositions(positions);
-}
-
-function layoutNodes(
-  store: CanvasStoreApi,
-  env: CanvasCommandEnvironment,
-  nodeIds: string[],
-  mode: LayoutMode,
-  refineAfterMeasurement = true,
-  hermesLegacy = false,
-): void {
-  layoutNodesInternal(store, env, nodeIds, mode, refineAfterMeasurement, hermesLegacy);
-  const nodesById = new Map(store.getState().nodes.map((node) => [node.id, node]));
-  const rootIds = new Set<string>();
-  for (const nodeId of nodeIds) {
-    let node = nodesById.get(nodeId);
-    const visited = new Set<string>();
-    while (node?.parentId && !visited.has(node.id)) {
-      visited.add(node.id);
-      node = nodesById.get(node.parentId);
-    }
-    if (node && !node.parentId) rootIds.add(node.id);
-  }
-  placeWorkflowGroups(store, rootIds);
-}
-
 function moveNodes(
   store: CanvasStoreApi,
   command: Extract<CanvasChatCommand, { type: "move_nodes" }>,
@@ -666,13 +577,16 @@ function selectNodes(
       if (!parentId || !nodesById.has(parentId)) break;
       focusNodeId = parentId;
     }
-    state.requestFocusNode(focusNodeId);
+    state.requestFocusNode(focusNodeId, [...selectedSet]);
+  } else if (!focus) {
+    state.clearPendingFocus();
   }
 }
 
 function commandPrimaryNodeId(command: CanvasChatCommand): string | undefined {
   switch (command.type) {
     case "update_node_data":
+    case "resize_node":
     case "run_node_action":
       return command.node_id;
     case "run_workflow":
@@ -684,6 +598,9 @@ function commandPrimaryNodeId(command: CanvasChatCommand): string | undefined {
     case "delete_nodes":
     case "layout_nodes":
     case "group_nodes":
+    case "duplicate_nodes":
+    case "ungroup_nodes":
+    case "reparent_nodes":
     case "select_nodes":
       return command.node_ids?.[0];
     case "create_edge":
@@ -702,6 +619,7 @@ function commandPrimaryNodeId(command: CanvasChatCommand): string | undefined {
 function commandNodeRefs(command: CanvasChatCommand): string[] {
   switch (command.type) {
     case "update_node_data":
+    case "resize_node":
     case "run_node_action":
       return [command.node_id];
     case "run_workflow":
@@ -711,8 +629,12 @@ function commandNodeRefs(command: CanvasChatCommand): string[] {
     case "delete_nodes":
     case "layout_nodes":
     case "group_nodes":
+    case "duplicate_nodes":
+    case "ungroup_nodes":
     case "select_nodes":
       return command.node_ids ?? [];
+    case "reparent_nodes":
+      return command.group_id ? [...command.node_ids, command.group_id] : command.node_ids;
     case "delete_edges":
       return (command.pairs ?? []).flatMap((pair) => [pair.source, pair.target]);
     case "create_edge":
@@ -772,6 +694,7 @@ export function normalizeCanvasCommandEnvelopes(
     const commands = envelope.commands.map((command, index) => {
       if (command.type !== "create_node" && command.type !== "add_next_node") {
         for (const ref of commandNodeRefs(command)) knownRefs.add(ref);
+        if (command.type === "group_nodes" && command.client_id) knownRefs.add(command.client_id);
         return command;
       }
 
@@ -986,6 +909,12 @@ export function* applyCanvasCommands(
     let envelopeHasAddNextNode = false;
     let envelopeAddNextCreatedCount = 0;
     let envelopeHasExplicitGroupNodes = false;
+    const layouts: Array<{ ids?: string[]; mode: CanvasLayoutMode | 'preserve'; options?: CanvasLayoutOptions }> = [];
+    const arrange = (ids: string[] | undefined, mode: CanvasLayoutMode | 'preserve', options?: CanvasLayoutOptions) => {
+      layouts.push({ ids, mode, options });
+      return store.getState().layoutNodes(ids, mode, true, options);
+    };
+    const layoutFocus = new Set<string>();
 
     for (const command of envelope.commands) {
       const currentCommandIndex = commandIndex;
@@ -993,6 +922,7 @@ export function* applyCanvasCommands(
       try {
         switch (command.type) {
           case "html_artifact":
+          case "canvas_control":
           case "run_node_action":
           case "open_mainline_projection":
           case "run_workflow": {
@@ -1030,10 +960,12 @@ export function* applyCanvasCommands(
               break;
             }
             const data = normalizeCanvasCommandCreateNodeData(command.node_type, command.data);
+            const preferred = command.position ?? fallbackCreatePosition(store);
             const nodeId = store.getState().addNode(
               command.node_type,
-              command.position ?? fallbackCreatePosition(store),
+              preferred,
               data,
+              command.position ? undefined : { avoidOverlap: true, minimum: preferred },
             );
             if (command.client_id) clientIdMap.set(command.client_id, nodeId);
             result.createdNodeIds.push(nodeId);
@@ -1055,12 +987,14 @@ export function* applyCanvasCommands(
             const sourceNode = nodeById(store, sourceId);
             if (!sourceNode) throw new Error(`source node not found: ${command.source_node_id}`);
             const nodeType = chooseNextNodeType(sourceNode, command.node_type);
-            const position = store.getState().findNodePosition(sourceId, DEFAULT_NODE_WIDTH, 320);
+            const byId = new Map(store.getState().nodes.map((node) => [node.id, node]));
+            const sourcePosition = resolveAbsolutePosition(sourceNode, byId);
+            const position = { x: sourcePosition.x + canvasNodeRect(sourceNode).width + 64, y: sourcePosition.y };
             const data = inheritMainlineFields(
               sourceNode as { data: MainlineFieldsSource },
               normalizeCanvasCommandCreateNodeData(nodeType, command.data),
             );
-            const nodeId = store.getState().addNode(nodeType, position, data);
+            const nodeId = store.getState().addNode(nodeType, position, data, { avoidOverlap: true });
             if (command.client_id) clientIdMap.set(command.client_id, nodeId);
             if (command.connect) {
               connectNodes(store, sourceId, nodeId);
@@ -1102,6 +1036,9 @@ export function* applyCanvasCommands(
                 ...rest,
                 ...env.landSceneEdit(targetId, targetNode.data as Record<string, unknown>, sceneEdit),
               } as Partial<CanvasNodeData>);
+            } else if ("shotEdits" in data) {
+              const { shotEdits, ...fields } = data;
+              store.getState().updateNodeData(targetId, { ...fields, ...applyShotEdits(targetNode, shotEdits) });
             } else {
               store.getState().updateNodeData(targetId, data);
             }
@@ -1220,37 +1157,49 @@ export function* applyCanvasCommands(
             break;
           }
           case "layout_nodes": {
-            const targetNodeIds = (command.node_ids && command.node_ids.length > 0)
-              ? command.node_ids.map((nodeId) => resolveNodeId(nodeId, clientIdMap))
-              : store.getState().nodes.map((node) => node.id);
-            layoutNodes(
-              store,
-              env,
-              targetNodeIds,
-              command.mode,
-              true,
-              envelope.external_mcp_command === true,
-            );
+            const targetNodeIds = command.node_ids?.map((nodeId) => resolveNodeId(nodeId, clientIdMap));
+            const changed = arrange(targetNodeIds, command.mode, command);
+            if (command.focus !== false) {
+              const ids = targetNodeIds ?? store.getState().nodes.filter((node) => !node.hidden && !node.parentId).map((node) => node.id);
+              for (const id of ids) layoutFocus.add(id);
+            }
             result.applied += 1;
             result.commandResults.push({
               commandIndex: currentCommandIndex,
               type: command.type,
               status: "success",
               label: label(command),
-              nodeId: targetNodeIds[0],
+              nodeId: targetNodeIds?.[0],
+              output: { changed_node_count: changed },
             });
             break;
           }
           case "group_nodes": {
             envelopeHasExplicitGroupNodes = true;
-            const targetNodeIds = command.node_ids.map((nodeId) => resolveNodeId(nodeId, clientIdMap));
-            const groupId = store.getState().groupNodes(targetNodeIds, {
-              label: command.label,
-              ...(envelope.external_mcp_command === true
-                ? { padding: { side: 60, top: 80, bottom: 80 } }
-                : { extraPadding: 20 }),
-            });
-            if (!groupId) throw new Error("group requires at least two existing nodes");
+            const { nodes } = editableNodes(store, command.node_ids.map((id) => resolveNodeId(id, clientIdMap)));
+            const targetNodeIds = nodes.map((node) => node.id);
+            if (nodes.length < 2) throw new Error("group requires at least two distinct nodes");
+            const state = store.getState();
+            let groupId: string | null;
+            if (command.group_kind === "story") {
+              if (nodes.some((node) => node.type !== CANVAS_NODE_TYPES.video)) {
+                throw new Error("story group requires at least two video nodes");
+              }
+              groupId = state.createStoryGroup(targetNodeIds);
+              if (groupId) store.getState().arrangeGroupChildren(groupId, 'grid');
+            } else if (command.group_kind === "storyboard") {
+              if (nodes.some((node) => isGroupNode(node) || !nonEmptyString(node.data.imageUrl))) {
+                throw new Error("storyboard group requires at least two image nodes with results");
+              }
+              groupId = state.mergeStoryboardGroup(targetNodeIds);
+            } else {
+              groupId = state.groupNodes(targetNodeIds, { label: command.label });
+            }
+            if (!groupId) throw new Error("could not create group from the specified nodes");
+            if (command.label && command.group_kind && command.group_kind !== "plain") {
+              store.getState().updateNodeData(groupId, { label: command.label, displayName: command.label });
+            }
+            if (command.client_id) clientIdMap.set(command.client_id, groupId);
             result.applied += 1;
             result.createdNodeIds.push(groupId);
             result.commandResults.push({
@@ -1260,6 +1209,80 @@ export function* applyCanvasCommands(
               label: label(command),
               nodeId: targetNodeIds[0],
               createdNodeId: groupId,
+            });
+            break;
+          }
+          case "duplicate_nodes": {
+            const state = store.getState();
+            const { byId, nodes } = editableNodes(store, command.node_ids.map((id) => resolveNodeId(id, clientIdMap)));
+            const ids = new Set(nodes.map((node) => node.id));
+            const members = state.nodes.filter((node) => ids.has(node.id)
+              || nodeAncestors(node, byId).some((parent) => ids.has(parent.id)));
+            if (members.some((node) => node.hidden || isMainlineProjectionManagedNode(node)
+              || isProtectedProjectionGroupNode(node) || isStoryGroupNode(node) || isStoryboardGroupNode(node))) {
+              throw new Error("duplicate_nodes requires ordinary nodes or plain groups");
+            }
+            const created = state.duplicateNodesAsSiblings(members.map((node) => node.id), { avoidOverlap: true });
+            if (!created.length) throw new Error("no nodes were duplicated");
+            result.createdNodeIds.push(...created);
+            result.applied += 1;
+            result.commandResults.push({
+              commandIndex: currentCommandIndex, type: command.type, status: "success", label: label(command),
+              nodeId: nodes[0]?.id, output: { created_node_ids: created },
+            });
+            break;
+          }
+          case "ungroup_nodes": {
+            const { nodes } = editableNodes(store, command.node_ids.map((id) => resolveNodeId(id, clientIdMap)));
+            const state = store.getState();
+            const released = state.nodes.filter((node) => nodes.some((group) => group.id === node.parentId));
+            if (!nodes.length || nodes.some((node) => !isGroupNode(node) || !released.some((child) => child.parentId === node.id))) {
+              throw new Error("ungroup_nodes requires groups with members");
+            }
+            const previousEdges = state.edges;
+            for (const group of nodes) store.getState().ungroupNode(group.id);
+            arrange(released.map((node) => node.id), 'preserve');
+            syncReferencePromptsAfterEdgeRemoval(store, previousEdges);
+            result.applied += 1;
+            result.commandResults.push({
+              commandIndex: currentCommandIndex, type: command.type, status: "success", label: label(command),
+              nodeId: nodes[0]?.id, output: { released_node_ids: released.map((node) => node.id) },
+            });
+            break;
+          }
+          case "reparent_nodes": {
+            const { byId, nodes } = editableNodes(store, command.node_ids.map((id) => resolveNodeId(id, clientIdMap)));
+            const groupId = command.group_id && resolveNodeId(command.group_id, clientIdMap);
+            if (groupId) {
+              const target = editableNodes(store, [groupId]).nodes[0];
+              if (!isGroupNode(target) || isStoryboardGroupNode(target) || isStoryGroupNode(target)) {
+                throw new Error("reparent_nodes destination must be a plain group");
+              }
+              const destinationPath = new Set([groupId, ...nodeAncestors(target, byId).map((node) => node.id)]);
+              if (nodes.some((node) => destinationPath.has(node.id))) {
+                throw new Error("a node cannot be moved inside itself or its descendants");
+              }
+            }
+            const changed = store.getState().reparentNodes(nodes.map((node) => node.id), groupId);
+            result.applied += 1;
+            result.commandResults.push({
+              commandIndex: currentCommandIndex, type: command.type, status: "success", label: label(command),
+              nodeId: nodes[0]?.id, output: { changed_node_count: changed, group_id: groupId ?? null },
+            });
+            break;
+          }
+          case "resize_node": {
+            const nodeId = resolveNodeId(command.node_id, clientIdMap);
+            const node = editableNodes(store, [nodeId]).nodes[0];
+            if (isStoryboardGroupNode(node) || FIXED_CANVAS_NODE_SIZES[node.type]) {
+              throw new Error(`node size is controlled by its canvas component: ${nodeId}`);
+            }
+            const size = store.getState().resizeNode(nodeId, command.width, command.height);
+            if (!size) throw new Error("resize_node requires positive width and height");
+            result.applied += 1;
+            result.commandResults.push({
+              commandIndex: currentCommandIndex, type: command.type, status: "success", label: label(command),
+              nodeId, output: size,
             });
             break;
           }
@@ -1312,6 +1335,7 @@ export function* applyCanvasCommands(
 
     if (
       !envelopeHasExplicitGroupNodes &&
+      layouts.length === 0 &&
       envelopeHasAddNextNode &&
       result.errors.length === envelopeErrorStart &&
       envelopeAddNextCreatedCount >= 2
@@ -1322,6 +1346,7 @@ export function* applyCanvasCommands(
         extraPadding: 20,
       });
       if (groupId) {
+        arrange([groupId], 'auto');
         result.applied += 1;
         result.createdNodeIds.push(groupId);
         result.commandResults.push({
@@ -1337,6 +1362,7 @@ export function* applyCanvasCommands(
     }
     if (
       !envelopeHasExplicitGroupNodes &&
+      layouts.length === 0 &&
       !envelopeHasAddNextNode &&
       !storyImageReferenceEnvelope &&
       result.errors.length === envelopeErrorStart &&
@@ -1351,6 +1377,7 @@ export function* applyCanvasCommands(
         extraPadding: 20,
       });
       if (groupId) {
+        arrange([groupId], 'auto');
         result.applied += 1;
         result.createdNodeIds.push(groupId);
         result.commandResults.push({
@@ -1364,11 +1391,46 @@ export function* applyCanvasCommands(
         commandIndex += 1;
       }
     }
-    // Grouping and layout can enlarge a workflow far beyond its initial node
-    // positions. Reserve space using the final group bounds before generation.
-    placeWorkflowGroups(store, new Set(store.getState().nodes
+    if (envelope.commands.some((command) => command.type === "canvas_control")) continue;
+    // A batch of loose cards with no requested positions should be readable
+    // even when the Agent omitted a trailing layout command.
+    if (!layouts.length && envelopeCreatedNodeIds.length > 1
+      && result.errors.length === envelopeErrorStart
+      && envelope.commands.every((c) => (c.type === "create_node" && !c.position)
+        || c.type === "create_edge" || c.type === "select_nodes")) {
+      arrange(envelopeCreatedNodeIds, 'auto');
+    }
+    // Reserve the final group bounds against the entire canvas, including loose nodes.
+    const state = store.getState();
+    const newGroups = new Set(state.nodes
       .filter((node) => !existingEnvelopeNodeIds.has(node.id) && isGroupNode(node))
-      .map((node) => node.id)));
+      .map((node) => node.id));
+    if (newGroups.size) {
+      const ids = state.nodes.filter((node) => newGroups.has(node.id)
+        || (node.parentId && newGroups.has(node.parentId))).map((node) => node.id);
+      arrange(ids, 'preserve');
+    }
+    const scheduled = store.getState();
+    // One camera move for the final result. An explicit selection takes precedence.
+    if (result.errors.length === envelopeErrorStart && !envelope.commands.some((c) => c.type === "select_nodes")) {
+      const explicitLayout = envelope.commands.some((c) => c.type === "layout_nodes");
+      const ids = explicitLayout ? [...layoutFocus] : [...newGroups, ...envelopeCreatedNodeIds];
+      if (ids.length && (explicitLayout || ids.length > 1 || newGroups.size)) {
+        scheduled.requestFocusNode(ids[0], ids);
+      } else if (explicitLayout) {
+        scheduled.clearPendingFocus();
+      }
+    }
+    if (layouts.length && scheduled.nodes.some((node) => !node.measured && (!node.width || !node.height))) {
+      env.afterNodesMeasured(() => {
+        const current = store.getState();
+        if (current.userEditsSinceHydrate !== scheduled.userEditsSinceHydrate || current.edges !== scheduled.edges
+          || current.nodes.length !== scheduled.nodes.length
+          || current.nodes.some((node, index) => node.id !== scheduled.nodes[index].id
+            || node.position !== scheduled.nodes[index].position)) return;
+        for (const { ids, mode, options } of layouts) store.getState().layoutNodes(ids, mode, false, options);
+      });
+    }
   }
 
   if (handlers.finish) {

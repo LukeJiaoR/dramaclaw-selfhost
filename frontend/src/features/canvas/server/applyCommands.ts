@@ -17,6 +17,7 @@ import { sanitizePreviewImageUrls } from '@/features/canvas/domain/canvasSeriali
 import { canvasCommandValidationFailureResult, CANVAS_COMMAND_VALIDATION_FAILURE_MESSAGE } from '@/features/freezone/canvasCommandValidationFailure';
 import { createServerTranslate } from './i18n';
 import { runServerRequest } from './requestScope';
+import { planNodeAgentScenePatch } from '@/features/previz/agentScenePlanning';
 
 export interface SavedCanvas {
   nodes: CanvasNode[];
@@ -31,7 +32,7 @@ export interface ApplyCommandsEnvironment {
   ids?: IdGenerator;
   now?: () => number;
 }
-const HOST_COMMANDS = new Set(['html_artifact', 'run_node_action', 'open_mainline_projection', 'run_workflow']);
+const HOST_COMMANDS = new Set(['html_artifact', 'canvas_control', 'run_node_action', 'open_mainline_projection', 'run_workflow']);
 
 export function applyCommands(canvas: SavedCanvas, envelopes: CanvasChatCommandEnvelope[], env: ApplyCommandsEnvironment) {
   return runServerRequest(env.locale, () => applyCommandsSerial(canvas, envelopes, env));
@@ -79,6 +80,8 @@ async function applyCommandsSerial(canvas: SavedCanvas, envelopes: CanvasChatCom
       const commandEnv = createNodeCanvasCommandEnvironment({
         translate,
         validate: (commands, nodes, edges) => validateCanvasChatCommandEnvelopes(commands, nodes, edges, defaultNodeDataDefaults),
+        // 服务端没有打开的预演台编辑器：从节点数据读、改，算出要写回的补丁。
+        landSceneEdit: (nodeId, nodeData, sceneEdit) => planNodeAgentScenePatch(nodeId, nodeData, sceneEdit).patch,
         onNodeDataUpdated: (nodeId, data) => invalidateWorkflowResultsAfterNodeUpdate(store, nodeId, data, env.now),
       });
       result = await applyCanvasCommandsAsync(store, commandEnv, normalized);

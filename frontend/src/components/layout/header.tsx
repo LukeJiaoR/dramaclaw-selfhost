@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
+import { pikoAssetUrl } from "@/lib/piko-assets";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -152,12 +153,18 @@ export function Header({ ambientBackground = false }: { ambientBackground?: bool
   const hasUnreadNotification =
     shouldShowUpgradeNudge(releaseFeed) || announcementUnreadCount(announcementIds) > 0;
   const gatewayConfig = modelGatewayConfig.data?.data;
-  const hasSettingsWarning = Boolean(
-    ceRuntime &&
-      gatewayConfig &&
-      (gatewayConfig.effective.configured === false ||
-        gatewayConfig.mediaRelay?.configured === false),
+  const hasModelSettingsWarning = Boolean(
+    ceRuntime && gatewayConfig && gatewayConfig.effective.configured === false,
   );
+  const hasStorageSettingsWarning = Boolean(
+    ceRuntime && gatewayConfig && gatewayConfig.mediaRelay?.configured === false,
+  );
+  const hasSettingsWarning = hasModelSettingsWarning || hasStorageSettingsWarning;
+  const settingsWarningItems = [
+    hasModelSettingsWarning ? t("settings.pages.models") : null,
+    hasStorageSettingsWarning ? t("settings.pages.storage") : null,
+  ].filter((item): item is string => Boolean(item));
+  const settingsWarningDetail = settingsWarningItems.join(" · ");
   const settingsWarningBubble = useFloatingBubblePosition(
     accountAnchorRef,
     hasSettingsWarning && !settingsOpen && !accountPanelOpen && !settingsWarningBubbleDismissed,
@@ -379,7 +386,7 @@ export function Header({ ambientBackground = false }: { ambientBackground?: bool
               render={<Button id="piko-hub-entry" variant="ghost" size="sm" className={`${entryStyles.trigger} ${entryStyles.pikoTrigger} gap-1.5 px-2 text-xs font-medium`} />}>
               <span className={entryStyles.pikoCapsule} aria-hidden="true">
                 <img
-                  src="/piko/entry/companion-capsule.png"
+                  src={pikoAssetUrl("entry/companion-capsule.png")}
                   alt=""
                   draggable={false}
                   className={entryStyles.pikoCapsuleIcon}
@@ -457,7 +464,13 @@ export function Header({ ambientBackground = false }: { ambientBackground?: bool
               hasSettingsWarning={hasSettingsWarning}
               onSettings={() => {
                 closeAccountPanelNow();
-                setSettingsInitialPage(undefined);
+                setSettingsInitialPage(
+                  hasSettingsWarning
+                    ? hasModelSettingsWarning
+                      ? "models"
+                      : "storage"
+                    : undefined,
+                );
                 setSettingsOpen(true);
               }}
               onBindPhone={canBindPhone ? () => {
@@ -512,7 +525,7 @@ export function Header({ ambientBackground = false }: { ambientBackground?: bool
       {settingsWarningBubble
         ? createPortal(
             <div
-              className="fixed z-[9999] w-[112px] rounded-md border border-amber-400/45 bg-amber-400 py-1 pl-2 pr-6 text-[11px] font-medium leading-none text-black shadow-[0_8px_22px_rgba(0,0,0,0.36),0_0_12px_rgba(251,191,36,0.28)]"
+              className="fixed z-[9999] w-[220px] rounded-md border border-amber-400/45 bg-amber-400 p-2 text-[11px] font-medium leading-4 text-black shadow-[0_8px_22px_rgba(0,0,0,0.36),0_0_12px_rgba(251,191,36,0.28)]"
               style={{ left: settingsWarningBubble.left, top: settingsWarningBubble.top }}
               role="status"
             >
@@ -521,10 +534,24 @@ export function Header({ ambientBackground = false }: { ambientBackground?: bool
                 style={{ left: settingsWarningBubble.arrowLeft }}
                 aria-hidden="true"
               />
-              <span className="block truncate">{t("header.settingsWarningBubble")}</span>
               <button
                 type="button"
-                className="absolute right-1 top-1/2 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-black/70 transition-colors hover:bg-black/10 hover:text-black"
+                className="block w-full rounded-sm pr-4 text-left underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-black/60"
+                aria-label={t("header.settingsWithWarning")}
+                onClick={() => {
+                  setSettingsWarningBubbleDismissed(true);
+                  setSettingsInitialPage(hasModelSettingsWarning ? "models" : "storage");
+                  setSettingsOpen(true);
+                }}
+              >
+                <span className="block">{t("header.settingsWarningBubble")}</span>
+                {settingsWarningDetail ? (
+                  <span className="mt-0.5 block font-normal">{settingsWarningDetail}</span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                className="absolute right-1 top-1.5 flex size-5 items-center justify-center rounded-full text-black/70 transition-colors hover:bg-black/10 hover:text-black"
                 aria-label={t("header.dismissSettingsWarningBubble")}
                 onClick={() => setSettingsWarningBubbleDismissed(true)}
               >

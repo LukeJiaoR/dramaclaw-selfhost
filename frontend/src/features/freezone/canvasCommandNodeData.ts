@@ -245,6 +245,7 @@ export function normalizeCanvasCommandCreateNodeData(
   data: Partial<CanvasNodeData> | undefined,
 ): Partial<CanvasNodeData> {
   const next = normalizeCanvasCommandNodeData(nodeType, data);
+  delete next.shotEdits;
   if (nodeType === CANVAS_NODE_TYPES.previz) {
     // sceneEdit 是对已有场景的一批操作，新建时没有场景可改：先建空的，再用 update_node_data。
     delete (next as Record<string, unknown>).sceneEdit;

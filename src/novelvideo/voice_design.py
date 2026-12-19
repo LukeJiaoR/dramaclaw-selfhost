@@ -121,7 +121,11 @@ async def generate_voice_design_audio(
     if len(clean_preview) > MAX_PREVIEW_TEXT_CHARS:
         raise ValueError(f"试听文本不能超过 {MAX_PREVIEW_TEXT_CHARS} 个字符")
 
-    api_key, base_url = get_newapi_runtime_credentials()
+    from novelvideo.model_providers.audio import request_speech
+    from novelvideo.model_providers.config import resolve
+
+    direct = resolve("tts", requested=VOICE_DESIGN_MODEL)
+    api_key, base_url = direct.credentials if direct else get_newapi_runtime_credentials()
     endpoint = f"{str(base_url or '').rstrip('/')}/audio/speech"
     if not str(base_url or "").strip():
         raise RuntimeError("模型网关未配置")
@@ -136,7 +140,7 @@ async def generate_voice_design_audio(
         "response_format": "mp3",
     }
     async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
-        response = await client.post(endpoint, headers=headers, json=body)
+        response = await request_speech(client, direct, body) if direct else await client.post(endpoint, headers=headers, json=body)
     if response.status_code < 200 or response.status_code >= 300:
         detail = response.text[:1000]
         raise RuntimeError(

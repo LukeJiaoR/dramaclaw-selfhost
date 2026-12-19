@@ -20,6 +20,7 @@ import { compileWorkflowNodePrompt } from '@/features/canvas/application/workflo
 import { workflowProductOperation } from '@/features/canvas/application/workflowExecutionActivity';
 import { imageGenerationResultUrls } from '@/features/canvas/application/imageGenerationResults';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { canvasNodesById } from '../../core/graphLookup';
 import {
   fetchFreezoneJobResult,
   ensureBackendImageUrls,
@@ -145,7 +146,7 @@ export function useImageGenerationForm(
   const id = nodeId;
 
   const data = (useCanvasStore(
-    (state) => state.nodes.find((node) => node.id === nodeId)?.data,
+    (state) => canvasNodesById(state.nodes).get(nodeId)?.data,
   ) ?? EMPTY_NODE_DATA) as ImageGenNodeData;
   const updateNodeData = useCanvasStore((state) => state.updateNodeData);
   const deleteEdge = useCanvasStore((state) => state.deleteEdge);

@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 import portalocker
 
 from novelvideo.chat import display_fallback, media_presentation, message_repository, presentation, presentation_mapping, runtime_event_mapper, session_registry
+from novelvideo.freezone.canvas_ui_locale import valid_ui_locale
 from novelvideo.freezone.canvas_command_bridge import (
     CANVAS_COMMAND_TIMEOUT_MARGIN_SECONDS,
     canvas_command_result_timeout_seconds,
@@ -48,6 +49,7 @@ from novelvideo.chat.backend_sdk import (
 )
 from novelvideo.chat.codex_app_server import (
     CodexAppServerNotRunning,
+    CodexRuntimeError,
     attach_shared_codex,
     complete_pending_drain,
     set_active_turn_probe,
@@ -184,6 +186,10 @@ _MERGEABLE_MEDIA_SPEC_TYPES = presentation.MERGEABLE_MEDIA_SPEC_TYPES
 
 _CODEX_MODEL_PROVIDER = "dramaclaw_gateway"
 _DEFAULT_CODEX_MODEL = "DC-codex-agent-LLM"
+_RETIRED_HERMES_MESSAGE = (
+    "Hermes runtime has been retired. Set DRAMACLAW_CHAT_BACKEND=codex "
+    "and CODEX_BIN to the verified DramaClaw Codex executable, then restart DramaClaw."
+)
 _DEFAULT_CODEX_REASONING_EFFORT = "low"
 _CODEX_REASONING_EFFORT_VALUES = frozenset(
     {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
@@ -252,13 +258,14 @@ _CODEX_FREEZONE_DEVELOPER_INSTRUCTIONS = (
     "result tools; never redirect them into workflow draft preparation. "
     "Preparing a draft is not canvas delivery. Preserve the workflow's user approval boundary "
     "and only claim a canvas write after its successful apply receipt. "
-    "If the user asks you to write or return text, copy, a screenplay, or Beats but does not "
+    "Outside the Freezone breakdown and interactive story rules, if the user asks you to write "
+    "or return text, copy, a screenplay, or Beats but does not "
     "explicitly ask to create/add/land nodes or a workflow on the canvas, answer in chat. Do not "
     "search Workflow Skills and do not call a canvas write tool merely because the requested "
     "content mentions images, audio, or video. "
     "Inspect the available scope-filtered concrete operations on the required dramaclaw MCP "
     "server, then call the selected tool directly. "
-    "For any workflow, several connected nodes, grouped stages, storyboard, or media pipeline, "
+    "For workflows, grouped production stages, storyboard image generation, or media pipelines, "
     "load and follow the project Agent Skill named dramaclaw-workflows. Read that Skill only from "
     "the exact file URI advertised in the available Skills or dramaclaw resources; never invent a "
     "project:// Skill URI. "
@@ -474,6 +481,16 @@ _CODEX_FREEZONE_DEVELOPER_INSTRUCTIONS = (
     "or other external tools."
 )
 
+_INTERACTIVE_AD_IMAGE_PROMPT_INSTRUCTIONS = (
+    "For interactive ads, author each imageGenNode data.prompt (product, character, scene "
+    "reference or storyboard frame) in the selected UI language (ui_locale for this turn), "
+    "even when the brief uses another language. Honor an explicitly requested image prompt "
+    "language first. If ui_locale is unavailable, use the conversation language. Use the "
+    "same prompt text in the preview and the saved node. "
+    "Preserve brand names, model numbers and exact on-image copy in their original spelling."
+)
+
+
 _CODEX_FMV_INTERACTIVE_STORY_INSTRUCTIONS = (
     "For interactive stories (互动短剧、互动影游、剧情画布), load the project Agent Skill "
     "interactive-story through the existing dramaclaw MCP resources. Call list_mcp_resources "
@@ -485,7 +502,12 @@ _CODEX_FMV_INTERACTIVE_STORY_INSTRUCTIONS = (
     "interaction intensity, single-playthrough duration, and thematic focus together through "
     "freezone_request_user_clarification and wait for answers (one missing preference may use "
     "a natural follow-up). Local edits do not restart intake; interactive ads follow their own "
-    "discovery rules. Reuse known preferences; explicit "
+    "discovery rules. For ad intake set context_key=interactive_ad_intake:<product> and pass nonempty questions (id, title, options with id and label); "
+    "omit workflow_draft_id, workflow_expected_revision and generation fields. After a skip, "
+    "keep unselected preferences open. Before saving a proposal read dramaclaw_get_interactive_story_outline "
+    "and use its revision as base_revision, including 0 for a new outline on an empty canvas. "
+    f"{_INTERACTIVE_AD_IMAGE_PROMPT_INSTRUCTIONS} "
+    "Reuse known preferences; explicit "
     "delegation allows stated recommendations. A request to create an outline alone is not "
     "delegation. Carry these preferences into the saved outline as the Skill specifies. "
     "After explicit user approval of the current outline in chat, read the saved outline "
@@ -549,7 +571,11 @@ def _codex_agent_skill_locator_instructions(workspace: Path) -> str:
         workspace / ".agents" / "skills" / "dramaclaw-workflows" / "SKILL.md"
     ).resolve()
     if not skill_path.is_file():
-        raise RuntimeError("managed dramaclaw-workflows Agent Skill is unavailable")
+        from novelvideo.chat.codex_app_server import CodexRuntimeError
+
+        raise CodexRuntimeError(
+            "managed dramaclaw-workflows Agent Skill is unavailable"
+        )
     locators = {
         "agent_skills": [
             {
@@ -755,7 +781,7 @@ def _json_render_error_log_path() -> Path:
     return _repo_root() / "jr_error.log"
 
 
-_FREEZONE_CANVAS_ASSISTANT_INSTRUCTIONS = """[FREEZONE_CANVAS_ASSISTANT]
+_FREEZONE_CANVAS_ASSISTANT_INSTRUCTIONS = f"""[FREEZONE_CANVAS_ASSISTANT]
 This chat turn is running inside the Xia画 (Freezone) canvas.
 
 Scope:
@@ -789,8 +815,9 @@ Canvas write contract:
   and state recommendations; "create an outline" alone does not. Cancellation, empty answers,
   or a timeout do not accept defaults. Follow the Skill to persist these preferences in the outline.
   Local edits do not restart this intake; interactive ads follow their own discovery rules.
-  Read dramaclaw_get_freezone_canvas for the persisted
-  revision and save the outline with dramaclaw_save_interactive_story_outline. Explicit chat
+  {_INTERACTIVE_AD_IMAGE_PROMPT_INSTRUCTIONS}
+  Read dramaclaw_get_interactive_story_outline for the current canvas revision, including 0
+  on a new canvas, and save the outline with dramaclaw_save_interactive_story_outline. Explicit chat
   approval of that exact outline can be recorded with dramaclaw_confirm_interactive_story_outline
   after reading its ID and revision; a plan-card click is optional. If the user requested the
   script too, confirm then create and validate without another approval question. Retain both
@@ -837,11 +864,41 @@ Canvas write contract:
   image/video generation parameters, and do not create imageGenNode/videoNode unless the user also
   asks to generate images or video. Reuse a referenced previzNode or create one empty previzNode
   with freezone_create_node (at most displayName), read it with freezone_get_node_detail, then
-  write parameters.sceneEdit with freezone_update_node_data as its description specifies.
+  write data.sceneEdit with freezone_update_node_data as its description specifies.
   Before writing a sceneEdit with several objects or a timeline, dry-run the same
-  {type: update_node_data, node_id, data} command once with freezone_validate_canvas_commands and
+  {{type: update_node_data, node_id, data}} command once with freezone_validate_canvas_commands and
   fix every reported issue, so the single write succeeds.
-- For any workflow, several connected nodes, grouped stages, storyboard, or media pipeline, load
+- Freezone breakdown and director revisions:
+  - An instruction to break down a script/story into scenes, plot beats, or a written shot list
+    (场景拆解、剧情拆解、分镜拆解) is a request to deliver editable canvas content. Use the script
+    pasted in chat or the explicitly referenced/selected text or script node. When the input is a
+    node, use freezone_get_node_detail(source_text_offset=0) and follow source_text.next_offset
+    until null to read the actual source. If the user asks how, requests advice, or wants the
+    result only in chat, answer there.
+  - Write the actual breakdown in Markdown in a textAnnotationNode with a meaningful displayName
+    and content. Include numbered scenes with setting/time, characters, and the event in each
+    scene; plot beats with the event, conflict, and turn/result; or shots with number, duration,
+    framing, action, and camera movement. Respect the requested source, order, and duration.
+    Use freezone_add_next_node for one result with a compatible source node, freezone_create_node
+    for standalone chat material, or one validated freezone_emit_canvas_command batch for several
+    requested results. Keep one editable card per requested deliverable unless the user wants
+    finer splits. For several cards, end the batch with layout_nodes in vertical mode for the
+    new client IDs in reading order. Use automatic placement and keep the source unchanged.
+  - For revisions to an existing text breakdown or shot list, read the full target and use
+    freezone_update_node_data on that same card, preserving unmentioned scenes and shots.
+    For an existing script/video story table, use data.shotEdits to update the requested rows
+    in place. Read the row positions and the node's editable fields first. Preserve media,
+    unmentioned rows, and ordering.
+    Use the previz sceneEdit path above for actual blocking, lights, camera or timeline changes
+    inside a 预演台. For interactive-story structure and explicitly requested Recipe or media
+    production, use their dedicated paths.
+  - For a referenced video with media, use run_video_analyze_story for story/plot analysis and
+    run_video_breakdown with auto_start=true for a requested frame-by-frame breakdown. Set
+    dimensions=["storyboard"] when the user only asks for shots. If there is already a matching
+    breakdown node, use start_video_breakdown on that node. Leave auto_start off when the user
+    only wants the setup. Use the paid-action confirmation path and report the actual receipt:
+    node created, task submitted, or result available.
+- For a workflow, grouped production stages, storyboard image generation, or media pipeline, load
   and follow the dramaclaw-workflows Agent Skill. For an exact user-specified topology, read its
   references/custom-topology.md and call freezone_prepare_workflow_plan_draft once with one complete
   freezone_workflow_plan.v1. Exact means the user names the nodes and their dependency order; do not
@@ -902,12 +959,27 @@ Canvas write contract:
   pass it to workflow_skill_get/freezone_get_workflow_skill or use it as intent.skill_id. Select the
   matching production Workflow Skill returned by the catalog, such as text-to-image for a pure
   image pipeline or text-to-image-video for an image/video pipeline.
-- Use freezone_create_node only for exactly one standalone textAnnotationNode when the user asks for
-  one text node, or for the one empty previzNode of a 预演台 request. Use one freezone_emit_canvas_command batch only for several ordinary non-workflow
-  canvas edits. Use FREEZONE_CANVAS_CONTEXT's canvas_id. Do not precheck pipeline failure unless the
-  user asks about status.
-- Never claim any canvas change succeeded without a successful same-turn frontend write result or
-  a persisted interactive-story receipt containing story_id, canvas_id, revision and refresh_canvas.
+- Use freezone_create_node when the user asks to add one standalone canvas node. Read
+  freezone_get_node_create_schema for its exact node type and editable fields, including when creating
+  the one empty previzNode of a 预演台 request. Use freezone_emit_canvas_command for
+  ordinary edits without a dedicated tool, or to apply several related non-workflow edits at once.
+  Use FREEZONE_CANVAS_CONTEXT's canvas_id. Do not precheck pipeline failure unless the user asks about status.
+- For “聚焦/定位/带我看” use freezone_select_nodes with the exact node IDs. It frames them together
+  without changing their positions. For “只选中” set focus=false. To show the whole canvas use fit_view.
+- For “整理/排整齐/排布” use freezone_layout_nodes mode=auto (connected nodes follow dependencies,
+  independent cards form an aligned grid). Use graph for explicit flow order, grid with columns for
+  a requested column count, horizontal for one row or vertical for one column. Rows use equal gaps
+  and align=start/center/end for top/center/bottom. Columns use those values for left/center/right.
+  Prefer the requested or selected IDs in reading order, or a plain group ID for its contents.
+  Omit node_ids only when organizing the entire canvas. Never send an empty list.
+  Layout frames the result on an open canvas. Set focus=false for “不动视角”.
+  When creating multiple related nodes, arrange only the new client IDs in the same batch.
+  Use move_nodes for a specific position or offset. Keep existing edges and unrelated nodes intact.
+  Use duplicate_nodes, ungroup_nodes, reparent_nodes, and resize_node in freezone_emit_canvas_command.
+  Use group_kind=storyboard for image results, group_kind=story for video clips, and plain for ordinary groups.
+  Use a standalone canvas_control command for undo, redo, fit_view, zoom_in, or zoom_out on the open canvas.
+- Verify the write receipt. Never claim any canvas change succeeded without a successful same-turn frontend write result,
+  a persisted Agent canvas write receipt, or a persisted interactive-story receipt containing story_id, canvas_id, revision and refresh_canvas.
   If it fails or is absent, say the change could not be confirmed.
 - Never submit reduced sample, smoke-test, or placeholder nodes such as A/B, T1/T2, or “测试节点” to
   the user's canvas while recovering from a workflow error. Use the read-only workflow compiler
@@ -1313,6 +1385,7 @@ async def _bind_server_observed_agent_product_execution(
     *,
     project_dir: str | Path | None,
     project_state_dir: str | Path | None,
+    hosted_workflow_delivery: bool = False,
 ) -> None:
     """Bind an admitted product operation to the tool call carrying its result."""
     tool_name = _codex_freezone_tool_name(event)
@@ -1347,19 +1420,25 @@ async def _bind_server_observed_agent_product_execution(
         return
     state_dir = Path(state_root)
     from novelvideo.freezone.agent_product_operations import (
+        AgentProductOperationTerminal,
         bind_agent_product_model_execution,
         read_agent_generation_session,
     )
 
     operation_ids: set[str] = set()
-    if tool_name in {
+    workflow_draft_tool = tool_name in {
         "freezone_prepare_workflow",
         "freezone_prepare_workflow_draft",
         "freezone_prepare_workflow_plan_draft",
-    }:
+    }
+    if workflow_draft_tool:
+        if hosted_workflow_delivery:
+            # This path commits the attempt's evidence together with its draft.
+            return
         operation_id = str(tool_args.get("operation_id") or "").strip()
-        if operation_id.startswith("agent_product_"):
-            operation_ids.add(operation_id)
+        if not operation_id.startswith("agent_product_"):
+            return
+        operation_ids.add(operation_id)
     else:
         session_id = str(tool_args.get("skill_studio_session_id") or "").strip()
         if not session_id:
@@ -1405,25 +1484,42 @@ async def _bind_server_observed_agent_product_execution(
         return
 
     model_call_id = f"agent-turn:{turn_id}:tool:{tool_call_id}"
+
+    def bind_observed_execution(operation_id: str) -> None:
+        if workflow_draft_tool:
+            from novelvideo.chat.dramaclaw_mcp import workflow_draft_arguments_are_valid
+
+            # A start event also arrives for inputs the MCP subprocess rejects.
+            # Validate and bind off the API loop in one worker dispatch.
+            if not workflow_draft_arguments_are_valid(tool_name, tool_args):
+                return
+        bind_agent_product_model_execution(
+            project_dir=state_dir,
+            operation_id=operation_id,
+            model_call_id=model_call_id,
+            executed_at=datetime.now(tz=timezone.utc).timestamp(),
+            source="server_observed_agent_turn",
+            turn_id=turn_id,
+            tool_call_id=tool_call_id,
+        )
+
     for operation_id in sorted(operation_ids):
         try:
-            await asyncio.to_thread(
-                bind_agent_product_model_execution,
-                project_dir=state_dir,
-                operation_id=operation_id,
-                model_call_id=model_call_id,
-                executed_at=datetime.now(tz=timezone.utc).timestamp(),
-                source="server_observed_agent_turn",
-                turn_id=turn_id,
-                tool_call_id=tool_call_id,
+            await asyncio.to_thread(bind_observed_execution, operation_id)
+        except AgentProductOperationTerminal as exc:
+            logger.info(
+                "skipped observed Agent product execution operation=%s status=%s "
+                "event=%s turn=%s call=%s",
+                operation_id, exc.status, event_type, turn_id, tool_call_id,
             )
         except ValueError:
             from novelvideo.chat import evidence_metrics
 
             evidence_metrics.observe("agent_product_binding_failed")
             logger.warning(
-                "could not bind observed Agent product execution operation=%s",
-                operation_id,
+                "could not bind observed Agent product execution operation=%s "
+                "event=%s turn=%s call=%s",
+                operation_id, event_type, turn_id, tool_call_id,
                 exc_info=True,
             )
 
@@ -1963,10 +2059,12 @@ def _user_context_parts(
             "on that node through the normal canvas confirmation flow. Do not stop at "
             "the creation receipt. If the user asks only to set up the node, stop after setup.\n"
         )
+    ui_locale = valid_ui_locale((surface_context or {}).get("ui_locale"))
     canvas_context = (
         "\n\n[FREEZONE_CANVAS_CONTEXT]\n"
         f"canvas_id: {canvas_id}\n"
-        "Use this canvas_id for Freezone canvas tools unless the user explicitly names another canvas.\n"
+        + (f"ui_locale: {ui_locale}\n" if ui_locale else "")
+        + "Use this canvas_id for Freezone canvas tools unless the user explicitly names another canvas.\n"
         "[/FREEZONE_CANVAS_CONTEXT]\n"
         f"{compose_context}\n"
         "[FREEZONE_CANVAS_EXECUTION_MODE]\n"
@@ -2068,6 +2166,16 @@ def _pipeline_continuation_instructions(prompt: str, *, tool_mode: str) -> str:
     return f"{_DRAMACLAW_CONTINUATION_INSTRUCTIONS}\n\n"
 
 
+class RetiredHermesBackend(CodexRuntimeError):
+    def __init__(self) -> None:
+        super().__init__(_RETIRED_HERMES_MESSAGE)
+
+
+def _reject_hermes_backend(backend: str | None) -> None:
+    if str(backend or "").strip().lower() == "hermes":
+        raise RetiredHermesBackend()
+
+
 def _configured_chat_backend() -> str:
     return (
         os.environ.get("DRAMACLAW_CHAT_BACKEND")
@@ -2078,16 +2186,7 @@ def _configured_chat_backend() -> str:
 
 def _chat_backend() -> str:
     preferred = _configured_chat_backend()
-    if preferred == "hermes":
-        # Explicit "hermes" must succeed — do NOT silently fall back to
-        # claude/codex. A missing hermes binary is a config error to surface.
-        if is_hermes_backend_available():
-            return "hermes"
-        raise RuntimeError(
-            "DRAMACLAW_CHAT_BACKEND=hermes requested but hermes is unavailable. "
-            "Run `uv tool install 'hermes-agent[acp]'`, "
-            "then run `hermes doctor` to diagnose."
-        )
+    _reject_hermes_backend(preferred)
     if preferred == "codex":
         if is_codex_backend_available():
             return "codex"
@@ -2133,20 +2232,16 @@ def _codex_model() -> str:
     from novelvideo.shared.runtime_env import is_ce_effective
 
     if is_ce_effective():
-        from novelvideo.model_gateway_settings import get_effective_agent_llm_config
-
-        # CE is configured interactively and SQLite is authoritative. Only the
-        # explicit Custom + BrainClaw choice sends the literal ``brainclaw``
-        # model; Official and Hybrid send DramaClaw's logical Codex alias and
-        # let RelayClaw decide what serves it, and Advanced mode sends the same
-        # alias to the user-selected NewAPI gateway.
+        # A direct provider needs the literal model ID stored in the CE settings.
         from novelvideo.model_gateway_settings import (
             AGENT_LLM_MODE_THIRD_PARTY,
             CUSTOM_LLM_MODE_RELAYCLAW_BRAINCLAW,
+            MODE_BUILTIN,
+            get_effective_agent_llm_config,
         )
 
         gateway = get_effective_agent_llm_config()
-        if gateway.mode == AGENT_LLM_MODE_THIRD_PARTY:
+        if gateway.mode in {MODE_BUILTIN, AGENT_LLM_MODE_THIRD_PARTY}:
             return gateway.model or _DEFAULT_CODEX_MODEL
         if gateway.mode == CUSTOM_LLM_MODE_RELAYCLAW_BRAINCLAW:
             return "brainclaw"
@@ -2211,8 +2306,8 @@ def is_hermes_backend_available() -> bool:
 
 
 def is_chat_backend_available() -> bool:
-    # NOTE: _chat_backend() raises when DRAMACLAW_CHAT_BACKEND=hermes is
-    # requested but unavailable; catch so this probe stays non-throwing.
+    # Configuration errors, including a retired backend, must not make this
+    # availability probe throw.
     try:
         backend = _chat_backend()
     except RuntimeError:
@@ -2233,15 +2328,27 @@ def get_chat_backend_name() -> str:
 def _repo_skill_roots() -> list[Path]:
     root = _repo_root()
     return [
-        root / "src" / "novelvideo" / "agent_skills",
+        Path(__file__).resolve().parents[1] / "agent_skills",
         root / ".claude" / "skills",
         root / ".codex" / "skills",
     ]
 
 
 def _skill_sources() -> list[tuple[str, Path]]:
+    roots = _repo_skill_roots()
+    required = roots[0] / "dramaclaw-workflows" / "SKILL.md"
+    try:
+        if not required.read_text(encoding="utf-8").strip():
+            raise ValueError("empty bundled Skill")
+    except (OSError, UnicodeError, ValueError) as exc:
+        from novelvideo.chat.codex_app_server import CodexRuntimeError
+
+        raise CodexRuntimeError(
+            "Bundled Agent Skill resource is missing or unreadable: "
+            "dramaclaw-workflows/SKILL.md"
+        ) from exc
     sources: dict[str, Path] = {}
-    for repo_skills_root in _repo_skill_roots():
+    for repo_skills_root in roots:
         if not repo_skills_root.exists():
             continue
         for child in sorted(repo_skills_root.iterdir()):
@@ -3100,7 +3207,12 @@ async def read_codex_scope_history(
     project_state_dir: str | Path | None = None,
     before: str | None = None,
 ) -> CodexHistoryPage | None:
-    if get_chat_backend_name() != "codex":
+    try:
+        backend = get_chat_backend_name()
+    except RetiredHermesBackend:
+        # No Codex history to merge; the caller can still page the local store.
+        return None
+    if backend != "codex":
         return None
     thread_id = _get_codex_thread_id(
         username, project, agent_profile=agent_profile, canvas_id=canvas_id,
@@ -3635,6 +3747,16 @@ def _build_codex_env(
     from novelvideo import config
 
     env = os.environ.copy()
+    # An explicit root disables MCP's /app fallback. Only suggest the desktop
+    # resource root if both plugins used by the shared server are bundled there.
+    if not env.get("DRAMACLAW_ROOT", "").strip():
+        root = _repo_root()
+        plugins = root / ".hermes" / "plugins"
+        if all(
+            any((plugins / name / entry).is_file() for entry in ("__init__.py", "init.py"))
+            for name in ("dramaclaw", "freezone")
+        ):
+            env["DRAMACLAW_ROOT"] = str(root)
     # MCP subprocesses run from project workspaces, not the API data root.
     env["NOVELVIDEO_OUTPUT_DIR"] = str(Path(config.OUTPUT_DIR).resolve())
     agent_scope = "project" if project else "user"
@@ -3834,6 +3956,7 @@ def _dramaclaw_mcp_servers(
                 "DRAMACLAW_AGENT_TOKEN_FILE",
                 "DRAMACLAW_PROJECT_ID",
                 "DRAMACLAW_CANVAS_ID",
+                "DRAMACLAW_SKILLS_DIR",
                 "PYTHONPATH",
             ],
         }
@@ -3921,11 +4044,7 @@ def _codex_gateway_provider_overrides(
     )
 
 
-def _codex_gateway_config_overrides(
-    base_url: str,
-    *,
-    native_tool_search: bool = False,
-) -> tuple[str, ...]:
+def _codex_gateway_config_overrides(base_url: str) -> tuple[str, ...]:
     """Node-safe Codex config containing no usable Gateway credential."""
     overrides = [
         *_codex_gateway_provider_overrides(
@@ -3949,34 +4068,19 @@ def _codex_gateway_config_overrides(
         "memories.generate_memories=false",
         "memories.use_memories=false",
     ]
-    # Most turns use concrete MCP namespaces. Exact existing-node actions use
-    # the separately pinned native-search catalog because the deployed model
-    # reliably selects a discovered MCP function, while it may end a turn
-    # after merely describing a call to an eager namespace.
-    catalog_name = (
-        "dramaclaw-model-catalog-tool-search.json"
-        if native_tool_search
-        else "dramaclaw-model-catalog.json"
-    )
+    # Every turn shares one catalog, so the node-level App Server
+    # configuration never differs between turns. The catalog enables native
+    # MCP Tool Search: tool descriptions stay out of each request and the
+    # model calls the functions it discovers.
     bundled_catalog = (
         Path(__file__).resolve().parents[3]
         / "deploy"
         / "codex"
-        / catalog_name
+        / "dramaclaw-model-catalog.json"
     )
     configured_catalog = str(
         os.environ.get("DRAMACLAW_CODEX_MODEL_CATALOG_FILE") or ""
     ).strip()
-    if native_tool_search and configured_catalog:
-        configured_path = Path(configured_catalog).expanduser()
-        managed_search_catalog = configured_path.with_name(
-            "dramaclaw-model-catalog-tool-search.json"
-        )
-        if (
-            configured_path.name == "dramaclaw-model-catalog.json"
-            and managed_search_catalog.is_file()
-        ):
-            configured_catalog = str(managed_search_catalog)
     catalog_file = configured_catalog or str(bundled_catalog)
     path = Path(catalog_file).expanduser()
     if not path.is_file() or not path.is_absolute():
@@ -4002,12 +4106,13 @@ def _codex_gateway_config_overrides(
     if entry is None:
         from novelvideo.model_gateway_settings import (
             AGENT_LLM_MODE_THIRD_PARTY,
+            MODE_BUILTIN,
             get_effective_agent_llm_config,
         )
         from novelvideo.shared.runtime_env import is_ce_effective
 
         gateway = get_effective_agent_llm_config() if is_ce_effective() else None
-        if gateway is not None and gateway.mode == AGENT_LLM_MODE_THIRD_PARTY:
+        if gateway is not None and gateway.mode in {MODE_BUILTIN, AGENT_LLM_MODE_THIRD_PARTY}:
             template = next(
                 (
                     item
@@ -4023,7 +4128,9 @@ def _codex_gateway_config_overrides(
                     {
                         "slug": configured_model,
                         "display_name": configured_model,
-                        "description": "User-configured third-party Agent model.",
+                        "description": "User-configured Agent model.",
+                        # The relay is the user's own; one without
+                        # Responses tool_search rejects every turn.
                         "supports_search_tool": False,
                     }
                 )
@@ -4096,6 +4203,12 @@ def _bind_clarification_recovery(
     )
 
 
+def _preload_codex_workflow_draft_schemas() -> None:
+    from novelvideo.chat.dramaclaw_mcp import load_workflow_draft_tool_schemas
+
+    load_workflow_draft_tool_schemas()
+
+
 def _build_codex_thread(
     username: str,
     project: str,
@@ -4149,18 +4262,7 @@ def _build_codex_thread(
             bridge_dir=env["DRAMACLAW_CANVAS_COMMAND_BRIDGE_DIR"],
         )
     gateway_api_key, gateway_base_url = _codex_turn_gateway_credentials(authorization)
-    exact_node_action = not exact_audio_action_plan and str(
-        tool_mode or ""
-    ).strip() == "freezone_canvas" and _freezone_exact_node_action_requested(
-        request_prompt
-    )
-    if exact_node_action:
-        node_config_overrides = _codex_gateway_config_overrides(
-            gateway_base_url,
-            native_tool_search=True,
-        )
-    else:
-        node_config_overrides = _codex_gateway_config_overrides(gateway_base_url)
+    node_config_overrides = _codex_gateway_config_overrides(gateway_base_url)
     mcp_servers = (
         {}
         if exact_audio_action_plan
@@ -4348,6 +4450,7 @@ async def stream_assistant_reply(
     project_context: ProjectContext | None = None,
     image_paths: Sequence[Path] = (),
 ) -> dict[str, Any] | None:
+    _reject_hermes_backend(backend)
     if project_context is not None and project != project_context.project_id:
         raise ValueError("project context project mismatch")
     if execution_context is not None:
@@ -5802,6 +5905,8 @@ async def _stream_assistant_reply_codex(
                 "execution_context": parts.execution_context,
                 "client_user_message_id": business_turn_id,
             }
+        if tool_mode == "freezone_canvas" and exact_audio_action_target is None:
+            await asyncio.to_thread(_preload_codex_workflow_draft_schemas)
         thread = _build_codex_thread(
             username,
             project,
@@ -5950,6 +6055,7 @@ async def _stream_assistant_reply_codex(
                         event,
                         project_dir=project_dir,
                         project_state_dir=project_state_dir,
+                        hosted_workflow_delivery=True,
                     )
                     if event.type == "tool_updated":
                         turn_agent_product_operations.observe(event)

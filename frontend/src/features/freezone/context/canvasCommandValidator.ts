@@ -1,7 +1,9 @@
 import { htmlArtifactCommandError } from '@/features/html-artifacts/commandSchema';
+import { FIXED_CANVAS_NODE_SIZES } from "@/features/canvas/application/autoLayout";
+import { validLayoutRequest } from "@/features/canvas/application/canvasLayout";
 import { workflowExternalSourceMismatch } from "@/features/canvas/core/commands/workflowExternalSource";
 import type { CanvasEdge, CanvasNode, VideoGenMode } from "@/features/canvas/domain/canvasNodes";
-import { CANVAS_NODE_TYPES, type CanvasNodeData } from "@/features/canvas/domain/canvasNodes";
+import { CANVAS_NODE_TYPES, isGroupNode, isProtectedProjectionGroupNode, isStoryGroupNode, isStoryboardGroupNode, type CanvasNodeData } from "@/features/canvas/domain/canvasNodes";
 import {
   isPresetManagedNode,
   isSystemManagedNodeData,
@@ -11,6 +13,7 @@ import { defaultNodeDataDefaults, getDownstreamSpawnTypes, getNodeDefinition, no
 import { buildCanvasNodeActionCatalog } from "@/features/freezone/context/canvasActionCatalog";
 import { isAgentExecutableNodeAction } from "@/features/freezone/canvasNodeActionCatalog";
 import { planNodeAgentSceneEdit } from "@/features/previz/agentScenePlanning";
+import { applyShotEdits } from "@/features/canvas/domain/shotTable";
 import type { PrevizScene } from "@/features/previz/domain/scene";
 import {
   isBeatContextAgentEditablePatch,
@@ -356,14 +359,23 @@ export function validateCanvasChatCommandEnvelopes(
               if (plan.ok) plannedPrevizScenes.set(target.id, plan.scene);
               else addIssue(issues, path, `sceneEdit rejected: ${plan.error}`);
             }
+            let plannedData = data;
+            if (editable.has("shotEdits") && "shotEdits" in data) {
+              const { shotEdits, ...fields } = data;
+              try {
+                plannedData = { ...fields, ...applyShotEdits(target, shotEdits) };
+              } catch (error) {
+                addIssue(issues, path, error instanceof Error ? error.message : String(error));
+              }
+            }
             validateModelAndModeFields(
               issues,
               path,
-              { ...target, data: { ...target.data, ...data } as CanvasNodeData },
-              data,
+              { ...target, data: { ...target.data, ...plannedData } as CanvasNodeData },
+              plannedData,
               defaults,
             );
-            nodeById.set(target.id, { ...target, data: { ...target.data, ...data } as CanvasNodeData });
+            nodeById.set(target.id, { ...target, data: { ...target.data, ...plannedData } as CanvasNodeData });
           }
           break;
         }
@@ -449,17 +461,71 @@ export function validateCanvasChatCommandEnvelopes(
           break;
         }
         case "layout_nodes": {
+          if (!validLayoutRequest(command)) {
+            addIssue(issues, path, "Invalid layout. Use auto, graph, grid with optional positive columns, or horizontal/vertical with optional start/center/end alignment. Supply non-empty node_ids or omit for the entire canvas.");
+            break;
+          }
           for (const id of command.node_ids ?? []) {
             if (!isKnownNodeRef(id)) addIssue(issues, path, missingNodeMessage(id));
           }
           break;
         }
         case "group_nodes": {
-          if (command.node_ids.length < 2) {
+          if (!Array.isArray(command.node_ids) || new Set(command.node_ids).size < 2) {
             addIssue(issues, path, "group requires at least two nodes");
+            break;
+          }
+          if (command.group_kind !== undefined && !["plain", "storyboard", "story"].includes(command.group_kind)) {
+            addIssue(issues, path, "group_kind must be plain, storyboard, or story");
           }
           for (const id of command.node_ids) {
             if (!isKnownNodeRef(id)) addIssue(issues, path, missingNodeMessage(id));
+          }
+          if (command.client_id) {
+            if (isKnownNodeRef(command.client_id)) {
+              addIssue(issues, path, `client_id is already in use: ${command.client_id}`);
+            } else {
+              const group = makeVirtualNode({
+                client_id: command.client_id, node_type: CANVAS_NODE_TYPES.group,
+                data: { storyGroup: command.group_kind === "story", storyboardGroup: command.group_kind === "storyboard" },
+              }, defaults)!;
+              clientIds.add(group.id);
+              nodeById.set(group.id, group);
+            }
+          }
+          break;
+        }
+        case "duplicate_nodes":
+        case "ungroup_nodes":
+        case "reparent_nodes": {
+          if (!Array.isArray(command.node_ids) || command.node_ids.length === 0) {
+            addIssue(issues, path, `${command.type} requires one or more node_ids`);
+            break;
+          }
+          for (const id of command.node_ids) {
+            const node = nodeById.get(id);
+            if (!isKnownNodeRef(id)) addIssue(issues, path, missingNodeMessage(id));
+            else if (command.type === "ungroup_nodes" && (!isGroupNode(node) || isProtectedProjectionGroupNode(node))) {
+              addIssue(issues, path, `cannot ungroup node: ${id}`);
+            }
+          }
+          if (command.type === "reparent_nodes" && command.group_id !== undefined) {
+            const group = nodeById.get(command.group_id);
+            if (!isGroupNode(group) || isProtectedProjectionGroupNode(group)
+              || isStoryGroupNode(group) || isStoryboardGroupNode(group)) {
+              addIssue(issues, path, `destination must be an existing plain group: ${command.group_id}`);
+            }
+          }
+          break;
+        }
+        case "resize_node": {
+          const node = nodeById.get(command.node_id);
+          if (!isKnownNodeRef(command.node_id)) addIssue(issues, path, missingNodeMessage(command.node_id));
+          if (node && (isStoryboardGroupNode(node) || FIXED_CANVAS_NODE_SIZES[node.type])) {
+            addIssue(issues, path, `node size is controlled by its canvas component: ${node.id}`);
+          }
+          if (!Number.isFinite(command.width) || command.width <= 0 || !Number.isFinite(command.height) || command.height <= 0) {
+            addIssue(issues, path, "resize_node requires positive width and height");
           }
           break;
         }
@@ -479,6 +545,14 @@ export function validateCanvasChatCommandEnvelopes(
           }
           break;
         }
+        case "canvas_control":
+          if (envelopes.length !== 1 || envelope.commands.length !== 1) {
+            addIssue(issues, path, "canvas_control must be submitted as a standalone command");
+          }
+          if (!["undo", "redo", "fit_view", "zoom_in", "zoom_out"].includes(command.action)) {
+            addIssue(issues, path, "unknown canvas control action");
+          }
+          break;
         case "run_node_action": {
           if (!isAgentExecutableNodeAction(command.action)) {
             addIssue(issues, path, `mainline write action is manual-only: ${command.action}`);

@@ -16,6 +16,7 @@ import {
   type CanvasOntologyContext,
 } from "@/features/canvas/ontology/canvasOntology";
 import { resolveNodeDisplayName } from "@/features/canvas/domain/nodeDisplay";
+import { nodeShotTableText } from "@/features/canvas/domain/shotTable";
 import { getCanvasImageModelCatalog } from "@/features/canvas/domain/canvasModelCatalogs";
 import { getCanvasVideoModelCatalog } from "@/features/canvas/domain/canvasModelCatalogs";
 import {
@@ -121,7 +122,7 @@ export type CanvasContextRequest =
   | { type: "canvas_command_catalog" }
   | { type: "link_type_catalog" }
   | { type: "validate_canvas_commands"; payload?: unknown }
-  | { type: "node_detail"; node_id?: string }
+  | { type: "node_detail"; node_id?: string; source_text_offset?: number }
   | { type: "neighbor_graph"; node_id?: string; depth?: number }
   | { type: "node_action_catalog"; node_id?: string; action?: string }
   | {
@@ -597,6 +598,8 @@ function parseCanvasContextRequest(
       return {
         type: "node_detail",
         node_id: typeof value.node_id === "string" ? value.node_id : undefined,
+        ...(typeof value.source_text_offset === "number" && Number.isSafeInteger(value.source_text_offset)
+          && value.source_text_offset >= 0 ? { source_text_offset: value.source_text_offset } : {}),
       };
     case "audio_voice_options":
       return {
@@ -1185,8 +1188,14 @@ function buildCanvasCommandCatalog(canvasId: string, username: string | null): R
       type: "layout_nodes",
       typed_tool: "freezone_layout_nodes",
       required: ["type", "mode"],
-      optional: ["node_ids"],
-      field_notes: { mode: "horizontal, vertical, or grid." },
+      optional: ["node_ids", "columns", "align", "focus"],
+      field_notes: {
+        mode: "auto follows connections with graph or aligns independent cards in a grid. horizontal and vertical make one evenly spaced row or column.",
+        columns: "Positive column count for grid only.",
+        align: "start, center, end for horizontal (top, center, bottom) or vertical (left, center, right).",
+        focus: "Frame the layout on the open canvas by default. False keeps the viewport.",
+        node_ids: "Omit to arrange the canvas. Pass node ids for a subset or a plain group id to arrange its members.",
+      },
       example: {
         type: "layout_nodes",
         node_ids: ["brief_1", "image_1"],
@@ -1197,7 +1206,8 @@ function buildCanvasCommandCatalog(canvasId: string, username: string | null): R
       type: "group_nodes",
       typed_tool: "freezone_group_nodes",
       required: ["type", "node_ids"],
-      optional: ["label"],
+      optional: ["label", "group_kind", "client_id"],
+      field_notes: { group_kind: "plain (default), storyboard for image results, or story for video clips." },
       example: {
         type: "group_nodes",
         node_ids: ["brief_1", "image_1"],
@@ -1205,11 +1215,46 @@ function buildCanvasCommandCatalog(canvasId: string, username: string | null): R
       },
     },
     {
+      type: "duplicate_nodes",
+      required: ["type", "node_ids"],
+      optional: [],
+      example: { type: "duplicate_nodes", node_ids: ["brief_1"] },
+    },
+    {
+      type: "ungroup_nodes",
+      required: ["type", "node_ids"],
+      optional: [],
+      field_notes: { node_ids: "Group ids. Dissolve groups and keep their members." },
+      example: { type: "ungroup_nodes", node_ids: ["group_1"] },
+    },
+    {
+      type: "reparent_nodes",
+      required: ["type", "node_ids"],
+      optional: ["group_id"],
+      field_notes: { group_id: "Destination plain group id. Omit to move to the canvas root." },
+      example: { type: "reparent_nodes", node_ids: ["brief_1"], group_id: "group_1" },
+    },
+    {
+      type: "resize_node",
+      required: ["type", "node_id", "width", "height"],
+      optional: [],
+      field_notes: { width: "Positive width in canvas units.", height: "Positive height in canvas units." },
+      example: { type: "resize_node", node_id: "brief_1", width: 520, height: 360 },
+    },
+    {
       type: "select_nodes",
       typed_tool: "freezone_select_nodes",
       required: ["type", "node_ids"],
       optional: ["focus"],
+      field_notes: { focus: "Frame all selected nodes together. False selects without moving the viewport." },
       example: { type: "select_nodes", node_ids: ["image_1"], focus: true },
+    },
+    {
+      type: "canvas_control",
+      required: ["type", "action"],
+      optional: [],
+      field_notes: { action: "undo, redo, fit_view, zoom_in, or zoom_out. Submit alone on an open canvas." },
+      example: { type: "canvas_control", action: "fit_view" },
     },
     {
       type: "run_node_action",
@@ -2041,6 +2086,14 @@ export async function buildCanvasContextRequestResponses(params: {
           const node = request.node_id
             ? nodeById.get(request.node_id)
             : undefined;
+          if (node && request.type === "node_detail" && request.source_text_offset !== undefined) {
+            response.push({
+              type: "node_detail",
+              node_id: node.id,
+              data: { source_text: nodeSourceTextPage(node, request.source_text_offset) },
+            });
+            break;
+          }
           response.push({
             type: request.type,
             node_id: request.node_id ?? null,
@@ -2242,6 +2295,35 @@ function compactTextPreview(value: string | null | undefined): string | null {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (normalized.length <= NODE_REFERENCE_TEXT_PREVIEW_LIMIT) return normalized;
   return `${normalized.slice(0, NODE_REFERENCE_TEXT_PREVIEW_LIMIT)}...`;
+}
+
+const SOURCE_TEXT_PAGE_SIZE = 6000;
+function nodeSourceTextPage(node: CanvasNode, offset: number) {
+  let text: string | null = null;
+  switch (node.type) {
+    case CANVAS_NODE_TYPES.textAnnotation:
+    case CANVAS_NODE_TYPES.beatContext:
+      text = textValueFromField(node, "content");
+      break;
+    case CANVAS_NODE_TYPES.script:
+      text = nodeShotTableText(node)
+        ?? textValueFromField(node, "content") ?? textValueFromField(node, "prompt");
+      break;
+    case CANVAS_NODE_TYPES.videoStory:
+      text = nodeShotTableText(node);
+      break;
+    default:
+      break;
+  }
+  if (text === null) return null;
+  const start = Math.min(offset, text.length);
+  let end = Math.min(start + SOURCE_TEXT_PAGE_SIZE, text.length);
+  if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
+  return {
+    text: text.slice(start, end),
+    offset: start,
+    next_offset: end < text.length ? end : null,
+  };
 }
 
 function compactActionSummary(

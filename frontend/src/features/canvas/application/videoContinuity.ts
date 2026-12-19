@@ -14,6 +14,7 @@ import {
   syncStoryVideoReferencePrompt as syncStoryVideoReferencePromptIn,
 } from '../core/storyVideoReferencePrompt';
 import { attachCompletedStoryAssetIn, attachCompletedStoryFrameIn } from '../core/storyAttachment';
+import { canvasIncomingEdges, canvasNodesById } from '../core/graphLookup';
 
 export { isFmvVideoNode } from '../domain/fmvContinuity';
 
@@ -34,12 +35,13 @@ export function attachCompletedStoryFrame(imageNodeId: string): string | null {
 
 /** Playback edges become production dependencies only after continuity is enabled. */
 export function videoContinuitySources(targetId: string, nodes: CanvasNode[], edges: CanvasEdge[]): CanvasNode[] {
-  const target = nodes.find((node) => node.id === targetId);
-  if (!target || !isFmvVideoNode(target, edges) || target.data.continuityMode !== 'auto' || target.data.storyRole === 'start') return [];
-  const ids = new Set(edges.filter((edge) => edge.target === targetId && edge.source !== targetId && (
+  const target = canvasNodesById(nodes).get(targetId);
+  if (!target || target.data.continuityMode !== 'auto' || target.data.storyRole === 'start' || !isFmvVideoNode(target, edges)) return [];
+  const ids = new Set(canvasIncomingEdges(edges, targetId).filter((edge) => edge.source !== targetId && (
     edge.data?.link_type === 'dependency_for' ||
-    (target.data.continuityMode === 'auto' && edge.type === STORY_CHOICE_EDGE_TYPE)
+    edge.type === STORY_CHOICE_EDGE_TYPE
   )).map((edge) => edge.source));
+  if (ids.size === 0) return [];
   const sources = nodes.filter((node) => ids.has(node.id) && node.type === CANVAS_NODE_TYPES.video);
   const selected = target.data.continuitySourceNodeId;
   return typeof selected === 'string' && selected ? sources.filter((node) => node.id === selected) : sources;

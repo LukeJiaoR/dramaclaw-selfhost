@@ -84,10 +84,18 @@ from novelvideo.image_request_usage import (
     record_image_request,
     update_image_request_status,
 )
+from novelvideo.utils.reference_image import (
+    PreparedReference,
+    ReferenceImageTooLarge,
+    fit_reference_image,
+    normalize_reference_inputs,
+    prepare_reference_image,
+)
 from novelvideo.storage.media_relay import (
     IMAGE_TRANSFORM_AI_REFERENCE_JPEG,
     media_relay_ttl_seconds,
     relay_tenant_image_bytes_from_context,
+    transform_image_bytes,
     upload_image_bytes,
 )
 
@@ -369,6 +377,40 @@ class _InlineImagePart:
 
     def __init__(self, data: bytes, mime_type: str = "image/png"):
         self.inline_data = SimpleNamespace(data=data, mime_type=mime_type)
+
+
+def _load_reference_image_bytes(
+    image_path: str,
+    *,
+    compress_quality: int | None = 60,
+    min_short_side: int = 0,
+) -> tuple[PreparedReference, str]:
+    """Read a reference image file and return bounded ``(bytes, mime_type)``.
+
+    ``compress_quality`` > 0 re-encodes to JPEG at that quality; 0/None keeps
+    the image lossless and only resizes when the bound requires it. The bytes
+    are a ``PreparedReference``, so transports keep this encoding. Raises
+    ``ValueError`` when the file is not a decodable image.
+    """
+    source = Path(image_path)
+    data = source.read_bytes()
+    lossless = not (compress_quality and compress_quality > 0)
+    prepared = prepare_reference_image(
+        data,
+        ext=source.suffix.lstrip(".") or "png",
+        quality=int(compress_quality) if not lossless else 95,
+        lossless=lossless,
+        min_short_side=min_short_side,
+    )
+    if prepared is None:
+        raise ValueError(f"{source.name} is not a decodable image")
+    if bytes(prepared) != data:
+        print(
+            f"[参考图] {source.name}: {len(data) / 1024:.0f}KB → "
+            f"{prepared.size[0]}x{prepared.size[1]} {prepared.mime_type} "
+            f"{len(prepared) / 1024:.0f}KB"
+        )
+    return prepared, prepared.mime_type
 
 
 def _infer_project_dir(*paths: str | None) -> Optional[Path]:
@@ -3018,6 +3060,7 @@ async def generate_text_to_image(
     config: Optional[dict] = None,
     egress_context: TrustedEgressContext | None = None,
     egress_capability: str = "image.generate",
+    egress_business_task_id: str | None = None,
 ) -> Path:
     """Generate one image from a prompt only — no reference images.
 
@@ -3036,6 +3079,7 @@ async def generate_text_to_image(
         config=config,
         egress_context=egress_context,
         egress_capability=egress_capability,
+        egress_business_task_id=egress_business_task_id,
     )
 
 
@@ -3051,6 +3095,7 @@ async def generate_reference_edit_image(
     config: Optional[dict] = None,
     egress_context: TrustedEgressContext | None = None,
     egress_capability: str = "image.edit",
+    egress_business_task_id: str | None = None,
 ) -> Path:
     """Generate one edited image from reference images plus a free-form edit prompt.
 
@@ -3074,6 +3119,7 @@ async def generate_reference_edit_image(
         config=config,
         egress_context=egress_context,
         egress_capability=egress_capability,
+        egress_business_task_id=egress_business_task_id,
     )
 
 
@@ -3089,6 +3135,7 @@ async def _generate_image(
     config: Optional[dict],
     egress_context: TrustedEgressContext | None,
     egress_capability: str,
+    egress_business_task_id: str | None = None,
 ) -> Path:
     """Shared body for text-only and image-edit single-image generation."""
     ref_paths = list(reference_image_paths or [])
@@ -3117,6 +3164,7 @@ async def _generate_image(
         provider=configured_provider,
         capability=egress_capability,
         request=request,
+        business_task_id=egress_business_task_id,
     )
     effective_config = config
     effective_api_key = api_key
@@ -3175,6 +3223,7 @@ async def _generate_image(
         ref_bytes = [Path(path).read_bytes() for path in ref_paths]
         image_bytes, _, error_detail = await _call_openai_image_api(
             api_key=generator.api_key,
+            base_url=generator.base_url or None,
             model=generator.model,
             prompt=prompt,
             reference_images=ref_bytes,
@@ -3418,13 +3467,10 @@ async def _call_openrouter_image_api(
 
     # 再添加参考图（如果有）
     if reference_images:
-        for img_bytes in reference_images:
+        for _filename, img_bytes, mime_type in normalize_reference_inputs(reference_images):
             img_b64 = base64.b64encode(img_bytes).decode("utf-8")
             content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{img_b64}"},
-                }
+                {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{img_b64}"}}
             )
 
     payload = {
@@ -3649,31 +3695,20 @@ async def _call_openai_image_api(
             effective_base_url = PROVIDER_HUB_BASE_URL
         # Hub adapters may wait for long-running local image workflows.
         timeout = 660.0 if effective_base_url == PROVIDER_HUB_BASE_URL.rstrip("/") else 300.0
-        client_kwargs: dict[str, object] = {"api_key": api_key, "timeout": timeout, "max_retries": 0}
+        client_kwargs: dict[str, object] = {
+            "api_key": api_key,
+            "timeout": timeout,
+            "max_retries": 0,
+        }
         if effective_base_url:
             client_kwargs["base_url"] = effective_base_url
         client = AsyncOpenAI(**client_kwargs)
+        normalized_reference_files = normalize_reference_inputs(reference_images)
         result = None
         for _attempt in range(4):
             try:
                 if reference_images:
-                    image_files = []
-                    for idx, image_ref in enumerate(reference_images):
-                        filename = f"reference_{idx + 1}.png"
-                        mime_type = "image/png"
-                        image_bytes: bytes
-                        if isinstance(image_ref, tuple):
-                            if len(image_ref) == 3:
-                                filename, image_bytes, mime_type = image_ref
-                            elif len(image_ref) == 2:
-                                image_bytes, mime_type = image_ref
-                                ext = "jpg" if mime_type == "image/jpeg" else "png"
-                                filename = f"reference_{idx + 1}.{ext}"
-                            else:
-                                image_bytes = bytes(image_ref[0])
-                        else:
-                            image_bytes = bytes(image_ref)
-                        image_files.append((filename, bytes(image_bytes), mime_type))
+                    image_files = normalized_reference_files
                     result = await client.images.edit(
                         model=model,
                         image=image_files,
@@ -3733,11 +3768,22 @@ async def _call_openai_image_api(
 
         image_item = result.data[0]
         image_base64 = getattr(image_item, "b64_json", None) or ""
-        if not image_base64:
-            await _refund(reservation_id, "openai_image_api", "missing_b64_json")
-            return None, "", f"OpenAI Image API returned no b64_json: {image_item}"
+        image_url = getattr(image_item, "url", None) or ""
+        if image_base64:
+            image_bytes = base64.b64decode(image_base64)
+        elif image_url.startswith("data:image") and ";base64," in image_url:
+            image_bytes = base64.b64decode(image_url.split(",", 1)[1], validate=True)
+        elif image_url.startswith(("https://", "http://")):
+            import httpx
 
-        image_bytes = base64.b64decode(image_base64)
+            # Never forward an upstream API key to the image host.
+            async with httpx.AsyncClient(timeout=60.0) as fetch:
+                response = await fetch.get(image_url)
+                response.raise_for_status()
+                image_bytes = response.content
+        else:
+            await _refund(reservation_id, "openai_image_api", "missing_b64_json")
+            return None, "", "OpenAI Image API returned no image data"
         await _confirm(
             reservation_id,
             provider_request_id=provider_request_id,
@@ -4203,14 +4249,15 @@ async def _call_newapi_image_api(
 def _reference_image_bytes(
     image_ref: bytes | tuple[bytes, str] | tuple[str, bytes, str],
 ) -> bytes:
-    """Unpack the three reference-image shapes the newAPI path accepts."""
+    """Unpack the three reference-image shapes the newAPI path accepts.
+
+    ``PreparedReference`` keeps its type so the relay sends it unchanged.
+    """
     if isinstance(image_ref, tuple):
-        if len(image_ref) == 3:
-            return bytes(image_ref[1])
-        if len(image_ref) == 2:
-            return bytes(image_ref[0])
-        return bytes(image_ref[0])
-    return bytes(image_ref)
+        data = image_ref[1] if len(image_ref) == 3 else image_ref[0]
+    else:
+        data = image_ref
+    return data if isinstance(data, PreparedReference) else bytes(data)
 
 
 async def _call_newapi_image_api_with_egress(
@@ -4365,7 +4412,14 @@ async def _relay_reference_images_for_newapi(
     if context is not None and context.is_organization:
         urls: list[str] = []
         for index, image_ref in enumerate(reference_images):
-            data = _reference_image_bytes(image_ref)
+            # Same normalization as the personal path below; re-encoding a large
+            # reference is CPU-bound, so keep it off the event loop.
+            data, ext = await asyncio.to_thread(
+                transform_image_bytes,
+                _reference_image_bytes(image_ref),
+                ext=_image_ext(image_ref),
+                image_transform=IMAGE_TRANSFORM_AI_REFERENCE_JPEG,
+            )
             content_digest = hashlib.sha256(data).hexdigest()
             object_id = (
                 f"{context.envelope_id}:{context.project_id}:{index}:{content_digest}"
@@ -4375,7 +4429,7 @@ async def _relay_reference_images_for_newapi(
                     data,
                     object_id=object_id,
                     context=context,
-                    ext=_image_ext(image_ref),
+                    ext=ext,
                     ttl=NEWAPI_MEDIA_INPUT_MIN_TTL_SECONDS,
                 )
             )
@@ -4440,18 +4494,12 @@ async def _call_huimeng_image_api(
             quality if quality in {"low", "medium", "high"} else "medium"
         )
     if reference_images:
-        ref_urls = []
-        for image_ref in reference_images[:9]:
-            if isinstance(image_ref, tuple):
-                if len(image_ref) == 3:
-                    image_bytes = image_ref[1]
-                elif len(image_ref) == 2:
-                    image_bytes = image_ref[0]
-                else:
-                    image_bytes = bytes(image_ref[0])
-            else:
-                image_bytes = bytes(image_ref)
-            ref_urls.append(bytes_to_data_url(bytes(image_bytes)))
+        ref_urls = [
+            bytes_to_data_url(image_bytes)
+            for _filename, image_bytes, _mime in normalize_reference_inputs(
+                reference_images[:9]
+            )
+        ]
         params["image"] = ref_urls[0] if len(ref_urls) == 1 else ref_urls
 
     request_context = (
@@ -5281,6 +5329,7 @@ class NanoBananaGridGenerator:
                 )
                 image_bytes, _openai_text, openai_error = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -5636,6 +5685,7 @@ class NanoBananaGridGenerator:
                 )
                 image_bytes, _, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -5907,6 +5957,7 @@ class NanoBananaGridGenerator:
                 )
                 image_bytes, _openai_text, openai_error = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -6896,9 +6947,6 @@ class NanoBananaGridGenerator:
             Gemini Part 对象
         """
         try:
-            from PIL import Image
-            import io
-
             # OpenAI director refs are line-art geometry anchors. JPEG compression can erase
             # subtle table/window/stool lines, so keep those references lossless.
             if self.provider == "openai" and Path(image_path).name in {
@@ -6907,62 +6955,11 @@ class NanoBananaGridGenerator:
             }:
                 compress_quality = 0
 
-            # 加载图片
-            img = Image.open(image_path)
-            original_size = os.path.getsize(image_path)
-            original_dimensions = img.size
-
-            if min_short_side > 0:
-                short_side = min(img.size)
-                if 0 < short_side < min_short_side:
-                    scale = min_short_side / short_side
-                    new_size = (
-                        max(1, int(round(img.size[0] * scale))),
-                        max(1, int(round(img.size[1] * scale))),
-                    )
-                    img = img.resize(new_size, Image.Resampling.LANCZOS)
-                    print(
-                        f"[参考图放大] {os.path.basename(image_path)}: "
-                        f"{original_dimensions[0]}x{original_dimensions[1]} → "
-                        f"{new_size[0]}x{new_size[1]}"
-                    )
-
-            # 压缩为 JPEG（如果启用）
-            if compress_quality and compress_quality > 0:
-                # 转为 RGB（JPEG 不支持 alpha）
-                if img.mode in ("RGBA", "P"):
-                    img = img.convert("RGB")
-
-                # 压缩到内存
-                buffer = io.BytesIO()
-                img.save(buffer, format="JPEG", quality=compress_quality, optimize=True)
-                image_data = buffer.getvalue()
-                mime_type = "image/jpeg"
-
-                compressed_size = len(image_data)
-                ratio = (1 - compressed_size / original_size) * 100
-                print(
-                    f"[压缩] {os.path.basename(image_path)}: "
-                    f"{original_size / 1024:.0f}KB → {compressed_size / 1024:.0f}KB "
-                    f"({ratio:.0f}% 压缩)"
-                )
-            else:
-                if img.size != original_dimensions:
-                    buffer = io.BytesIO()
-                    img.save(buffer, format="PNG")
-                    image_data = buffer.getvalue()
-                    mime_type = "image/png"
-                else:
-                    # 不压缩，直接读取原文件
-                    with open(image_path, "rb") as f:
-                        image_data = f.read()
-
-                    if image_path.lower().endswith(".png"):
-                        mime_type = "image/png"
-                    elif image_path.lower().endswith(".webp"):
-                        mime_type = "image/webp"
-                    else:
-                        mime_type = "image/jpeg"
+            image_data, mime_type = _load_reference_image_bytes(
+                image_path,
+                compress_quality=compress_quality,
+                min_short_side=min_short_side,
+            )
 
             if self.provider != "google":
                 return _InlineImagePart(image_data, mime_type)
@@ -6971,14 +6968,16 @@ class NanoBananaGridGenerator:
 
             try:
                 return types.Part.from_bytes(
-                    data=image_data,
+                    data=bytes(image_data),
                     mime_type=mime_type,
                     media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
                 )
             except (TypeError, AttributeError):
                 # Gemini 2.x SDK 不支持 media_resolution
-                return types.Part.from_bytes(data=image_data, mime_type=mime_type)
+                return types.Part.from_bytes(data=bytes(image_data), mime_type=mime_type)
 
+        except ReferenceImageTooLarge:
+            raise
         except Exception as e:
             print(f"[NanoBananaPro] 加载参考图失败: {image_path}, {e}")
             return None
@@ -7177,17 +7176,21 @@ class NanoBananaGridGenerator:
             merged.paste(p, (x_offset, 0))
             x_offset += p.size[0]
 
-        # JPEG 压缩。
+        # 拼接图同样受参考图长边上限约束，再 JPEG 压缩。
+        merged = fit_reference_image(merged)
         buffer = io.BytesIO()
         merged.save(buffer, format="JPEG", quality=compress_quality, optimize=True)
         image_data = buffer.getvalue()
         print(
             f"[NanoBananaPro] 合并参考图: {len(panels)} 角色, "
-            f"{total_w}x{max_h}px, {len(image_data) / 1024:.0f}KB"
+            f"{merged.size[0]}x{merged.size[1]}px, {len(image_data)/1024:.0f}KB"
         )
 
         if self.provider != "google":
-            return _InlineImagePart(image_data, "image/jpeg")
+            return _InlineImagePart(
+                PreparedReference(image_data, mime_type="image/jpeg", size=merged.size),
+                "image/jpeg",
+            )
 
         from google.genai import types
 
@@ -7509,6 +7512,7 @@ CRITICAL: Keep exact composition from sketch. Only add color, texture, and light
                 )
                 image_bytes, _, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,
@@ -7726,6 +7730,7 @@ CRITICAL: The output must look like a higher-resolution vertical crop/extension 
                     )
                 image_bytes, _, openai_error = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt,
                     reference_images=ref_bytes or None,
@@ -7952,6 +7957,7 @@ OUTPUT: Single high-quality image, no watermarks, no text overlays.
                 )
                 image_bytes, _, error_detail = await _call_openai_image_api(
                     api_key=self.api_key,
+                    base_url=self.base_url or None,
                     model=self.model,
                     prompt=prompt_text,
                     reference_images=ref_bytes or None,

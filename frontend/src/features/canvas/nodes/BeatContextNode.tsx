@@ -39,10 +39,8 @@ import {
   isPresetManagedEdge,
   isPresetManagedNode,
 } from "@/features/canvas/domain/mainlineNodeFlags";
-import {
-  NodeHeader,
-  NODE_HEADER_FLOATING_POSITION_CLASS,
-} from "@/features/canvas/ui/NodeHeader";
+import { NodeSummaryCard } from "@/features/canvas/ui/NodeSummaryCard";
+import { BEAT_SUMMARY_SIZE } from "@/features/canvas/domain/summarySizes";
 import { NodeResizeHandle } from "@/features/canvas/ui/NodeResizeHandle";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { NodeContextBadges } from "@/features/freezone/context/NodeContextBadges";
@@ -71,10 +69,6 @@ type BeatContextNodeProps = NodeProps & {
   selected?: boolean;
 };
 
-const DEFAULT_WIDTH = 420;
-const DEFAULT_HEIGHT = 560;
-const MIN_WIDTH = 360;
-const MIN_HEIGHT = 360;
 const MAX_WIDTH = 760;
 const MAX_HEIGHT = 900;
 
@@ -83,9 +77,9 @@ const NO_PROP_MARKER = "__NO_PROP__";
 const NONE_SENTINEL = "__none__";
 const MENTION_LIMIT = 8;
 const BEAT_CONTEXT_SELECT_CLASS =
-  "!h-8 !rounded-[6px] !border-white/10 !bg-black/20 !px-2 !text-xs !text-amber-50 hover:!border-amber-200/25 focus-visible:!border-amber-300/40";
+  "!h-8 !rounded-[6px] !border-[var(--ui-border-soft)] !bg-transparent !px-2 !text-xs !text-text-dark hover:!border-[var(--ui-border-strong)] focus-visible:!border-[rgb(var(--accent-rgb))]";
 const BEAT_CONTEXT_SELECT_MENU_CLASS =
-  "!z-[260] !border-amber-100/12 !bg-[#17120a] text-amber-50 shadow-[0_14px_34px_rgba(0,0,0,0.5)]";
+  "!z-[260] !border-[var(--ui-border-strong)] !bg-[var(--ui-surface-modal)] text-text-dark shadow-[var(--ui-shadow-panel)]";
 
 type MentionKind = "identity" | "prop";
 
@@ -375,12 +369,13 @@ async function restoreCurrentMainlinePresetCanvas(
     projectId,
     canvasId,
     remote,
-    (remoteNodes, remoteEdges) =>
+    (remoteNodes, remoteEdges, liveNodes) =>
       mergeRestoredCanvasWithLocalUserWork(
         remoteNodes,
         remoteEdges,
         localNodes,
         localEdges,
+        liveNodes,
       ),
   );
   if (appliedBySyncRuntime === false) {
@@ -393,6 +388,7 @@ async function restoreCurrentMainlinePresetCanvas(
       (remote.edges ?? []) as CanvasEdge[],
       localNodes,
       localEdges,
+      useCanvasStore.getState().nodes,
     );
     setCanvasData(merged.nodes, merged.edges);
   }
@@ -409,20 +405,29 @@ function isBadAutoProjectionEdge(edge: CanvasEdge): boolean {
   return data.autoBeatContextProjection === true;
 }
 
+/**
+ * `localNodes` 是发请求前抓的快照，决定保留哪些用户节点；保留下来的节点取 `liveNodes`
+ * 里此刻那一份。同步要串好几次网络往返，这期间用户还在编辑（比如预演台编辑器自动保存），
+ * 拿快照里的旧数据放回去会把这些编辑悄悄换掉。
+ */
 function mergeRestoredCanvasWithLocalUserWork(
   remoteNodes: CanvasNode[],
   remoteEdges: CanvasEdge[],
   localNodes: CanvasNode[],
   localEdges: CanvasEdge[],
+  liveNodes: CanvasNode[],
 ): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
   const remoteNodeIds = new Set(remoteNodes.map((node) => node.id));
   const remoteEdgeIds = new Set(remoteEdges.map((edge) => edge.id));
-  const preservedNodes = localNodes.filter(
-    (node) =>
-      !remoteNodeIds.has(node.id) &&
-      !isPresetManagedNode(node) &&
-      !isBadAutoProjectionNode(node),
-  );
+  const liveNodeById = new Map(liveNodes.map((node) => [node.id, node]));
+  const preservedNodes = localNodes
+    .filter(
+      (node) =>
+        !remoteNodeIds.has(node.id) &&
+        !isPresetManagedNode(node) &&
+        !isBadAutoProjectionNode(node),
+    )
+    .map((node) => liveNodeById.get(node.id) ?? node);
   const finalNodeIds = new Set([
     ...remoteNodes.map((node) => node.id),
     ...preservedNodes.map((node) => node.id),
@@ -595,12 +600,11 @@ function resolveWorkbenchTarget(
 }
 
 export const BeatContextNode = memo(
-  ({ id, data, width, height, selected }: BeatContextNodeProps) => {
+  ({ id, data, selected }: BeatContextNodeProps) => {
     const updateNodeData = useCanvasStore((state) => state.updateNodeData);
     const queryClient = useQueryClient();
     const { t } = useTranslation();
-    const resolvedWidth = typeof width === "number" ? width : DEFAULT_WIDTH;
-    const resolvedHeight = typeof height === "number" ? height : DEFAULT_HEIGHT;
+    const [detailsOpen, setDetailsOpen] = useState(false);
     const isStandaloneContext = isStandaloneBeatContextData(data);
     const snapshot = useMemo(() => snapshotForRender(data), [data]);
     const contexts = extractMainlineContextsFromNode({ data });
@@ -665,20 +669,17 @@ export const BeatContextNode = memo(
     const [sceneDraft, setSceneDraft] = useState(sceneInitial);
     const [timeDraft, setTimeDraft] = useState(timeInitial);
     const visualTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-    // episodeQuery 同样只喂编辑面板(identity/prop/scene 菜单),与 beats 一起门控:
-    // 未选中不查询,避免视口虚拟化下挂载即请求、卸载即被取消的 499。缓存由画布预取焐热。
+    // 选中、框选、Agent 聚焦均不需要加载编辑器里的选项。
+    const loadOptions = detailsOpen && !isStandaloneContext;
     const episodeQuery = useEpisodeDetail(
       projectId ?? "",
       typeof episode === "number" ? episode : 0,
-      { enabled: selected === true && !isStandaloneContext },
+      { enabled: loadOptions },
     );
-    // beats 仅用于编辑面板的 scene/time 下拉选项,且只有非 standalone 节点用到。
-    // 只在节点被选中(进入编辑)时才拉,避免每个节点在视口虚拟化(onlyRenderVisibleElements)
-    // 下挂载即请求、卸载即被取消的 499 循环。缓存由画布挂载时的 prefetch 焐热。
     const beatsQuery = useEpisodeBeats(
       projectId ?? "",
       typeof episode === "number" ? episode : 0,
-      { enabled: selected === true && !isStandaloneContext },
+      { enabled: loadOptions },
     );
     const episodeIdentityIds = useMemo(
       () => stringList(episodeQuery.data?.data?.identity_ids),
@@ -1110,57 +1111,22 @@ export const BeatContextNode = memo(
       }
     }, [openingWorkbench, projectId, workbenchTarget]);
 
-    return (
-      <div
-        className="group relative h-full w-full overflow-visible"
-        style={{ width: resolvedWidth, height: resolvedHeight }}
-      >
-        <Handle
-          type="source"
-          position={Position.Right}
-          id="source"
-          className="!h-2.5 !w-2.5 !border-0 !bg-amber-300"
-        />
-
-        <NodeHeader
-          className={NODE_HEADER_FLOATING_POSITION_CLASS}
-          icon={<Database className="h-4 w-4" />}
-          titleText={title}
-          editable
-          onTitleChange={(nextTitle) =>
-            updateNodeData(id, { displayName: nextTitle })
-          }
-        />
-
-        <NodeResizeHandle
-          minWidth={MIN_WIDTH}
-          minHeight={MIN_HEIGHT}
-          maxWidth={MAX_WIDTH}
-          maxHeight={MAX_HEIGHT}
-        />
-
+    const renderDetails = () => (
         <div
-          className="flex h-full flex-col overflow-hidden rounded-[var(--node-radius)] border border-amber-300/20 bg-[rgba(27,23,17,0.72)] text-amber-50 shadow-[0_14px_40px_rgba(0,0,0,0.28)] backdrop-blur-[1px]"
+          className="flex min-h-0 flex-col text-text-dark"
           onWheel={stopCanvasWheel}
         >
-          <div className="border-b border-amber-200/10 px-4 py-3">
+          <div className="border-b border-[var(--ui-border-soft)] px-4 py-3">
             <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-[0.16em] text-amber-200/80">
-                  {t("node.beatContextNode.heading")}
-                </div>
-                {!isStandaloneContext && (
-                  <div className="mt-1 text-sm font-semibold text-amber-50">
-                    EP{episode ?? "?"} / Beat {beat ?? "?"}
-                  </div>
-                )}
-              </div>
+              <span className="text-xs font-medium text-text-muted">
+                {t("node.beatContextNode.heading")}
+              </span>
               <NodeContextBadges contexts={contexts} variant="subtle" />
             </div>
             {workbenchTarget && (
               <button
                 type="button"
-                className="mt-3 inline-flex items-center gap-1 rounded-full border border-cyan-200/25 bg-cyan-300/10 px-3 py-1.5 text-xs font-medium text-cyan-50 hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-50"
+                className="mt-3 inline-flex items-center gap-1 rounded-full border border-[var(--ui-border-strong)] bg-text-dark/[0.04] px-3 py-1.5 text-xs font-medium text-text-dark hover:bg-text-dark/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={openingWorkbench}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -1185,7 +1151,7 @@ export const BeatContextNode = memo(
             stopPropagation 防止点击/拖拽 input 触发节点拖拽。
           */}
             <section>
-              <div className="mb-2 font-semibold text-amber-100">
+              <div className="mb-2 font-semibold text-text-dark">
                 {t("node.beatContextNode.fields.visual")}
               </div>
               <div className="relative">
@@ -1246,11 +1212,11 @@ export const BeatContextNode = memo(
                     setMentionContext(null);
                     saveVisualDraft();
                   }}
-                  className="w-full resize-y rounded-[8px] border border-white/10 bg-black/30 p-2 text-amber-50/90 outline-none focus:border-amber-300/40 focus:bg-black/40"
+                  className="w-full resize-y rounded-[8px] border border-[var(--ui-border-strong)] bg-text-dark/[0.04] p-2 text-text-dark/90 outline-none focus:border-[rgb(var(--accent-rgb))]"
                 />
                 {mentionContext && filteredMentionCandidates.length > 0 && (
                   <div
-                    className="absolute left-2 top-full z-50 mt-1 max-h-56 min-w-[240px] overflow-auto rounded-lg border border-amber-100/15 bg-[#17120a]/95 p-1 shadow-xl backdrop-blur"
+                    className="absolute left-2 top-full z-50 mt-1 max-h-56 min-w-[240px] overflow-auto rounded-lg border border-[var(--ui-border-strong)] bg-[var(--ui-surface-modal)]/95 p-1 shadow-xl backdrop-blur"
                     onMouseDown={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
@@ -1265,8 +1231,8 @@ export const BeatContextNode = memo(
                           type="button"
                           className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
                             index === mentionActiveIndex
-                              ? "bg-amber-300/15 text-amber-50"
-                              : "text-amber-100/75 hover:bg-white/10 hover:text-amber-50"
+                              ? "bg-amber-300/15 text-text-dark"
+                              : "text-text-dark/75 hover:bg-text-dark/[0.06] hover:text-text-dark"
                           }`}
                           onMouseEnter={() => setMentionActiveIndex(index)}
                           onClick={() => insertMention(candidate)}
@@ -1275,7 +1241,7 @@ export const BeatContextNode = memo(
                           <span className="min-w-0 flex-1 truncate">
                             {candidate.label}
                           </span>
-                          <span className="shrink-0 rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px] text-amber-100/55">
+                          <span className="shrink-0 rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px] text-text-dark/55">
                             {candidate.token}
                           </span>
                         </button>
@@ -1287,8 +1253,8 @@ export const BeatContextNode = memo(
             </section>
             {!isStandaloneContext && (
               <section className="grid grid-cols-2 gap-2">
-                <div className="rounded-[8px] border border-white/10 bg-black/15 p-2">
-                  <div className="mb-1.5 text-amber-100/70">
+                <div className="rounded-[8px] border border-[var(--ui-border-soft)] bg-text-dark/[0.02] p-2">
+                  <div className="mb-1.5 text-text-muted">
                     {t("node.beatContextNode.fields.scene")}
                   </div>
                   <div
@@ -1326,8 +1292,8 @@ export const BeatContextNode = memo(
                     </UiSelect>
                   </div>
                 </div>
-                <div className="rounded-[8px] border border-white/10 bg-black/15 p-2">
-                  <div className="mb-1.5 text-amber-100/70">
+                <div className="rounded-[8px] border border-[var(--ui-border-soft)] bg-text-dark/[0.02] p-2">
+                  <div className="mb-1.5 text-text-muted">
                     {t("node.beatContextNode.fields.time")}
                   </div>
                   <div
@@ -1362,8 +1328,8 @@ export const BeatContextNode = memo(
               </section>
             )}
             <section className="grid grid-cols-2 gap-2">
-              <div className="rounded-[8px] border border-white/10 bg-black/15 p-2">
-                <div className="mb-1.5 text-amber-100/70">
+              <div className="rounded-[8px] border border-[var(--ui-border-soft)] bg-text-dark/[0.02] p-2">
+                <div className="mb-1.5 text-text-muted">
                   {t("node.beatContextNode.fields.identities")}
                 </div>
                 <SelectableTokenGroup
@@ -1379,8 +1345,8 @@ export const BeatContextNode = memo(
                   onToggle={toggleIdentity}
                 />
               </div>
-              <div className="rounded-[8px] border border-white/10 bg-black/15 p-2">
-                <div className="mb-1.5 text-amber-100/70">
+              <div className="rounded-[8px] border border-[var(--ui-border-soft)] bg-text-dark/[0.02] p-2">
+                <div className="mb-1.5 text-text-muted">
                   {t("node.beatContextNode.fields.props")}
                 </div>
                 <SelectableTokenGroup
@@ -1397,20 +1363,20 @@ export const BeatContextNode = memo(
                 />
               </div>
             </section>
-            <section className="flex flex-wrap gap-1.5 text-[10px] text-amber-100/80">
-              <span className="rounded-full bg-white/10 px-2 py-1">
+            <section className="flex flex-wrap gap-1.5 text-[10px] text-text-dark/80">
+              <span className="rounded-full bg-text-dark/[0.06] px-2 py-1">
                 {t("node.beatContextNode.assets.background")} {snapshot.selectedBackgroundExists ? t("node.beatContextNode.assets.selected") : t("node.beatContextNode.assets.unselected")}
               </span>
-              <span className="rounded-full bg-white/10 px-2 py-1">
+              <span className="rounded-full bg-text-dark/[0.06] px-2 py-1">
                 {t("node.beatContextNode.assets.sketch")} {snapshot.currentSketchExists ? t("node.beatContextNode.assets.exists") : t("node.beatContextNode.assets.missing")}
               </span>
-              <span className="rounded-full bg-white/10 px-2 py-1">
+              <span className="rounded-full bg-text-dark/[0.06] px-2 py-1">
                 {t("node.beatContextNode.assets.frame")} {snapshot.currentFrameExists ? t("node.beatContextNode.assets.exists") : t("node.beatContextNode.assets.missing")}
               </span>
             </section>
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-amber-200/15 px-4 py-2 text-[10px] text-amber-100/65">
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--ui-border-soft)] px-4 py-2 text-[10px] text-text-dark/65">
             <div className="flex min-w-0 items-center gap-2">
               <RefreshCw
                 className={`h-3 w-3 ${isSyncing ? "animate-spin" : ""}`}
@@ -1434,7 +1400,7 @@ export const BeatContextNode = memo(
             {!isStandaloneContext && (
               <button
                 type="button"
-                className="shrink-0 rounded-full border border-amber-200/20 bg-amber-200/10 px-2 py-1 text-[10px] text-amber-50 hover:bg-amber-200/20 disabled:cursor-not-allowed disabled:opacity-50"
+                className="shrink-0 rounded-full border border-[var(--ui-border-strong)] bg-text-dark/[0.05] px-2 py-1 text-[10px] text-text-dark hover:bg-text-dark/[0.08] disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={isSyncing}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -1446,7 +1412,57 @@ export const BeatContextNode = memo(
             )}
           </div>
         </div>
-      </div>
+    );
+
+    const visual = visualDraft.replace(/\{\{(.*?)\}\}|\[\[(.*?)\]\]/g, "$1$2");
+    const identities = identityDraft.filter((value) => value !== NO_CHARACTER_MARKER);
+    const props = propDraft.filter((value) => value !== NO_PROP_MARKER);
+    const scene = [sceneDraft, timeDraft && timeOfDayLabel(timeDraft, t)].filter(Boolean).join(" · ");
+    return (
+      <NodeSummaryCard
+        nodeId={id}
+        size={BEAT_SUMMARY_SIZE}
+        selected={selected}
+        icon={<Database className="size-4" />}
+        title={title}
+        onTitleChange={(displayName) => updateNodeData(id, { displayName })}
+        onOpenChange={(open) => {
+          // Escape can unmount the editor before the browser sends a blur.
+          if (!open) visualTextareaRef.current?.blur();
+          setDetailsOpen(open);
+        }}
+        renderDetails={renderDetails}
+      >
+        <Handle type="source" position={Position.Right} id="source" />
+        <NodeResizeHandle
+          minWidth={BEAT_SUMMARY_SIZE.width}
+          minHeight={BEAT_SUMMARY_SIZE.height}
+          maxWidth={MAX_WIDTH}
+          maxHeight={MAX_HEIGHT}
+        />
+        <div className="flex min-h-0 flex-1 flex-col justify-between gap-2">
+          <div className="min-h-0 overflow-hidden text-sm leading-5 text-text-dark/85">
+            {visual || t("node.beatContextNode.placeholders.visual")}
+          </div>
+          <div className="flex items-center gap-3 text-xs tabular-nums text-text-muted">
+            <span className="min-w-0 flex-1 truncate">
+              {syncStatus === "error" ? (
+                <span className="text-destructive">{data.errorMessage || t("node.beatContextNode.status.unknownError")}</span>
+              ) : isSyncing ? t("node.beatContextNode.status.syncing")
+                : syncStatus === "stale" ? t("node.beatContextNode.status.stale")
+                : scene || t("node.beatContextNode.heading")}
+            </span>
+            <span className="inline-flex items-center gap-1" title={identities.join(", ") || t("node.beatContextNode.empty.noCharacter")}>
+              <UserRound aria-label={t("node.beatContextNode.fields.identities")} className="size-3.5" />
+              {identities.length}
+            </span>
+            <span className="inline-flex items-center gap-1" title={props.join(", ") || t("node.beatContextNode.empty.noProp")}>
+              <Package aria-label={t("node.beatContextNode.fields.props")} className="size-3.5" />
+              {props.length}
+            </span>
+          </div>
+        </div>
+      </NodeSummaryCard>
     );
   },
 );
@@ -1510,7 +1526,7 @@ function SelectableTokenGroup({
       icon === "identity"
         ? t("node.beatContextNode.palette.identityColor")
         : t("node.beatContextNode.palette.propColor");
-    const chipClassName = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-left text-[11px] transition-colors ${isSelected ? (stale ? "border-red-300/35 bg-red-400/10 text-red-100" : "border-cyan-200/45 bg-cyan-300/12 text-cyan-50") : "border-white/10 bg-white/[0.03] text-amber-100/65 hover:border-white/20 hover:text-amber-50"}`;
+    const chipClassName = `inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-left text-[11px] transition-colors ${isSelected ? (stale ? "border-destructive/30 bg-destructive/10 text-destructive" : "border-[rgb(var(--accent-rgb)/0.4)] bg-[rgb(var(--accent-rgb)/0.12)] text-text-dark") : "border-[var(--ui-border-soft)] bg-transparent text-text-dark/65 hover:border-[var(--ui-border-strong)] hover:text-text-dark"}`;
     return (
       <button
         key={id}

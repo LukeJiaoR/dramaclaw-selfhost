@@ -14,6 +14,7 @@ import { useCallback } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { canvasNodesById } from "@/features/canvas/core/graphLookup";
 import { CANVAS_NODE_TYPES } from "@/features/canvas/domain/canvasNodes";
 import { useReferenceMentionSync } from "@/features/canvas/nodes/useReferenceMentionSync";
 import { useCanvasStore } from "@/stores/canvasStore";
@@ -22,7 +23,7 @@ import { useCanvasStore } from "@/stores/canvasStore";
 function harness(id: string) {
   return renderHook(() => {
     const prompt = useCanvasStore((state) => {
-      const node = state.nodes.find((candidate) => candidate.id === id);
+      const node = canvasNodesById(state.nodes).get(id);
       return typeof node?.data.prompt === "string" ? (node.data.prompt as string) : "";
     });
     const ids = useCanvasStore(
@@ -110,6 +111,6 @@ describe("prompt mention sync source (FMV independent cleanup race)", () => {
     const call = source.match(/useReferenceMentionSync\(\s*([A-Za-z0-9_]+)/)?.[1];
     // 基线不能是 ReactFlow data prop 的 `prompt`——那一帧它可能落后于 store。
     expect(call).toBe("storePromptForMentionSync");
-    expect(source).toContain("state.nodes.find((candidate) => candidate.id === id)");
+    expect(source).toContain("canvasNodesById(state.nodes).get(id)");
   });
 });

@@ -5,22 +5,21 @@
 
 > 用 Docker 部署、配置、升级、备份 DramaClaw CE。
 
-CE 三个容器：`api` + `newapi`（内置 DramaClaw 网关，切到自定义/本地 + 官方混合模式前闲置）+ `web`，**无 PostgreSQL / 无 Redis / 无 Celery**（`ST_EDITION=ce`，任务在进程内 inline 执行）。模型默认走 DramaClaw 官方网关。
+自托管源码版默认启动 `api` 和 `web`，任务在本机运行。设置中的「内置直连」可以直接连接模型服务，Provider Hub 和 New API 均为可选项。
 
-仓库里有两份 compose 文件：`docker-compose.yml` 源码构建三个服务（默认入口 —— `docker compose up -d --build`），`docker-compose.release.yml` 只拉已发布镜像（`docker compose -f docker-compose.release.yml up -d`）。`docker-compose.yml` 通过 `extends` 复用 `docker-compose.release.yml` 里的运行定义（env / 端口 / 卷 / 健康检查），并添加本地构建、本地镜像名和源码运行时覆盖配置。
+仓库里有两份 compose 文件：`docker-compose.yml` 按需构建服务（默认入口 —— `docker compose up -d --build`），`docker-compose.release.yml` 只拉已发布镜像（`docker compose -f docker-compose.release.yml up -d`）。`docker-compose.yml` 通过 `extends` 复用 `docker-compose.release.yml` 里的运行定义（env / 端口 / 卷 / 健康检查），并添加本地构建、本地镜像名和源码运行时覆盖配置。
 
 ## 1. 前置
 
 - Docker + `docker compose`。
 - Docker Compose ≥ 2.24（`docker compose version` 确认）。
 - 资源：建议 ≥ 2 vCPU / 4GB（不含模型推理，推理走外部网关）。
-- 一个 DC key（默认官方网关 RelayClaw,见 <https://relayclaw.cdnfg.com>），或自己的 OpenAI 兼容网关。
+- 准备模型服务地址、模型名称和服务所需的密钥。
 
 ## 2. 拿到 compose 与配置
 
 ```bash
 git clone https://github.com/dramaclaw/dramaclaw.git
-git clone https://github.com/dramaclaw/dramaclaw-gateway.git   # 只有源码构建需要；镜像模式不用
 cd dramaclaw
 cp .env.example .env
 ```
@@ -29,16 +28,16 @@ cp .env.example .env
 
 | 文件 | 模式 | 命令 |
 |---|---|---|
-| `docker-compose.yml` | 源码构建（默认）—— `api`、`web` 用本仓 checkout，内置网关用 `../dramaclaw-gateway`（`DRAMACLAW_GATEWAY_SRC` 可改成别的路径或 git 地址） | `docker compose up -d --build` |
+| `docker-compose.yml` | 默认构建本仓的 API 和网页 | `docker compose up -d --build` |
 | `docker-compose.release.yml` | 只拉镜像，不构建 | `docker compose -f docker-compose.release.yml up -d` |
 
 两者共享的关键点（定义在 `docker-compose.release.yml` 里，`docker-compose.yml` 通过 `extends` 复用）：
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| 服务 | `api` + `newapi` + `web` | 无 PG/Redis；`newapi` 是内置网关 |
+| 服务 | `api` + `web` | `newapi` 为可选服务 |
 | 镜像（release） | `${DRAMACLAW_IMAGE_PREFIX:-claymorelab}/...` | 默认拉 Docker Hub；`.env` 设 `DRAMACLAW_IMAGE_PREFIX` 切到 ACR 镜像（只有钉 tag） |
-| 版本（release） | `DRAMACLAW_VERSION`（api/web）、`DRAMACLAW_GATEWAY_VERSION` | 当前版本请在 `.env` 中显式指定 `2.1.1` / `v1.0.0-rc.24-dramaclaw.3` |
+| 版本（release） | `DRAMACLAW_VERSION`（api/web）、`DRAMACLAW_GATEWAY_VERSION` | 当前版本请在 `.env` 中显式指定 `2.2.0` / `v1.0.0-rc.24-dramaclaw.5` |
 | 虾导后端 | `DRAMACLAW_CHAT_BACKEND` | 源码和发布版 Compose 均默认 `codex` |
 | 端口 | `8780:8780` | REST API |
 | 网关管理端口 | `${ST_NEWAPI_BIND:-127.0.0.1}:${ST_NEWAPI_PORT:-3000}:3000` | 默认只绑 `127.0.0.1`；`.env` 设 `ST_NEWAPI_BIND=0.0.0.0` 放开 |
@@ -53,11 +52,11 @@ cp .env.example .env
 
 ### 发布版本与虾导后端
 
-使用 **v2.1.1 官方镜像**时，在 `.env` 中添加或更新：
+使用 **v2.2.0 官方镜像**时，在 `.env` 中添加或更新：
 
 ```dotenv
-DRAMACLAW_VERSION=2.1.1
-DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.3
+DRAMACLAW_VERSION=2.2.0
+DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.5
 ```
 
 这两个版本也是发布版 Compose 当前的默认值；显式指定可明确实际使用的版本。
@@ -67,24 +66,17 @@ DRAMACLAW_GATEWAY_VERSION=v1.0.0-rc.24-dramaclaw.3
 docker compose -f docker-compose.release.yml config --images
 ```
 
-发布版和源码 Compose 均默认选择镜像内置的凭据保护版 Codex。当前源码构建使用与 Claymore Piko 共用的
-Codex 0.162.0（`926a8f2`）。已发布的 v2.1.1 镜像内置 Codex 0.164.0。
+v2.2.0 的发布版和源码 Compose 均默认选择镜像内置的凭据保护版 Codex 0.162.0。
 终端环境或 `.env` 中显式设置的 `DRAMACLAW_CHAT_BACKEND` 会覆盖默认值；
 若旧配置选择了其他后端，请改为 `codex`。
-虾导后端的选择不等于模型网关模式的选择，
-「官方／自定义／混合」仍通过网页设置。
+在模型配置中选择 Agent 对话使用的模型。
 
 源码构建使用本地 checkout 的 Dockerfile 和代码；设置 `DRAMACLAW_VERSION`
 不会更新源码或改变其 Codex 固定版本，需要拉取目标代码并重新构建。
 
 ### 模型配置
 
-推荐与备选(详见 [配置模型供应商](../getting-started/configuring-models.md)):
-
-- **A. DC 官方 key(推荐)**：默认 compose 已走官方网关。起栈后开 `http://localhost:8080` → 设置 → 模型配置 → 官方渠道 → 粘贴 DC key 保存即用,**无需映射模型**。到 <https://relayclaw.cdnfg.com> 取 key。
-- **B. 本地 NewAPI**：内置网关已在运行；到 设置 → 模型配置 → 自定义，点初始化，然后在「本地 NewAPI」页配置上游渠道和模型映射。
-
-本地 NewAPI 需把 DramaClaw 逻辑模型映射到真实上游模型。参考图功能需要 `OSS_RELAY_AK/SK`（纯文本流程可暂不配）。
+打开 **功能设置 → 模型配置**，在 **模型服务** 添加服务，再到 **默认模型** 选择各用途的模型。Agent 对话需要支持流式工具调用的 Responses 接口。需要转发参考图时，在 **媒体存储** 单独配置。详见[配置模型](../getting-started/configuring-models.md)。
 
 ## 4. 起停
 
@@ -163,7 +155,7 @@ docker compose up -d --build
 镜像模式：
 
 ```bash
-# 编辑 .env：DRAMACLAW_VERSION=2.1.1（发布说明要求时同时改 DRAMACLAW_GATEWAY_VERSION）
+# 编辑 .env：DRAMACLAW_VERSION=2.2.0（发布说明要求时同时改 DRAMACLAW_GATEWAY_VERSION）
 docker compose -f docker-compose.release.yml pull
 docker compose -f docker-compose.release.yml up -d
 ```

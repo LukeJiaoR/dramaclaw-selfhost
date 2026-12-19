@@ -93,18 +93,31 @@ async def _stop_codex_turn_sweeper(application: FastAPI) -> None:
 
 def _start_server_workflow_sweeper(application: FastAPI) -> None:
     from novelvideo.freezone.server_workflow_index import run_server_workflow_sweeper
+    from novelvideo.ports import get_project_registry
 
+    from novelvideo.ports.project import workflow_recovery_project_pager
+
+    workflow_recovery_project_pager(get_project_registry())
     application.state.server_workflow_sweeper = asyncio.create_task(
         run_server_workflow_sweeper(), name="server-workflow-sweeper",
     )
 
 
 async def _stop_server_workflow_sweeper(application: FastAPI) -> None:
+    from novelvideo.ports import get_task_backend
+    from novelvideo.ports.registry import PortNotRegistered
+
     sweeper = getattr(application.state, "server_workflow_sweeper", None)
     if sweeper is not None:
         sweeper.cancel()
-        with suppress(asyncio.CancelledError):
-            await sweeper
+        try:
+            with suppress(asyncio.CancelledError):
+                await sweeper
+        finally:
+            with suppress(PortNotRegistered):
+                drain = getattr(get_task_backend(), "drain_video_history_tickets", None)
+                if drain is not None:
+                    await drain(stop=True)
 
 
 def _request_body_limit(request: Request) -> int:
@@ -194,13 +207,24 @@ def _record_resource_request(resource_key: str) -> tuple[int, int]:
         return _RESOURCE_REQUEST_TOTAL, _RESOURCE_REQUEST_COUNTS[resource_key]
 
 
-async def _warm_canvas_core(pool) -> None:
+def _redact_canvas_core_url(url: str) -> str:
+    return re.sub(r"^((?:[^/?#]*://|//)?)[^/?#]*@", r"\1***@", url)
+
+
+async def _warm_canvas_core(pool, *, remote: bool = False) -> None:
     from novelvideo.freezone.canvas_core_pool import CanvasCoreError
 
     try:
         await asyncio.to_thread(pool.warm)
     except CanvasCoreError as exc:
-        logger.warning("canvas_core warm failed code=%s", exc.code)
+        if remote:
+            cause = f" cause={str(exc.__cause__)!r}" if exc.__cause__ is not None else ""
+            logger.warning(
+                "canvas_core warm failed code=%s address=%s: %s%s",
+                exc.code, pool.base_url, exc, cause,
+            )
+        else:
+            logger.warning("canvas_core warm failed code=%s", exc.code)
 
 
 def create_app() -> FastAPI:
@@ -495,32 +519,26 @@ def create_app() -> FastAPI:
         from novelvideo.freezone.canvas_links import warn_if_public_origin_invalid
 
         warn_if_public_origin_invalid()
+        service_url = os.environ.get("DRAMACLAW_CANVAS_CORE_URL", "").strip()
+        remote = bool(service_url)
         reason = canvas_core_unavailable_reason()
         if reason:
+            address = f" address={_redact_canvas_core_url(service_url)!r}" if remote else ""
             logger.warning(
                 "canvas_core unavailable: %s Canvas creation and server canvas commands "
-                "will fail until this is fixed.", reason,
+                "will fail until this is fixed.%s", reason, address,
             )
-        if agent_canvas_executor() == "server":
+        if (remote and not reason) or (not remote and agent_canvas_executor() == "server"):
             pool = get_canvas_core_pool()
             application.state.canvas_core_pool = pool
-            application.state.canvas_core_warm_task = asyncio.create_task(_warm_canvas_core(pool))
+            application.state.canvas_core_warm_task = asyncio.create_task(
+                _warm_canvas_core(pool, remote=remote)
+            )
         try:
             from novelvideo.ports.registry import ensure_bootstrap, get_port
 
             ensure_bootstrap()
             await get_port("lifecycle").on_startup(register_as_worker=True)
-
-            from novelvideo.sqlite_pragmas import litestream_enabled
-
-            if litestream_enabled():
-                from novelvideo.backup.wal_migrator import migrate_state_tree
-                from novelvideo.config import STATE_DIR
-
-                try:
-                    await asyncio.to_thread(migrate_state_tree, Path(STATE_DIR))
-                except Exception:
-                    logger.exception("WAL migration sweep failed (non-fatal)")
 
             from novelvideo.official_media_catalog_remote import (
                 run_official_media_catalog_updater,
@@ -594,6 +612,10 @@ def create_app() -> FastAPI:
         await lifecycle.on_shutdown()
 
     application.include_router(api_router)
+
+    from novelvideo.api import remote_mcp
+
+    remote_mcp.mount(application)
 
     @application.get(
         "/static/projects/{project}/{file_path:path}", include_in_schema=False

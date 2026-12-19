@@ -1,6 +1,7 @@
 {
   "chatSnapshot": {
     "historyIncomplete": "Some history in this conversation is too large to load fully. Message text is still available. Please ask an administrator to compact the history.",
+    "historyUnavailable": "Assistant history is temporarily unavailable. Your locally displayed conversation has been preserved. Once the assistant is available again, the conversation will be filled in when you reopen it or send your next message.",
     "ceHistory": {
       "title": "Some chat history could not be fully loaded",
       "description": "This conversation has large or invalid history records, so some reasoning and tool records were not loaded. Message text is still available. This does not mean a model call failed.",
@@ -540,7 +541,9 @@
         "initializeExpired": "This OTP sign-in is no longer recent enough. Sign in with a new code and try again.",
         "error": "Could not change the password. Try again."
       },
-      "languagePortuguese": "Português"
+      "languagePortuguese": "Português",
+      "languageBurmese": "မြန်မာဘာသာ",
+      "languageKorean": "한국어"
     },
     "pikoHub": {
       "play": "Piko Play",
@@ -1069,6 +1072,11 @@
         "audioOff": "Muted"
       },
       "clarification": {
+        "adDirection": {
+          "question": "How would you like to shape this interactive ad?",
+          "describe": "I’ll describe the direction",
+          "recommend": "Suggest a direction based on the selling points"
+        },
         "submitFailed": "Failed to submit additional information. Please try again.",
         "cancelled": "Cancelled",
         "skipped": "Skipped",
@@ -2747,6 +2755,9 @@
   },
   "assets": {
     "common": {
+    "legacyProjectTitle": "Reimport the source text",
+    "legacyProjectReimport": "Create a new project and import the original text to continue generating. Your existing project and media stay available.",
+    "legacyProjectCreate": "Create project",
       "renameTitle": "Rename asset",
       "confirmRename": "Changing the name changes the asset ID. Existing plans, storyboards, and generated results will not migrate automatically. You may need to plan and generate again after saving. Continue?",
       "edit": "Edit",
@@ -6313,6 +6324,8 @@
     "annotateResultTitle": "Annotation Result"
   },
   "nodeToolbar": {
+    "moreActions": "More actions",
+    "copyFailed": "Copy failed",
     "aiEdit": "AI Edit",
     "panorama": "Panorama",
     "generateDirectorWorld": "Generate 3DGS World",
@@ -6345,6 +6358,7 @@
     "copied": "Copied",
     "download": "Download",
     "ungroup": "Ungroup",
+    "deleteGroup": "Delete",
     "saveAs": "Save as...",
     "noDownloadPresetPathsHint": "No quick-save folder. Use default download.",
     "storyboardLine": "Cell {{index}}: {{content}}",
@@ -6593,6 +6607,7 @@
     }
   },
   "modelPicker": {
+    "details": "Details for {{model}}",
     "provider": "Provider",
     "model": "Model",
     "empty": "No models available"
@@ -6819,6 +6834,7 @@
     },
     "upload": {
       "uploadedAlt": "Uploaded resource",
+      "unsupportedHeif": "HEIC/HEIF images are currently unsupported. Please upload a JPEG or PNG.",
       "hint": "Drag here or click upload to add an image or video",
       "uploadImage": "Upload image",
       "uploading": "Uploading",
@@ -6855,6 +6871,8 @@
       "generateFailed": "Generation failed"
     },
     "operationPanel": {
+      "details": "View details",
+      "options": "Advanced settings",
       "expand": "Expand",
       "collapse": "Collapse"
     },
@@ -6865,7 +6883,8 @@
         "textToVideo": "Text to Video",
         "imageToPrompt": "Image to Prompt",
         "textToMusic": "Clone Audio",
-        "textToMusicGen": "Text to Music"
+        "textToMusicGen": "Text to Music",
+        "textToVoiceDesign": "Text to Voice"
       },
       "placeholder": "Write a story, scene, or character idea. For example: in an old station on a rainy night, a late letter changes everyone's choice.",
       "generatePlaceholder": "Describe the story, scene, character, dialogue, or creative prompt you want to generate…",
@@ -6878,7 +6897,8 @@
         "textToVideo": "Text-to-video group",
         "imageToPrompt": "Image-to-prompt group",
         "textToMusic": "Text-to-music group",
-        "cloneAudio": "Voice clone group"
+        "cloneAudio": "Voice clone group",
+        "textToVoiceDesign": "Text-to-voice group"
       },
       "detachUpstreamImage": "Detach this reference"
     },
@@ -6916,6 +6936,8 @@
       }
     },
     "videoNode": {
+      "askAgent": "Generate with Xia Director",
+      "askAgentDraft": "Generate a video in {{node}}. Use the existing prompt, references, and settings, and choose suitable defaults for the rest.",
       "uploading": "Uploading...",
       "generating": "Generating...",
       "noVideo": "No video",
@@ -7076,6 +7098,7 @@
         "modelUnsupported": "This model doesn’t support omni reference. Switch models or pick another generation mode."
       },
       "generation": {
+        "awaitingReceipt": "Checking the video submission. Wait for the original result before submitting again.",
         "noResult": "Video generation returned no result",
         "failed": "Video generation failed",
         "missingKeyframe": "No usable first or last frame image was found. Check the video node's image connections.",
@@ -7279,6 +7302,10 @@
       "voiceMissing": "No usable custom voice is selected",
       "translate": "Translate (Chinese ⇄ English)",
       "voiceSettings": "Voice settings",
+      "cloneModel": "Speech model",
+      "noCloneModel": "Select an available speech model",
+      "cloneModelsLoadFailed": "Could not load speech models",
+      "cloneVoiceIdRequired": "This model needs a provider voice ID and cannot clone directly from a reference clip.",
       "advancedSettings": "Advanced settings",
       "generate": "Generate",
       "generateWithoutVoice": "Generate (skip when no custom voice is selected)",
@@ -7293,6 +7320,14 @@
       "copied": "Copied",
       "copyFailed": "Copy failed",
       "copyVoiceRef": "Copy voice reference",
+      "currentVoice": "Voice: {{name}}",
+      "voiceMissingShort": "None selected",
+      "browseVoices": "Browse voice library…",
+      "designVoice": "Describe a new voice",
+      "uploadCloneVoice": "Clone from a recording",
+      "backToSpeech": "Back to speech",
+      "quickDesignSave": "Save and use here",
+      "quickVoiceApplied": "Now using new voice: {{name}}",
       "switchVoice": "Choose voice"
     },
     "voiceRef": {
@@ -7307,6 +7342,18 @@
       "identityFallback": "Identity"
     },
     "voiceModal": {
+      "deleteVoice": "Delete \"{{name}}\"",
+      "deleteTitle": "Delete voice \"{{name}}\"?",
+      "deleteDescription": "This can't be undone. Nodes that use this voice will need a new one.",
+      "delete": "Delete",
+      "deleted": "Deleted \"{{name}}\"",
+      "deleteFailed": "Could not delete the voice. Please try again.",
+      "playPreview": "Preview \"{{name}}\"",
+      "pausePreview": "Pause preview",
+      "previewFailed": "Could not play preview",
+      "noPreview": "No preview audio",
+      "backToList": "Back to voices",
+      "saveAndUse": "Save and use",
       "title": "Pick a voice",
       "close": "Close",
       "tab": {
@@ -7889,6 +7936,7 @@
         }
       },
       "skillStatus": {
+        "inputs": "Inputs",
         "generating": "Generating...",
         "submit": "Submit",
         "queued": "Queued...",
@@ -8004,10 +8052,66 @@
     "secretSavedBadge": "Saved",
     "secretSavedPlaceholder": "Saved · {{preview}} (enter a new value to replace)",
     "pages": {
-      "models": "Models & Channels",
+      "models": "Models",
       "storage": "Media Storage",
       "freezoneSkills": "Xiahua Skill",
-      "freezoneRecipes": "Freezone Recipes"
+      "freezoneRecipes": "Freezone Recipes",
+      "agentKeys": "Agent Key"
+    },
+    "agentKeys": {
+      "title": "Agent Key",
+      "intro": "An agent key lets external AI tools (MCP clients) act as you on the selected projects and spend your credits. Do not share it. If a key is lost or leaked, revoke it right away.",
+      "create": {
+        "title": "Create a key",
+        "label": "Name",
+        "labelPlaceholder": "e.g. My MCP client",
+        "scope": "Project access",
+        "scopeSelected": "Selected projects",
+        "scopeAll": "All projects",
+        "allWarning": "This key can act on every project you have now and any project you create later.",
+        "projectsLoading": "Loading projects…",
+        "projectsError": "Could not load your projects.",
+        "noProjects": "You don't have any projects yet.",
+        "selectProject": "Select at least one project.",
+        "submit": "Create key",
+        "created": "Agent key created"
+      },
+      "reveal": {
+        "title": "Your new agent key",
+        "keyLabel": "Agent key",
+        "warning": "This key is shown only once. Copy it now and store it somewhere safe; you won't be able to see it again.",
+        "usage": "In your MCP client, use the endpoint {{tools}} or {{workflows}} and send the HTTP header {{header}}.",
+        "copy": "Copy",
+        "copied": "Agent key copied",
+        "copyFailed": "Copy failed. Please copy the key manually.",
+        "done": "Done"
+      },
+      "list": {
+        "title": "Your keys",
+        "loading": "Loading keys…",
+        "empty": "You have no agent keys yet.",
+        "retry": "Retry",
+        "allProjects": "All projects",
+        "projects": "Projects: {{names}}",
+        "created": "Created {{time}}",
+        "lastUsed": "Last used {{time}}",
+        "neverUsed": "Never used",
+        "expires": "Expires {{time}}"
+      },
+      "status": {
+        "active": "Active",
+        "revoked": "Revoked",
+        "expired": "Expired"
+      },
+      "revoke": {
+        "button": "Revoke",
+        "aria": "Revoke {{label}}",
+        "confirmTitle": "Revoke agent key",
+        "confirmDescription": "Revoke “{{label}}”? Tools using this key will stop working immediately. This cannot be undone.",
+        "confirm": "Revoke",
+        "cancel": "Cancel",
+        "done": "Agent key revoked"
+      }
     },
     "freezoneCatalog": {
       "skills": {
@@ -8249,7 +8353,93 @@
       "statusActive": "Active",
       "gatewayWarningIconLabel": "Model gateway is not configured",
       "gatewayNotConfiguredImpact": "The active model gateway is not configured. Text, image, video, and audio model calls will fail; configure the official channel or initialize Local NewAPI before generating content.",
+      "builtin": {
+        "activate": "Save & Enable",
+        "loading": "Loading model settings",
+        "select": "Select model",
+        "intro": "Add a provider and choose a model for each use. The local backend contacts the provider directly.",
+        "purpose": "Use",
+        "feature": "Feature",
+        "other": "Other features",
+        "hint": "Choose a provider and model for each use or enter the model name. Storyboards use the image model by default.",
+        "overrideHint": "These selections take priority. Choose the default option to use the model assigned to that use.",
+        "retry": "Reload model settings",
+        "features": {
+          "COGNEE_LLM_MODEL": "Knowledge extraction",
+          "KEYFRAME_PROMPT_MODEL": "Keyframe prompts",
+          "SCENE_OVERLAP_ANALYSIS_MODEL": "Scene overlap",
+          "SCENE_SPATIAL_CONTRACT_MODEL": "Scene spatial constraints"
+        },
+        "search": "Search providers or models",
+        "models": "Models",
+        "noMatch": "No matching providers",
+        "unsupported": "Protocol does not support this use",
+        "tooManyModels": "Merging would exceed 4,096 models. The original list was kept.",
+        "provider": "Providers",
+        "name": "Provider name",
+        "protocol": "Protocol",
+        "add": "Add provider",
+        "remove": "Remove",
+        "confirm": "Clear this provider’s assignments on save?",
+        "test": "Connect and list models",
+        "selectAll": "Select all",
+        "selectNew": "Select new",
+        "removeAll": "Remove all",
+        "restoreAll": "Restore all",
+        "removeSelected": "Remove selected",
+        "restoreSelected": "Restore selected",
+        "removeMatches": "Remove matches",
+        "restoreMatches": "Restore matches",
+        "syncTitle": "Choose models to sync",
+        "listed": "Already listed",
+        "addSelected": "Add to list",
+        "cancel": "Cancel",
+        "connectedEmpty": "Connected. No models returned. Enter a model name manually.",
+        "syncHint": "Existing models stay on the list. Select new applies to search results. Check removed models individually to restore them, then save changes.",
+        "manageModels": "Manage models",
+        "findModel": "Search models",
+        "removed": "Removed",
+        "restore": "Restore",
+        "inUse": "In use",
+        "noModels": "No models to show",
+        "removeHint": "Removed models stay out of the picker on future syncs. Existing assignments keep working.",
+        "removeService": "Remove provider",
+        "listLimit": "The destination list has reached its 4,096 model limit.",
+        "connected": "Connected · {{total}} available · {{added}} added",
+        "optional": "Optional for local services",
+        "retained": "Saved, leave blank to keep",
+        "clearKey": "Clear saved key",
+        "keyChanged": "Enter a new key or clear it after changing the URL or protocol.",
+        "defaults": "Default models",
+        "agent": "Agent",
+        "text": "Text",
+        "vision": "Vision",
+        "image": "Images",
+        "storyboard_image": "Storyboards",
+        "video": "Video",
+        "tts": "Speech",
+        "music": "Music",
+        "embedding": "Embeddings",
+        "dimensions": "Dimensions",
+        "model": "Model name",
+        "inherit": "Use default",
+        "unset": "Unassigned",
+        "incompatible": "Reselect",
+        "probe": "Test Agent",
+        "cost": "Sends one model request that may incur charges.",
+        "agentOk": "Agent streaming tool call succeeded.",
+        "advanced": "Feature overrides",
+        "reset": "Reset",
+        "save": "Save changes",
+        "saved": "Direct connections saved and enabled.",
+        "invalid": "Check provider names, URLs, protocols and parameters.",
+        "incomplete": "Assign at least one default and complete all selected models.",
+        "workflow": "Paste the exported ComfyUI workflow JSON in API format.",
+        "stale": "Settings changed. Reset before editing again.",
+        "failed": "Check the URL, key and protocol support. You can also enter a model manually."
+      },
       "modes": {
+        "builtin": "Direct",
         "official": "Official",
         "custom": "Custom",
         "hybrid": "Local + Official Hybrid"
@@ -8528,7 +8718,13 @@
       },
       "mediaModels": {
         "title": "Image / Video / Audio Generation Models",
-        "description": "Models come from the current custom local configuration. Add image or video models and configure the capabilities shown in XiaHua.",
+        "description": "Manage local image, video, audio and blockout models and their capabilities.",
+        "audioPurpose": "Audio purpose",
+        "speech": "Speech synthesis",
+        "promptedSpeech": "Voice design via prompted speech",
+        "voiceDesign": "Voice design with a target model",
+        "audioTarget": "Target speech model",
+        "audioTargetRequired": "Select a compatible speech model first. Enable the target if the design model is enabled.",
         "addModel": "Add model",
         "addModelTitle": "Add media model",
         "editModelTitle": "Edit media model",
@@ -10148,6 +10344,7 @@
       "collapsePanels": "Collapse panels",
       "expandPanels": "Expand panels",
       "sceneTooLarge": "The scene is too large to save. Remove some objects and try again.",
+      "externalSceneAdopted": "The agent changed this scene and it has been loaded. Undo to get your edits back.",
       "limitReached": "This object type has reached its limit",
       "noProject": "No project in the current URL — cannot upload a model",
       "propUpload": {

@@ -66,6 +66,7 @@ from novelvideo.api.workflow_reads import (
     workflow_read_executor,
     workflow_read_maintenance,
     workflow_read_stage,
+    WorkflowDiagnosticsRoute,
 )
 from novelvideo.chat import evidence_metrics
 from novelvideo.chat import service as chat_service
@@ -81,6 +82,7 @@ from novelvideo.api.schemas import (
     FreezoneImageVectorizeRequest,
     FreezoneImageAnimateGifRequest,
     CanvasCreateRequest,
+    CanvasLocale,
     CanvasPayload,
     AgentCanvasCommandsRequest,
     AgentCanvasContextRequest,
@@ -173,6 +175,7 @@ from novelvideo.freezone.agent_canvas import (
 )
 from novelvideo.freezone.agent_canvas_config import agent_canvas_executor
 from novelvideo.freezone.agent_canvas_metrics import count as count_canvas_metric
+from novelvideo.freezone.canvas_core_client import CanvasCoreServiceError
 from novelvideo.freezone.canvas_core_pool import CanvasCoreError
 from novelvideo.freezone.canvas_creation import create_user_canvas, describe_project_canvases
 from novelvideo.freezone.canvas_links import canvas_page_url, public_origin
@@ -212,8 +215,11 @@ from novelvideo.media_model_request_schema import (
 from novelvideo.ports.authz import find_authz_error
 from novelvideo.freezone.audio_node import (
     VOICE_FILE_UNREADABLE_MESSAGE,
+    DuplicateVoiceNameError,
     VoicePrerequisiteError,
     create_user_audio_voice,
+    delete_user_audio_voice,
+    user_audio_voice_name_taken,
     freezone_audio_eleven_music_output_path,
     freezone_audio_speech_output_path,
     generate_freezone_audio_speech,
@@ -222,6 +228,7 @@ from novelvideo.freezone.audio_node import (
     resolve_speech_voice,
     resolve_user_audio_voice,
 )
+from novelvideo.freezone.canvas_events import append_canvas_event, canvas_event_actor
 from novelvideo.freezone.canvas_inline_media import inline_media_fields
 from novelvideo.freezone.canvas_lock import CanvasLockBusy
 from novelvideo.freezone.canvas_media_scope import (
@@ -256,8 +263,11 @@ from novelvideo.freezone.workflow_drafts import (
     patch_workflow_draft,
     prune_expired_workflow_drafts,
     read_workflow_draft,
+    record_workflow_draft_revision_conflict,
+    workflow_draft_revision_conflict_pending,
 )
 from novelvideo.freezone.agent_product_operations import (
+    AgentProductOperationTerminal,
     PRODUCT_TASK_TYPES,
     bind_agent_product_model_execution,
     bind_agent_product_task,
@@ -265,13 +275,17 @@ from novelvideo.freezone.agent_product_operations import (
     finish_agent_product_operation,
     is_direct_voice_recipe_action,
     list_agent_product_operations_for_session,
-    list_undelivered_agent_product_operations,
+    matched_product_task,
+    product_settlement_complete,
+    product_reservation,
+    workflow_operation_matches,
     is_recipe_compile_receipt,
     read_agent_generation_session,
     read_agent_product_operation,
     read_recipe_model_prompt,
     save_agent_generation_session,
     terminalize_undelivered_agent_product_task,
+    workflow_result_attempt_required,
 )
 from novelvideo.freezone.workflow_runs import (
     RECIPE_ATTEMPT_ENDED_MARKER,
@@ -297,7 +311,6 @@ from novelvideo.freezone.workflow_runs import (
     recipe_attempt_ended_message,
     update_workflow_run,
     workflow_media_failure_awaits_retry,
-    workflow_task_keys,
 )
 from novelvideo.freezone.image_node import (
     DEFAULT_IMAGE_REVERSE_PROMPT_INSTRUCTION,
@@ -467,6 +480,7 @@ from novelvideo.freezone.video_node import (
     get_video_camera_templates,
     is_freezone_happyhorse_backend,
     is_freezone_seedance2_backend,
+    is_retired_video_node_model,
     library_folder_keys,
     load_video_character_folders,
     load_video_character_library,
@@ -517,7 +531,7 @@ from novelvideo.video_billing import (
     probe_total_video_duration_seconds,
     probe_video_duration_seconds,
 )
-from novelvideo.task_state import get_task_manager
+from novelvideo.task_state import get_task_manager, read_task_failure_details
 from novelvideo.utils.background_anchor import copy_to_beat_selected_background
 from novelvideo.utils.document_parsers import count_billable_text_chars
 from novelvideo.utils.path_resolver import (
@@ -786,6 +800,22 @@ async def _enqueue_claimed_workflow_media(
         if run is None or run.get("status") != "running":
             raise HTTPException(409, "workflow run is no longer active")
         if not claim["created"]:
+            if task_type == "freezone_video_gen":
+                from novelvideo.freezone.workflow_video_receipts import archived_video_status
+
+                action = next((row for row in run["actions"] if row["node_id"] == node_id
+                               and row["job_id"] == job_id and row["task_key"] == task_key), None)
+                if action is None:
+                    raise HTTPException(409, "workflow media task claim changed")
+                archived = await asyncio.to_thread(
+                    archived_video_status, ctx, canvas_id, action, get_task_manager(),
+                    include_pending=True,
+                )
+                if archived:
+                    return _project_job_response(
+                        ctx=ctx, task_type=task_type, job_id=job_id, backend="archive", queue=None,
+                        task_id=action.get("receipt_task_id") or archived.get("receipt_task_id"),
+                    )
             age = time.time() - float(claim["claimed_at"] or 0)
             if age < 10:
                 raise HTTPException(503, "workflow media submission is still starting")
@@ -821,6 +851,7 @@ async def _enqueue_claimed_workflow_media(
             job_id=job_id,
             task_type=task_type,
             task_key=task_key,
+            receipt_task_id=(queued.task_state.task_id if task_type == "freezone_video_gen" else None),
         )
         await _cancel_claimed_media_if_run_cancelled(
             ctx=ctx,
@@ -1038,9 +1069,16 @@ async def _start_or_enqueue_freezone_video_gen(
     }
     if _generation_billing_probe.get():
         raise _GenerationBillingProbe("freezone.video_generate", raw_params, 1)
+    from novelvideo.generators.video_generator import parse_newapi_video_backend
+
     billing = freezone_video_generate_task_billing(raw_params)
     payload = {
         "job_id": job_id,
+        **(
+            {"video_submission_version": 1}
+            if parse_newapi_video_backend(backend)
+            else {}
+        ),
         "canvas_id": canvas_id or "",
         "node_id": node_id or "",
         **workflow_link,
@@ -3354,7 +3392,7 @@ async def _enqueue_freezone_background_job(
 
 
 logger = logging.getLogger("novelvideo.api.freezone")
-router = APIRouter()
+router = APIRouter(route_class=WorkflowDiagnosticsRoute)
 
 FrameReviewReviewer = Callable[[str], str | Awaitable[str]]
 _agent_review_frame_reviewer: FrameReviewReviewer | None = None
@@ -3373,7 +3411,6 @@ TAG_FREEZONE_JOBS = "freezone-jobs"
 TAG_FREEZONE_SKILLS = "freezone-skills"
 TAG_FREEZONE_AGENT_CONFIG = "freezone-agent-config"
 
-CANVAS_EVENT_SCHEMA_VERSION = "canvas_event.v1"
 MAINLINE_SKETCH_IMAGE_SIZE = "1K"
 MAINLINE_SKETCH_IMAGE_QUALITY = "low"
 MAINLINE_FRAME_IMAGE_SIZE = "1K"
@@ -3400,49 +3437,9 @@ def _cap_mainline_scene_360_image_size(requested: str | None) -> str:
     return value
 
 
-def _canvas_events_dir(project_dir: Path) -> Path:
-    return freezone_root(project_dir) / "_canvas_events"
-
-
-def _canvas_event_log_path(project_dir: Path, canvas_id: str | None) -> Path:
-    event_canvas_id = (canvas_id or "").strip() or "_project"
-    if not CANVAS_ID_RE.match(event_canvas_id):
-        digest = hashlib.sha256(event_canvas_id.encode("utf-8")).hexdigest()[:16]
-        event_canvas_id = f"canvas_{digest}"
-    return _canvas_events_dir(project_dir) / f"{event_canvas_id}.jsonl"
-
-
-def _canvas_event_actor(user: dict) -> dict:
-    return {
-        "kind": "user",
-        "id": str(user.get("id") or user.get("username") or "unknown"),
-        "username": str(user.get("username") or ""),
-    }
-
-
-def _append_canvas_event(
-    *,
-    project_dir: Path,
-    project_id: str,
-    canvas_id: str | None,
-    event_type: str,
-    actor: dict,
-    payload: dict,
-) -> None:
-    path = _canvas_event_log_path(project_dir, canvas_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    record = {
-        "schema_version": CANVAS_EVENT_SCHEMA_VERSION,
-        "event_id": uuid.uuid4().hex,
-        "project_id": project_id,
-        "canvas_id": (canvas_id or "").strip() or "_project",
-        "event_type": event_type,
-        "actor": actor,
-        "created_at": canvas_store.utc_now_iso(),
-        "payload": payload,
-    }
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+# Kept as module names so tests can monkeypatch the route's event writer.
+_append_canvas_event = append_canvas_event
+_canvas_event_actor = canvas_event_actor
 
 
 def _skill_runs_dir(project_dir: Path) -> Path:
@@ -5380,6 +5377,48 @@ def _workflow_draft_api_data(
     return result
 
 
+def _validate_agent_generation_outline_draft(
+    *,
+    state_dir: Path,
+    generation_session_id: str,
+    project_id: str,
+    canvas_id: str,
+    draft: dict[str, Any],
+) -> None:
+    """Validate a draft that only plans the work and admits nothing yet.
+
+    Without a manifest a draft may hold the outline, and may carry forward the
+    results this session already stored. It can neither introduce operations
+    nor introduce or alter generated results.
+    """
+
+    def reject(message: str) -> None:
+        raise ValueError(f"invalid generation outline: {message}")
+
+    if str(draft.get("project_id") or project_id).strip() != project_id:
+        reject("draft belongs to another project")
+    if str(draft.get("canvas_id") or canvas_id).strip() != canvas_id:
+        reject("draft belongs to another canvas")
+    if not isinstance(draft.get("outline"), dict):
+        reject("outline must be an object")
+    try:
+        int(draft.get("expected_recipe_count") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "invalid generation outline: expected_recipe_count is invalid"
+        ) from exc
+    if draft.get("operations") not in (None, {}, {"recipes": {}}):
+        reject("a draft without a manifest cannot carry operations")
+    stored = read_agent_generation_session(
+        project_dir=state_dir, generation_session_id=generation_session_id
+    )
+    stored_draft = stored["draft"] if stored is not None else {}
+    if draft.get("skill") and draft["skill"] != stored_draft.get("skill"):
+        reject("a draft without a manifest cannot change the generated Skill")
+    if draft.get("recipes") and draft["recipes"] != stored_draft.get("recipes"):
+        reject("a draft without a manifest cannot change generated Recipes")
+
+
 def _validate_agent_generation_session_payload(
     *,
     state_dir: Path,
@@ -5395,6 +5434,15 @@ def _validate_agent_generation_session_payload(
     def reject(message: str) -> None:
         raise ValueError(f"invalid generation manifest: {message}")
 
+    if not manifest and not draft.get("manifest"):
+        _validate_agent_generation_outline_draft(
+            state_dir=state_dir,
+            generation_session_id=generation_session_id,
+            project_id=project_id,
+            canvas_id=canvas_id,
+            draft=draft,
+        )
+        return
     if str(manifest.get("generation_session_id") or "").strip() != generation_session_id:
         reject("generation session identity mismatch")
     generation_attempt_id = str(manifest.get("generation_attempt_id") or "").strip()
@@ -8680,6 +8728,7 @@ def _start_freezone_audio_separate_task(
 def _start_freezone_audio_speech_task(
     *,
     username: str,
+    clone_model: str | None = None,
     project: str,
     account_voice_username: str | None,
     project_id: str,
@@ -8744,6 +8793,7 @@ def _start_freezone_audio_speech_task(
                 job_id=job_id,
                 text=body.text,
                 emotion_prompt=body.emotion_prompt,
+                clone_model=clone_model,
                 voice_ref=voice_ref_payload,
                 speech_mode=body.speech_mode,
                 preset_model=body.preset_model,
@@ -9117,12 +9167,40 @@ async def create_freezone_audio_voice(
             filename=file.filename,
             content=content,
             mime_type=file.content_type or "",
+            auto_rename=True,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     voice = _attach_user_voice_media_urls(project, [voice])[0]
 
     return {"ok": True, "data": voice}
+
+
+@router.delete(
+    "/projects/{project}/freezone/audio/voices/{voice_id}",
+    tags=[TAG_FREEZONE_AUDIO],
+)
+async def delete_freezone_audio_voice(
+    project: str,
+    voice_id: str,
+    user: dict = Depends(get_api_user),
+):
+    """删除账号级“我的音色”。已引用它的节点需要重新选择音色。"""
+    ctx, username, _project_name, _project_dir, _output_dir = (
+        await _resolve_freezone_project(project, user)
+    )
+    username = (
+        ctx.requester_username
+        if ctx is not None and ctx.requester_username
+        else username
+    )
+    try:
+        deleted = await asyncio.to_thread(delete_user_audio_voice, username, voice_id)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "删除音色失败，请重试") from exc
+    if not deleted:
+        raise HTTPException(404, "音色不存在或已删除")
+    return {"ok": True, "data": {"voice_id": voice_id}}
 
 
 async def save_generated_freezone_audio_voice(
@@ -9165,6 +9243,8 @@ async def save_generated_freezone_audio_voice(
                         raise CandidateStorageError("candidate_audio_missing") from None
                     if hashlib.sha256(content).hexdigest() != candidate["sha256"]:
                         raise CandidateStorageError("candidate_persist_failed")
+                    if user_audio_voice_name_taken(username, body.name):
+                        raise CandidateStorageError("voice_name_taken")
                     storage.save_receipt(
                         request_id, candidate_id, "account", body.name, None
                     )
@@ -9180,6 +9260,8 @@ async def save_generated_freezone_audio_voice(
                 storage.save_receipt(
                     request_id, candidate_id, "account", body.name, voice
                 )
+            except DuplicateVoiceNameError:
+                raise CandidateStorageError("voice_name_taken") from None
             except (OSError, ValueError):
                 raise CandidateStorageError("save_failed") from None
         return voice
@@ -9605,8 +9687,10 @@ async def _ee_media_model_catalog(media_type: str) -> list[dict[str, Any]] | Non
         catalog = get_port("media_model_catalog")
     except PortNotRegistered:
         from novelvideo.model_gateway_settings import (
+            MODE_BUILTIN,
             MODE_CUSTOM,
             MODE_HYBRID,
+            get_builtin_media_model_catalog,
             get_ce_media_model_catalog,
             get_effective_newapi_config,
             get_official_media_model_catalog,
@@ -9615,6 +9699,14 @@ async def _ee_media_model_catalog(media_type: str) -> list[dict[str, Any]] | Non
 
         if is_ce_effective():
             mode = get_effective_newapi_config().mode
+            if mode == MODE_BUILTIN:
+                return get_builtin_media_model_catalog(media_type)
+            if media_type in {"image", "video"}:
+                # Canvas choices and picker guides belong to a single catalog.
+                # Hybrid may route an official video ID locally, not add new choices.
+                if mode == MODE_CUSTOM:
+                    return get_ce_media_model_catalog(media_type)
+                return get_official_media_model_catalog(media_type)
             if mode == MODE_CUSTOM:
                 return _merge_media_model_catalog_defaults(
                     _static_media_model_catalog(media_type),
@@ -9656,24 +9748,33 @@ async def _scoped_media_model_catalog(
     try:
         catalog = cast(MediaModelCatalogPort, get_port("media_model_catalog"))
     except PortNotRegistered:
-        return await _ee_media_model_catalog(media_type)
+        entries = await _ee_media_model_catalog(media_type)
+    else:
+        clean_user_id = str(requester_user_id or "").strip()
+        if not clean_user_id:
+            raise HTTPException(401, "无法确认当前用户身份")
+        try:
+            entries = await catalog.list_models_for_user(media_type, user_id=clean_user_id)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - cross-edition port boundary
+            code = str(getattr(exc, "code", "") or "")
+            if code == "MEDIA_MODEL_SCOPE_DENIED":
+                raise HTTPException(403, "当前账号无权使用媒体模型") from None
+            logger.exception("failed to resolve scoped media model catalog")
+            raise HTTPException(503, "媒体模型目录暂不可用，请稍后重试") from None
 
-    clean_user_id = str(requester_user_id or "").strip()
-    if not clean_user_id:
-        raise HTTPException(401, "无法确认当前用户身份")
-    try:
-        return await catalog.list_models_for_user(
-            media_type,
-            user_id=clean_user_id,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:  # noqa: BLE001 - cross-edition port boundary
-        code = str(getattr(exc, "code", "") or "")
-        if code == "MEDIA_MODEL_SCOPE_DENIED":
-            raise HTTPException(403, "当前账号无权使用媒体模型") from None
-        logger.exception("failed to resolve scoped media model catalog")
-        raise HTTPException(503, "媒体模型目录暂不可用，请稍后重试") from None
+    if media_type == "video" and entries is not None:
+        # Stored CE/EE catalogs can predate retirement. Filter by the execution
+        # identity (never the display label); listing and submission share this read.
+        return [
+            item for item in entries
+            if not is_retired_video_node_model(
+                item.get("apiModel") or item.get("api_model")
+                or item.get("gatewayModel") or item.get("gateway_model") or item.get("id")
+            )
+        ]
+    return entries
 
 
 _MEDIA_TYPE_LABELS = {"image": "图片", "video": "视频", "blockout": "白模"}
@@ -10365,7 +10466,7 @@ async def freezone_blockout_models(
 
 
 async def _blockout_model_catalog(*, requester_user_id: str) -> list[dict[str, Any]]:
-    """白模目录：图片/视频同一套目录的 ``blockout`` 类型，设置页的默认模型排第一。
+    """白模目录：图片/视频同一套目录的 ``blockout`` 类型，默认路由对应的模型排第一。
 
     CE 没有组织策略，目录里缺默认模型时补一条，装好就能生成；EE 的目录是权威的，
     组织没开放默认模型就不替它补上。
@@ -12401,6 +12502,54 @@ async def freezone_audio_separate(
     )
 
 
+async def _audio_clone_choices(ctx: ProjectContext) -> list[dict]:
+    from novelvideo.audio.voice_design_service import VoiceDesignError, project_audio_catalog
+
+    try:
+        entries, local = await project_audio_catalog(
+            user_id=ctx.requester_user_id, project_id=ctx.project_id
+        )
+    except VoiceDesignError as exc:
+        raise HTTPException(403 if exc.code == "voice_design_forbidden" else 503, exc.code) from exc
+    # A voice-design target only speaks voices designed for it, so it cannot
+    # clone from reference audio even though it shares the speech endpoint.
+    design_targets = {
+        str(entry["targetModel"]).lower() for entry in entries if entry.get("targetModel")
+    }
+    choices = []
+    for entry in entries:
+        key = str(entry.get("catalogId") or entry.get("id") or "")
+        upstream = str(entry.get("gatewayModel") or entry.get("gateway_model") or key)
+        ids = {key.lower(), upstream.lower(), str(entry.get("id") or "").lower()}
+        if (
+            not key
+            or entry.get("enabled") is False
+            or (entry.get("request") or {}).get("endpoint") != "audio/speech"
+            or "lingshan-mu-11" in ids
+            or "dc-voice-design" in ids
+        ):
+            continue
+        requires_voice_id = bool(ids & design_targets) or any(
+            i.rsplit("/", 1)[-1].startswith("cosyvoice") for i in ids
+        )
+        choice = {
+            "id": key,
+            "label": entry.get("label") or key,
+            "model": key if local else upstream,
+            "requiresVoiceId": requires_voice_id,
+        }
+        # Prefer the canonical Seed mapping over aliases pointing to the same upstream.
+        rank = (requires_voice_id, "seed-audio-1.0" not in ids, key.lower() != "seed-audio-1.0")
+        choices.append((rank, choice))
+    return [choice for _, choice in sorted(choices, key=lambda item: item[0])]
+
+
+@router.get("/projects/{project}/freezone/audio/models", tags=[TAG_FREEZONE_AUDIO])
+async def freezone_audio_models(project: str, user: dict = Depends(get_api_user)):
+    ctx, *_ = await _resolve_freezone_project(project, user, required_role="viewer")
+    return {"ok": True, "data": await _audio_clone_choices(ctx)}
+
+
 @router.post(
     "/projects/{project}/freezone/audio/speech",
     response_model=FreezoneJobAcceptedResponse,
@@ -12472,6 +12621,34 @@ async def freezone_audio_speech(
         finally:
             await store.close()
 
+    clone_choice = None
+    if body.speech_mode == "clone":
+        choices = await _audio_clone_choices(ctx)
+        clone_choice = next(
+            (m for m in choices if not body.clone_model_id or m["id"] == body.clone_model_id),
+            None,
+        )
+        if not clone_choice:
+            raise HTTPException(409, "No available audio clone model matches the selection")
+        if clone_choice["requiresVoiceId"]:
+            raise HTTPException(409, "This speech model requires a provider voice ID, not reference audio")
+
+    billing_params = {
+        **(
+            {
+                "pricing_kind": "audio",
+                "pricing_model": clone_choice["model"],
+                "catalog_id": clone_choice["id"],
+            }
+            if clone_choice else {}
+        ),
+        "operation": "speech",
+        "billable_chars": billable_chars,
+        "pricing_quantity": billable_chars,
+    }
+    if _generation_billing_probe.get():
+        raise _GenerationBillingProbe("freezone.audio_speech", billing_params, billable_chars)
+
     logger.info(
         "freezone_audio_speech_voice_resolved",
         extra={
@@ -12509,6 +12686,7 @@ async def freezone_audio_speech(
                     "text": body.text,
                     "emotion_prompt": body.emotion_prompt,
                     "voice_ref": voice_ref_payload,
+                    **({"clone_model": clone_choice["model"]} if clone_choice else {}),
                     **(
                         {
                             "speech_mode": body.speech_mode,
@@ -12524,19 +12702,13 @@ async def freezone_audio_speech(
                     **({"canvas_id": body.canvas_id} if body.canvas_id else {}),
                     **({"node_id": body.node_id} if body.node_id else {}),
                     **workflow_link,
-                    "billing": freezone_audio_task_billing(
-                        "freezone.audio_speech",
-                        {
-                            "operation": "speech",
-                            "billable_chars": billable_chars,
-                            "pricing_quantity": billable_chars,
-                        },
-                    ),
+                    "billing": freezone_audio_task_billing("freezone.audio_speech", billing_params),
                     **projection_payload,
                 },
             )
         _start_freezone_audio_speech_task(
             username=username,
+            clone_model=clone_choice["model"] if clone_choice else None,
             project=project_name,
             account_voice_username=account_voice_username,
             project_id=ctx.project_id,
@@ -12589,6 +12761,14 @@ async def freezone_audio_eleven_music(
     if len(prompt) > 4100:
         raise HTTPException(400, "input must be <= 4100 characters")
 
+    billing_params = {
+        "operation": "music",
+        "model": body.model,
+        "music_length_ms": body.music_length_ms,
+    }
+    if _generation_billing_probe.get():
+        raise _GenerationBillingProbe("freezone.audio_music", billing_params, 1)
+
     try:
         job_id = _new_job_id()
         if ctx is not None:
@@ -12612,14 +12792,7 @@ async def freezone_audio_eleven_music(
                     "canvas_id": body.canvas_id,
                     "node_id": body.node_id,
                     **workflow_link,
-                    "billing": freezone_audio_task_billing(
-                        "freezone.audio_music",
-                        {
-                            "operation": "music",
-                            "model": body.model,
-                            "music_length_ms": body.music_length_ms,
-                        },
-                    ),
+                    "billing": freezone_audio_task_billing("freezone.audio_music", billing_params),
                 },
             )
         _raise_project_context_required("freezone_audio_eleven_music")
@@ -15843,11 +16016,19 @@ def _raise_canvas_creation_core_http(exc: CanvasCoreError) -> None:
         raise HTTPException(422, {
             "code": "invalid_canvas_create_request", "message": str(exc),
         }) from exc
-    raise HTTPException(503, {
-        "code": exc.code,
-        "message": "Canvas creation requires Node.js and the server canvas bundle built "
-        "with `pnpm run build:canvas-server` in frontend/.",
-    }) from exc
+    if not isinstance(exc, CanvasCoreServiceError):
+        message = (
+            "Canvas creation requires Node.js and the server canvas bundle built "
+            "with `pnpm run build:canvas-server` in frontend/."
+        )
+    elif exc.code in {"canvas_core_busy", "canvas_core_timeout"}:
+        message = "The canvas-core service is busy. Try again shortly."
+    else:
+        message = (
+            "The canvas-core service is unavailable. Your request is not the cause. "
+            "The deployment operator needs to check the canvas-core service."
+        )
+    raise HTTPException(503, {"code": exc.code, "message": message}) from exc
 
 
 def _canvas_url_field(project: str, canvas_id: str) -> dict[str, str]:
@@ -15973,7 +16154,7 @@ async def create_canvas(
 @router.get("/projects/{project}/freezone/canvases:agent-view", tags=[TAG_FREEZONE_CANVAS])
 async def get_canvas_agent_view(
     project: str, chat_canvas_id: str | None = None,
-    locale: Literal["zh", "en", "vi", "pt"] | None = None,
+    locale: CanvasLocale | None = None,
     user: dict = Depends(require_project_scope("projects:read")),
 ):
     ctx, _username, _project_name, project_dir, _output_dir = await _resolve_freezone_project(
@@ -16453,6 +16634,49 @@ async def _prepare_workflow_draft_story_references(
     compiled.update(validated)
 
 
+def _require_matching_workflow_draft_source(body: dict, existing: dict) -> None:
+    if _workflow_draft_source_kind(body) != _workflow_draft_source_kind(existing):
+        raise HTTPException(
+            409,
+            {
+                "ok": False,
+                "status": "workflow_result_source_conflict",
+                "error": (
+                    "workflow result operation already delivered a draft from a "
+                    "different workflow source kind"
+                ),
+                "draft_id": existing.get("draft_id"),
+                "revision": existing.get("revision"),
+                "retryable": False,
+                "next_action": "use_existing_draft",
+            },
+        )
+
+
+def _workflow_delivery_attempt(body: dict, user: dict) -> dict[str, str] | None:
+    if "workflow_attempt" not in body:
+        return None
+    username = user.get("username")
+    if (
+        user.get("credential_kind") != "agent_session"
+        or user.get("agent_kind") != "codex"
+        or not username
+        or user.get("worker_id") != f"page-agent:codex:{username}"
+        or is_external_agent_key_session(user)
+    ):
+        raise HTTPException(403, "workflow tool attempts require a hosted Codex session")
+    attempt = body["workflow_attempt"]
+    if (
+        not isinstance(attempt, dict)
+        or not isinstance(attempt.get("id"), str)
+        or not re.fullmatch(r"[0-9a-f]{32}", attempt["id"])
+        or not isinstance(attempt.get("turn_id"), str)
+        or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", attempt["turn_id"])
+    ):
+        raise HTTPException(400, "invalid workflow tool attempt")
+    return {"id": attempt["id"], "turn_id": attempt["turn_id"]}
+
+
 @router.post(
     "/projects/{project}/freezone/canvases/{canvas_id}/workflow-drafts",
     tags=[TAG_FREEZONE_CANVAS],
@@ -16512,6 +16736,9 @@ async def create_canvas_workflow_draft(
         )
     if operation_id and operation is None:
         raise HTTPException(400, "workflow result operation is unavailable")
+    workflow_attempt = _workflow_delivery_attempt(body, user)
+    if workflow_attempt is not None and operation is None:
+        raise HTTPException(400, "workflow tool attempt requires an admitted operation")
     if operation is not None:
         operation_canvas_id = str(operation.get("canvas_id") or "").strip()
         if operation_canvas_id != canvas_id:
@@ -16571,22 +16798,7 @@ async def create_canvas_workflow_draft(
             draft_id=existing_id,
         )
         if existing is not None:
-            if _workflow_draft_source_kind(body) != _workflow_draft_source_kind(existing):
-                raise HTTPException(
-                    409,
-                    {
-                        "ok": False,
-                        "status": "workflow_result_source_conflict",
-                        "error": (
-                            "workflow result operation already delivered a draft from a "
-                            "different workflow source kind"
-                        ),
-                        "draft_id": existing_id,
-                        "revision": existing.get("revision"),
-                        "retryable": False,
-                        "next_action": "use_existing_draft",
-                    },
-                )
+            _require_matching_workflow_draft_source(body, existing)
             await _settle_delivered_agent_product_task(ctx=ctx, operation=operation)
             return {
                 "ok": True,
@@ -16595,6 +16807,8 @@ async def create_canvas_workflow_draft(
                 ),
             }
         raise HTTPException(409, error or "delivered workflow result is missing")
+    if operation and operation["status"] in {"failed", "cancelled"}:
+        raise HTTPException(409, workflow_result_attempt_required(operation_id))
     if operation and operation.get("status") not in {
         "reserved",
         "running",
@@ -16602,7 +16816,9 @@ async def create_canvas_workflow_draft(
         "submitted",
     }:
         raise HTTPException(409, "workflow result operation is not admitted")
-    if operation and not (operation.get("model_evidence") or {}).get("model_call_id"):
+    if operation and workflow_attempt is None and not (
+        operation.get("model_evidence") or {}
+    ).get("model_call_id"):
         evidence_metrics.observe("agent_product_evidence_rejected")
         logger.warning(
             "workflow_draft.create.rejected project_id=%s canvas_id=%s "
@@ -16688,7 +16904,13 @@ async def create_canvas_workflow_draft(
             compiled=validated,
             run_after_create=bool(body.get("run_after_create")),
             operation_id=operation_id,
+            operation=operation,
+            workflow_attempt=workflow_attempt,
         )
+    except AgentProductOperationTerminal as exc:
+        if exc.status in {"failed", "cancelled"}:
+            raise HTTPException(409, workflow_result_attempt_required(operation_id)) from exc
+        raise HTTPException(409, "workflow result is no longer available for delivery") from exc
     except ValueError as exc:
         logger.warning(
             "workflow_draft.create.failed project_id=%s canvas_id=%s "
@@ -16714,19 +16936,11 @@ async def create_canvas_workflow_draft(
             )
         raise HTTPException(400, str(exc)) from exc
     if operation is not None:
+        _require_matching_workflow_draft_source(body, draft)
         operation = await asyncio.to_thread(
-            finish_agent_product_operation,
-            project_dir=state_dir,
-            operation_id=operation_id,
-            outcome="delivered",
-            expected_task_id=str(operation.get("task_id") or ""),
-            result_ref={
-                "kind": "workflow_draft",
-                "id": draft["draft_id"],
-                "revision": draft["revision"],
-                "digest": draft["plan_digest"],
-            },
+            read_agent_product_operation, project_dir=state_dir, operation_id=operation_id
         )
+        assert operation is not None
         await _settle_delivered_agent_product_task(ctx=ctx, operation=operation)
     logger.info(
         "workflow_draft.create.delivered project_id=%s canvas_id=%s operation_id=%s "
@@ -16781,6 +16995,38 @@ async def get_canvas_workflow_draft(
     return {
         "ok": True,
         "data": _workflow_draft_api_data(draft, summary=view == "summary"),
+    }
+
+
+@router.get(
+    "/projects/{project}/freezone/canvases/{canvas_id}/workflow-draft-revision-conflict",
+    tags=[TAG_FREEZONE_CANVAS],
+)
+async def get_canvas_workflow_draft_revision_conflict(
+    project: str,
+    canvas_id: str,
+    user: dict = Depends(get_api_user),
+):
+    """Tell whether a stale confirmation left this canvas waiting on the user.
+
+    A confirmation that named an older draft revision is recorded with the draft.
+    Until the user confirms the latest revision, cancels the draft or it expires,
+    an agent must not write to the canvas on the strength of the old approval.
+    """
+    if not CANVAS_ID_RE.match(canvas_id):
+        raise HTTPException(400, "invalid canvas_id")
+    ctx, _username, _project_name, project_dir, _output_dir = (
+        await _resolve_freezone_project(project, user, required_role="viewer")
+    )
+    state_dir = _canvas_state_project_dir(ctx, project_dir)
+    pending = await asyncio.to_thread(
+        workflow_draft_revision_conflict_pending,
+        project_dir=state_dir,
+        canvas_id=canvas_id,
+    )
+    return {
+        "ok": True,
+        "data": {"confirmation_required": pending is not None, **(pending or {})},
     }
 
 
@@ -17054,21 +17300,19 @@ async def _settle_delivered_agent_product_task(
     task = await io.run(
         "settlement_task_read", manager.get_task_for_project, ctx, task_type, 0, scope=operation_id
     )
-    if task is None or task.task_id != expected_task_id:
+    if not matched_product_task(ctx, operation, task) or product_settlement_complete(operation, task):
+        return
+    ref = operation.get("result_ref") or {}
+    if not ref.get("id") or not ref.get("kind"):
         return
     metadata = task.metadata if isinstance(task.metadata, dict) else {}
-    if task.status == "completed" and metadata.get("settlement_status") == "reconciled":
-        # The task store durably records successful reconciliation. Replaying
-        # its receipt must not contact billing again, even after a restart.
+    reservation_id = await product_reservation(ctx, operation, task, manager)
+    if reservation_id is None:
         return
-    reservation_id = str(
-        metadata.get("feature_credit_reservation_id")
-        or metadata.get("feature_credit_charge_id")
-        or ""
-    ).strip()
     if (
         reservation_id
-        and metadata.get("feature_credit_confirmed_reservation_id") != reservation_id
+        and (metadata.get("feature_credit_confirmed_reservation_id") != reservation_id
+             or metadata.get("feature_credit_confirm_state") != "completed")
     ):
         settlement = await get_usage_meter().settle_feature_credit_reservation(
             reservation_id,
@@ -17083,6 +17327,7 @@ async def _settle_delivered_agent_product_task(
             not isinstance(settlement, dict)
             or settlement.get("status") not in {"pending", "completed"}
             or settlement.get("action") not in {None, "confirm"}
+            or settlement.get("reservation_id", reservation_id) != reservation_id
         ):
             logger.error(
                 "Agent product late delivery credit confirmation unavailable: "
@@ -17105,10 +17350,17 @@ async def _settle_delivered_agent_product_task(
             0,
             scope=operation_id,
             expected_task_id=expected_task_id,
-            metadata={"feature_credit_confirmed_reservation_id": reservation_id},
+            metadata={"feature_credit_confirmed_reservation_id": reservation_id,
+                      "feature_credit_confirm_state": settlement["status"]},
         )
         if not saved:
             raise RuntimeError("delivered agent product credit confirmation marker not saved")
+    if task.status == "completed" and not reservation_id:
+        await io.run(
+            "settlement_task_metadata", manager.update_task_metadata_for_project, ctx, task_type, 0,
+            scope=operation_id, expected_task_id=expected_task_id, metadata={"settlement_status": "not_applicable", "feature_credit_applicability": "not_applicable"},
+        )
+        return
     if (
         task.status in {"failed", "running"}
         and metadata.get("error_code") == "AGENT_PRODUCT_SETTLEMENT_PENDING"
@@ -17128,7 +17380,8 @@ async def _settle_delivered_agent_product_task(
                 "result_ref": operation.get("result_ref") or {},
             },
             current_task="完成（晚到结果已对账）",
-            metadata={"settlement_status": "reconciled", "error_code": None},
+            metadata={"settlement_status": "reconciled", "error_code": None,
+                      **({} if reservation_id else {"feature_credit_applicability": "not_applicable"})},
             expected_task_id=expected_task_id,
         )
         if not completed:
@@ -17464,6 +17717,14 @@ async def claim_canvas_workflow_draft(
             "error": current_error or "workflow draft not found",
         }
     if current_draft["revision"] != revision:
+        # Canvas writes wait on this record until the latest revision is confirmed.
+        await asyncio.to_thread(
+            record_workflow_draft_revision_conflict,
+            project_dir=state_dir,
+            canvas_id=canvas_id,
+            draft_id=draft_id,
+            revision=revision,
+        )
         return {
             "ok": False,
             "status": "workflow_draft_revision_conflict",
@@ -17800,7 +18061,6 @@ async def get_canvas_workflow_runs(
             await _resolve_freezone_project(project, user, required_role="viewer")
         )
     canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    await maintain_server_workflow_canvas(ctx, canvas_id)
     runs = await workflow_read_executor().run(
         "response_list", list_workflow_runs,
         project_dir=canvas_project_dir, canvas_id=canvas_id, limit=limit,
@@ -17808,20 +18068,31 @@ async def get_canvas_workflow_runs(
     return {"ok": True, "data": {"runs": runs}}
 
 
-async def maintain_server_workflow_canvas(ctx: ProjectContext, canvas_id: str) -> None:
+async def maintain_server_workflow_canvas(
+    ctx: ProjectContext, canvas_id: str, *, run_id: str | None = None,
+) -> None:
     project_dir = Path(ctx.output_dir)
     canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    await workflow_read_maintenance().run(
-        (ctx.project_id, str(canvas_project_dir), canvas_id),
-        lambda: _maintain_canvas_workflow_runs(
-            ctx=ctx, project_dir=project_dir,
-            canvas_project_dir=canvas_project_dir, canvas_id=canvas_id,
-        ),
-    )
+    from novelvideo.freezone.workflow_recovery import maintenance_locks
+
+    async def maintain():
+        lock = maintenance_locks(canvas_project_dir, canvas_id)
+        await asyncio.to_thread(lock.__enter__)
+        try:
+            await _maintain_canvas_workflow_runs(
+                ctx=ctx, project_dir=project_dir,
+                canvas_project_dir=canvas_project_dir, canvas_id=canvas_id, run_id=run_id,
+            )
+        finally:
+            await asyncio.to_thread(lock.__exit__, None, None, None)
+
+    key = (ctx.project_id, str(canvas_project_dir), canvas_id, run_id or "")
+    await workflow_read_maintenance().run(key, maintain)
 
 
 async def _maintain_canvas_workflow_runs(
-    *, ctx: ProjectContext, project_dir: Path, canvas_project_dir: Path, canvas_id: str
+    *, ctx: ProjectContext, project_dir: Path, canvas_project_dir: Path, canvas_id: str,
+    run_id: str | None = None,
 ) -> None:
     io = workflow_read_executor()
     try:
@@ -17836,6 +18107,7 @@ async def _maintain_canvas_workflow_runs(
             interrupt_stale_workflow_runs,
             project_dir=canvas_project_dir,
             canvas_id=canvas_id,
+            run_id=run_id,
             stale_after_seconds=stale_after_seconds,
         )
     except CanvasLockBusy:
@@ -17854,6 +18126,7 @@ async def _maintain_canvas_workflow_runs(
             reconcile_workflow_runs_with_canvas_results,
             project_dir=canvas_project_dir,
             canvas_id=canvas_id,
+            run_id=run_id,
             canvas_nodes=canvas_nodes,
         )
         await io.run(
@@ -17861,6 +18134,7 @@ async def _maintain_canvas_workflow_runs(
             reconcile_workflow_runs_with_canvas_nodes,
             project_dir=canvas_project_dir,
             canvas_id=canvas_id,
+            run_id=run_id,
             existing_node_ids={
                 str(node.get("id") or "")
                 for node in canvas_nodes
@@ -17873,32 +18147,21 @@ async def _maintain_canvas_workflow_runs(
         # must not make the canvas itself unavailable.
         pass
     tasks_by_key: dict[str, dict[str, Any]] = {}
-    generation_history: list[dict[str, Any]] = []
+    history_by_task_node: dict[tuple[str, str], dict] = {}
+    late_by_attempt: dict[tuple[str, str, str], dict] = {}
     try:
-        generation_history = await io.run(
-            "history_read", read_canvas_generation_history,
-            project_dir=project_dir, canvas_id=canvas_id, limit=1000,
-        )
-        task_keys = await io.run(
-            "task_references", workflow_task_keys,
-            project_dir=canvas_project_dir, canvas_id=canvas_id,
-            generation_history=generation_history,
+        from novelvideo.freezone.workflow_recovery import observed_task_status, recovery_history
+
+        task_keys, history_by_task_node, late_by_attempt = await io.run(
+            "history_read", recovery_history, ctx, canvas_id=canvas_id, manager=get_task_manager(), run_id=run_id,
         )
         tasks = await io.run(
             "task_batch", get_task_manager().get_tasks_for_project,
             ctx, task_keys, include_logs=False,
         )
         for task_key, task in tasks.items():
-            task_status = str(task.status or "")
-            if (
-                task_status in {"submitting", "queued", "running"}
-                and task.progress >= 1.0
-                and str(task.current_task or "").strip().lower()
-                in {"完成", "completed", "done"}
-            ):
-                task_status = "completed"
             tasks_by_key[task_key] = {
-                "status": task_status,
+                "status": observed_task_status(task),
                 "result": task.result,
                 "error": task.error,
             }
@@ -17907,14 +18170,17 @@ async def _maintain_canvas_workflow_runs(
             reconcile_workflow_runs_with_tasks,
             project_dir=canvas_project_dir,
             canvas_id=canvas_id,
+            run_id=run_id,
             tasks_by_key=tasks_by_key,
-            generation_history=generation_history,
+            generation_history=list(history_by_task_node.values()),
         )
     except WorkflowReadBusy:
         raise
     except Exception as exc:
         # Task reconciliation is best-effort and must not block canvas loading.
-        logger.warning("workflow task reconciliation skipped: %s", exc)
+        from novelvideo.freezone.workflow_diagnostics import log_workflow_error
+        log_workflow_error("task_reconciliation", exc)
+        raise
     try:
         retention_days = max(int(os.getenv("ST_WORKFLOW_RUN_RETENTION_DAYS", "30")), 1)
         max_terminal_records = max(
@@ -17928,6 +18194,7 @@ async def _maintain_canvas_workflow_runs(
             canvas_id=canvas_id,
             retention_days=retention_days,
             max_terminal_records=max_terminal_records,
+            delete_limit=64,
         )
     except (CanvasLockBusy, OSError, ValueError):
         pass
@@ -17936,25 +18203,9 @@ async def _maintain_canvas_workflow_runs(
         list_workflow_runs,
         project_dir=canvas_project_dir,
         canvas_id=canvas_id,
-        limit=0,
+        run_id=run_id,
+        limit=1 if run_id else 0,
     )
-    history_by_task_node: dict[tuple[str, str], dict[str, Any]] = {}
-    history_by_operation_attempt: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for record in generation_history:
-        if not isinstance(record, dict):
-            continue
-        task_key = str(record.get("task_key") or "").strip()
-        node_id = str(record.get("node_id") or "").strip()
-        if task_key and node_id:
-            history_by_task_node.setdefault((task_key, node_id), record)
-            operation_id = str(record.get("product_operation_id") or "").strip()
-            attempt_id = str(record.get("generation_attempt_id") or "").strip()
-            if operation_id and attempt_id:
-                history_by_operation_attempt.setdefault(
-                    (operation_id, attempt_id, node_id), []
-                ).append(record)
-    # Operations whose refund was attempted in this pass; see the retry below.
-    settled_operation_ids: set[str] = set()
     for run in runs:
         for action in run.get("actions") or []:
             operation_id = str(action.get("product_operation_id") or "")
@@ -17964,32 +18215,35 @@ async def _maintain_canvas_workflow_runs(
                 # The media endpoint validated this Recipe attempt before enqueue;
                 # the worker persisted that link with its completed result.
                 # Completion may follow cancellation, so no run-end bound applies.
-                expected_task_types = {
-                    "generate_image": {"freezone_gen"},
-                    "generate_video": {"freezone_video_gen"},
-                    "generate_text_video": {"freezone_video_gen"},
-                    "generate_audio": {"freezone_audio_speech", "freezone_audio_eleven_music"},
-                }.get(str(action.get("action") or ""), set())
-                attempt_id = str(action.get("generation_attempt_id") or "").strip()
-                node_id = str(action.get("node_id") or "").strip()
-                candidates = [
-                    record
-                    for record in history_by_operation_attempt.get(
-                        (operation_id, attempt_id, node_id), []
-                    )
-                    if record.get("task_type") in expected_task_types
-                    and record.get("status") == "completed"
-                    and str(
-                        tasks_by_key.get(
-                            str(record.get("task_key") or ""), {}
-                        ).get("status") or ""
-                    ) == "completed"
-                ]
-                if len({str(record.get("task_key") or "") for record in candidates}) == 1:
-                    recovered_history = candidates[0]
-                    task_key = str(recovered_history["task_key"])
+                target = (operation_id, str(action.get("generation_attempt_id") or ""),
+                          str(action.get("node_id") or ""))
+                candidate = late_by_attempt.get(target)
+                if candidate and tasks_by_key.get(candidate["task_key"], {}).get("status") == "completed":
+                    recovered_history = candidate
+                    task_key = candidate["task_key"]
             task = tasks_by_key.get(task_key)
             if not operation_id:
+                continue
+            operation = await io.run(
+                "operation_read",
+                read_agent_product_operation,
+                project_dir=canvas_project_dir,
+                operation_id=operation_id,
+            )
+            if not workflow_operation_matches(ctx, run, action, operation):
+                continue
+            if operation.get("status") in {"failed", "cancelled"}:
+                with workflow_read_stage("settlement"):
+                    await terminalize_undelivered_agent_product_task(
+                        ctx=ctx, operation=operation,
+                    )
+                continue
+            if operation.get("status") == "delivered":
+                # Delivery is durable before settlement starts. Retry from that
+                # receipt when an earlier read/complete was rejected by the pool,
+                # including after a process restart. Confirmation is idempotent.
+                with workflow_read_stage("settlement"):
+                    await _settle_delivered_agent_product_task(ctx=ctx, operation=operation)
                 continue
             if task is None:
                 # An action that ended without submitting media can deliver
@@ -18002,27 +18256,15 @@ async def _maintain_canvas_workflow_runs(
                     and not action.get("job_id")
                     and not action.get("media_claimed_at")
                 ):
-                    operation = await io.run(
-                        "operation_read", read_agent_product_operation,
-                        project_dir=canvas_project_dir, operation_id=operation_id,
-                    )
-                    if operation is not None:
-                        if operation.get("status") == "reserved":
-                            operation = await io.run(
-                                "operation_finish", finish_agent_product_operation,
-                                project_dir=canvas_project_dir,
-                                operation_id=operation_id,
-                                outcome=(
-                                    "failed" if action.get("status") == "failed"
-                                    else "cancelled"
-                                ),
-                                expected_task_id=str(operation.get("task_id") or ""),
-                            )
-                        settled_operation_ids.add(operation_id)
+                    if operation["status"] == "reserved":
+                        operation = await io.run(
+                            "operation_finish", finish_agent_product_operation,
+                            project_dir=canvas_project_dir, operation_id=operation_id,
+                            outcome="failed" if action["status"] == "failed" else "cancelled",
+                            expected_task_id=str(operation.get("task_id") or ""),
+                        )
                         with workflow_read_stage("settlement"):
-                            await terminalize_undelivered_agent_product_task(
-                                ctx=ctx, operation=operation,
-                            )
+                            await terminalize_undelivered_agent_product_task(ctx=ctx, operation=operation)
                 continue
             task_status = str(task.get("status") or "")
             artifact_status = str(action.get("artifact_status") or "")
@@ -18040,28 +18282,6 @@ async def _maintain_canvas_workflow_runs(
                     ),
                     project_dir=canvas_project_dir,
                 )
-            operation = await io.run(
-                "operation_read",
-                read_agent_product_operation,
-                project_dir=canvas_project_dir,
-                operation_id=operation_id,
-            )
-            if operation is None:
-                continue
-            if operation.get("status") in {"failed", "cancelled"}:
-                settled_operation_ids.add(operation_id)
-                with workflow_read_stage("settlement"):
-                    await terminalize_undelivered_agent_product_task(
-                        ctx=ctx, operation=operation,
-                    )
-                continue
-            if operation.get("status") == "delivered":
-                # Delivery is durable before settlement starts. Retry from that
-                # receipt when an earlier read/complete was rejected by the pool,
-                # including after a process restart. Confirmation is idempotent.
-                with workflow_read_stage("settlement"):
-                    await _settle_delivered_agent_product_task(ctx=ctx, operation=operation)
-                continue
             evidence = operation.get("model_evidence") or {}
             operation_metadata = operation.get("metadata") or {}
             direct_voice = (
@@ -18120,7 +18340,6 @@ async def _maintain_canvas_workflow_runs(
                 result_ref=result_ref,
                 server_recipe_direct_audio=direct_voice and outcome == "delivered",
             )
-            settled_operation_ids.add(operation_id)
             with workflow_read_stage("settlement"):
                 if operation.get("status") == "delivered":
                     await _settle_delivered_agent_product_task(ctx=ctx, operation=operation)
@@ -18128,44 +18347,6 @@ async def _maintain_canvas_workflow_runs(
                     await terminalize_undelivered_agent_product_task(
                         ctx=ctx, operation=operation,
                     )
-    # An undelivered operation keeps its fee task open until the refund is
-    # accepted. The loop above reaches it only through a readable media task,
-    # so retry the rest here: an outstanding refund must not depend on that.
-    try:
-        undelivered = await io.run(
-            "operation_batch", list_undelivered_agent_product_operations,
-            project_dir=canvas_project_dir,
-            operation_ids=[
-                operation_id
-                for run in runs
-                for action in run.get("actions") or []
-                if (operation_id := str(action.get("product_operation_id") or ""))
-                and operation_id not in settled_operation_ids
-            ],
-        )
-        fee_task_keys = {
-            project_task_state_key(
-                str(operation["task_type"]), ctx.project_id, 0,
-                scope=str(operation["operation_id"]),
-            ): operation
-            for operation in undelivered
-        }
-        fee_tasks = await io.run(
-            "task_batch", get_task_manager().get_tasks_for_project,
-            ctx, set(fee_task_keys), include_logs=False,
-        ) if fee_task_keys else {}
-    except WorkflowReadBusy:
-        raise
-    except Exception as exc:
-        logger.warning("workflow refund retry skipped: %s", type(exc).__name__)
-        fee_tasks = {}
-    for fee_task_key, fee_task in fee_tasks.items():
-        if fee_task.status in {"completed", "failed", "cancelled"}:
-            continue
-        with workflow_read_stage("settlement"):
-            await terminalize_undelivered_agent_product_task(
-                ctx=ctx, operation=fee_task_keys[fee_task_key],
-            )
 
 
 @router.get(
@@ -18195,40 +18376,32 @@ async def get_canvas_workflow_run(
     deadline = asyncio.get_running_loop().time() + wait_seconds
     token = after
     while True:
-        # Reuse the same task, artifact and canvas reconciliation as the canvas run list.
-        await get_canvas_workflow_runs(
-            project=project, canvas_id=canvas_id, limit=200, user=user
-        )
-        run = await asyncio.to_thread(
-            read_workflow_run,
+        run = await workflow_read_executor().run(
+            "response_run", read_workflow_run,
             project_dir=_canvas_state_project_dir(ctx, project_dir),
             canvas_id=canvas_id,
             run_id=run_id,
         )
         if run is None:
             raise HTTPException(404, "workflow run not found")
-        # The task record holds the cause of a failed action; the summary degrades without it.
-        task_keys = sorted(
-            {
-                action["task_key"]
-                for action in run.get("actions") or []
-                if action.get("status") in {"failed", "blocked"} and action.get("task_key")
-            }
-        )
+        if not wait_seconds and view != "summary":
+            return {"ok": True, "data": run}
+        task_keys = sorted({
+            action["task_key"]
+            for action in run.get("actions") or []
+            if action.get("status") in {"failed", "blocked"} and action.get("task_key")
+        })
         tasks_by_key = {}
         if task_keys:
             try:
-                tasks = await asyncio.to_thread(
-                    get_task_manager().get_tasks_for_project, ctx, task_keys, include_logs=False
+                tasks_by_key = await workflow_read_executor().run(
+                    "failed_task_detail", read_task_failure_details, get_task_manager(), ctx, task_keys
                 )
-                tasks_by_key = {
-                    key: {"error": task.error, "metadata": task.metadata}
-                    for key, task in tasks.items()
-                }
+            except WorkflowReadBusy:
+                raise
             except Exception:
-                logger.warning(
-                    "Could not read task records for workflow run %s", run_id, exc_info=True
-                )
+                # The executor records the sanitized cause. Stored run errors remain available.
+                pass
         summary = summarize_workflow_run(run, tasks_by_key=tasks_by_key)
         changed = bool(token and summary["observation_token"] != token)
         remaining = deadline - asyncio.get_running_loop().time()
@@ -18239,6 +18412,10 @@ async def get_canvas_workflow_run(
             return {"ok": True, "data": run}
         token = summary["observation_token"]
         await asyncio.sleep(min(2, remaining))
+        ctx, _username, _project_name, project_dir, _output_dir = await _resolve_freezone_project(
+            project, user, required_role="viewer",
+        )
+
 
 
 @router.patch(
@@ -18812,6 +18989,7 @@ async def create_canvas_confirmation(
         structural_types = {
             "create_node", "add_next_node", "create_edge", "delete_edges", "update_node_data",
             "move_nodes", "layout_nodes", "group_nodes", "select_nodes",
+            "duplicate_nodes", "ungroup_nodes", "reparent_nodes", "resize_node",
         }
         structural = [
             command for command in commands_in if command.get("type") in structural_types

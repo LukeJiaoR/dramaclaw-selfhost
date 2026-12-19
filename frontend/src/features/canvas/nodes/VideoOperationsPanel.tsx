@@ -3,7 +3,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -62,6 +61,7 @@ import { ReferenceTextChip } from "@/features/canvas/nodes/shared/ReferenceTextC
 import { ReferenceDetachButton } from "@/features/canvas/nodes/shared/ReferenceDetachButton";
 import { ReferencePickChip } from "@/features/canvas/nodes/shared/ReferencePickChip";
 import { ReferenceMentionButton } from "@/features/canvas/nodes/shared/ReferenceMentionButton";
+import { VideoAgentButton } from "@/features/canvas/nodes/shared/VideoAgentButton";
 import { focusReferenceNode } from "@/features/canvas/application/viewportReturnStore";
 import { selectNodeExclusively } from "@/features/canvas/application/nodeSelection";
 import { collectReferenceMaterials } from "@/features/canvas/application/referencePick";
@@ -80,7 +80,9 @@ import { PanelExpandButton } from "@/features/canvas/ui/PanelExpandButton";
 import { OperationPanelShell } from "@/features/canvas/ui/OperationPanelShell";
 import {
   CANVAS_NODE_INPUT_PLACEHOLDER_CLASS,
-  CANVAS_NODE_OPS_PANEL_CLASS,
+  MEDIA_INLINE_PROMPT_CLASS,
+  MEDIA_PANEL_CLASS,
+  MEDIA_PANEL_WIDTH,
 } from "@/features/canvas/ui/nodeFrameStyles";
 import {
   filterMediaModelParamsForMode,
@@ -123,6 +125,7 @@ import { useModelTaskAccess } from "@/lib/model-task-access";
 import { readUrl } from "@/lib/url-params";
 import { ProviderModelPicker } from "@/features/canvas/ui/ProviderModelPicker";
 import { type ModelOption } from "@/features/canvas/domain/modelOptions";
+import { GenerationTools } from "./shared/GenerationTools";
 import { writeLastVideoModel } from "@/features/canvas/domain/lastVideoModel";
 import { CreditCostPill } from "@/components/credits/credit-visual";
 import { useGenerationCreditCost } from "@/lib/queries/generation-credit-cost";
@@ -133,8 +136,6 @@ import {
   clampVideoDuration,
   DEFAULT_HEIGHT,
   OPERATIONS_PANEL_GAP,
-  OPERATIONS_PANEL_HEIGHT,
-  OPERATIONS_PANEL_OVERHANG,
   qualityToResolution,
   VIDEO_GENERATE_FEATURE_KEY,
   type ReferenceMediaItem,
@@ -314,10 +315,8 @@ export function VideoOperationsPanel({
     // 这个是「添加上游外部素材」(多选、收图片/视频/音频)。
     const externalAssetInputRef = useRef<HTMLInputElement>(null);
     const referenceFileInputRef = useRef<HTMLInputElement>(null);
-    const toolbarContentRef = useRef<HTMLDivElement>(null);
     const [isUploadingReferenceFile, setIsUploadingReferenceFile] = useState(false);
     const [referenceLinkDraft, setReferenceLinkDraft] = useState(data.referenceLink ?? "");
-    const [referencePanelWidth, setReferencePanelWidth] = useState<number | null>(null);
     const [isTranslatingPrompt, setIsTranslatingPrompt] = useState(false);
     const [isCharacterLibraryOpen, setIsCharacterLibraryOpen] = useState(false);
     // Local draft + composition guard so IME (中文输入法) candidates stop being
@@ -767,46 +766,12 @@ export function VideoOperationsPanel({
       }
     }, [id, isGenerating, isTranslatingPrompt, prompt, updateNodeData]);
 
-    // 收起态浮动面板固定基础尺寸；放大用居中弹窗（见下方 OperationPanelShell）。
-    const panelHeight = OPERATIONS_PANEL_HEIGHT;
-    const panelOverhang = OPERATIONS_PANEL_OVERHANG;
     const showReferenceDocumentControls =
       genMode === "allReference" &&
       (supportsReferenceFile ||
         supportsReferenceLink ||
         Boolean(data.referenceFileUrl) ||
         Boolean(referenceLinkDraft.trim()));
-    useLayoutEffect(() => {
-      if (!showReferenceDocumentControls) {
-        setReferencePanelWidth(null);
-        return;
-      }
-      // The same toolbar is portalled into a constrained modal while expanded.
-      // Measuring there overwrites the inline panel's natural width with the
-      // modal layout width; on collapse that stale value can shrink the panel
-      // to only a few controls. Re-measure after it is back under the node.
-      if (expanded) return;
-      const content = toolbarContentRef.current;
-      if (!content) return;
-      const updateWidth = () => {
-        const contentWidth = content.scrollWidth;
-        if (contentWidth <= 0) return;
-        // Include toolbar padding plus a small buffer for borders and fractional
-        // canvas scaling, otherwise an exact fit can still show a scrollbar.
-        // scrollWidth is intentional: offsetWidth reports the width imposed by
-        // the current panel and can feed a collapsed width back into itself.
-        const nextWidth = Math.ceil(contentWidth + 76);
-        setReferencePanelWidth((current) => current === nextWidth ? current : nextWidth);
-      };
-      updateWidth();
-      if (typeof ResizeObserver === "undefined") return;
-      const observer = new ResizeObserver(updateWidth);
-      observer.observe(content);
-      return () => observer.disconnect();
-    }, [expanded, showReferenceDocumentControls]);
-    const adaptivePanelWidth = referencePanelWidth == null
-      ? "min(1040px, calc(100vw - 48px))"
-      : `min(${referencePanelWidth}px, calc(100vw - 48px))`;
 
     return (
       <>
@@ -814,15 +779,10 @@ export function VideoOperationsPanel({
               sidePanel={historyPanel}
               expanded={expanded}
               onCollapse={() => onExpandedChange(false)}
-              inlineClassName={`nodrag absolute z-30 flex flex-col rounded-[var(--node-radius)] ${CANVAS_NODE_OPS_PANEL_CLASS}`}
+              inlineClassName={`z-30 ${MEDIA_PANEL_CLASS}`}
               inlineStyle={{
                 top: `calc(100% + ${OPERATIONS_PANEL_GAP + topOffset}px)`,
-                left: showReferenceDocumentControls
-                  ? `calc((100% - ${adaptivePanelWidth}) / 2)`
-                  : -panelOverhang,
-                right: showReferenceDocumentControls ? "auto" : -panelOverhang,
-                width: showReferenceDocumentControls ? adaptivePanelWidth : undefined,
-                height: panelHeight,
+                width: MEDIA_PANEL_WIDTH,
               }}
               modalStyle={{
                 width: `min(${OPERATIONS_PANEL_EXPANDED_WIDTH}px, 92vw)`,
@@ -835,14 +795,50 @@ export function VideoOperationsPanel({
                 className="absolute right-2 top-2 z-20"
               />
               <fieldset disabled={isGenerating} className="m-0 flex min-h-0 min-w-0 flex-1 flex-col border-0 p-0">
-              <div inert={isGenerating} aria-disabled={isGenerating} className="flex shrink-0 items-center overflow-x-auto px-3 pb-2 pr-10 pt-3">
-                <div ref={toolbarContentRef} className="flex w-max shrink-0 items-center">
-                <div className="flex shrink-0 items-center gap-2">
-                  <ReferencePickChip
-                    nodeId={id}
-                    nodeType={CANVAS_NODE_TYPES.video}
-                    onPickExternal={() => externalAssetInputRef.current?.click()}
-                  />
+              <div inert={isGenerating} aria-disabled={isGenerating} className="shrink-0">
+                <GenerationTools
+                  expanded={expanded}
+                  configured={Boolean(cameraMovementId)}
+                  primary={(
+                    <>
+                      <VideoAgentButton
+                        nodeId={id}
+                        onOpen={expanded ? () => onExpandedChange(false) : undefined}
+                      />
+                      <ReferencePickChip
+                        nodeId={id}
+                        nodeType={CANVAS_NODE_TYPES.video}
+                        onPickExternal={() => externalAssetInputRef.current?.click()}
+                      />
+                      <GenModeSelect
+                        value={genMode}
+                        modelId={
+                          selectedVideoModel?.apiModel ?? selectedVideoModel?.id ?? modelId
+                        }
+                        supportedModes={selectedVideoModel?.supportedModes}
+                        // HappyHorse 的可选模式由上游节点类型（含未填图的空节点）决定，
+                        // 其余模型仍按已解析素材 URL 计数。
+                        upstreamCounts={{
+                          ...(isHappyHorseModel ? upstreamTypeCounts : upstreamCounts),
+                          hasOtherReference: Boolean(data.referenceFileUrl || data.referenceLink?.trim()),
+                        }}
+                        restrictToMode={isExtendMode ? "allReference" : undefined}
+                        // 智能续写把模型 / 模式钉死时给出的统一理由，与下面模型选择器共用一句。
+                        restrictReason={t("node.videoOps.extendLockReason")}
+                        onChange={(nextMode) =>
+                          updateNodeData(id, {
+                            genMode: nextMode,
+                            modelParams: filterMediaModelParamsForMode(
+                              selectedVideoModel?.request?.parameters,
+                              data.modelParams,
+                              nextMode,
+                            ),
+                          })
+                        }
+                      />
+                    </>
+                  )}
+                >
                   <CameraMovementChip
                     templates={cameraTemplates}
                     isLoading={cameraTemplatesLoading}
@@ -854,41 +850,37 @@ export function VideoOperationsPanel({
                   <CharacterLibraryChip
                     onOpen={() => setIsCharacterLibraryOpen(true)}
                   />
-                </div>
-                <div className="ml-3 flex shrink-0 items-center gap-3">
-                  <GenModeSelect
-                    value={genMode}
-                    modelId={
-                      selectedVideoModel?.apiModel ?? selectedVideoModel?.id ?? modelId
-                    }
-                    supportedModes={selectedVideoModel?.supportedModes}
-                    // HappyHorse 的可选模式由上游节点类型（含未填图的空节点）决定，
-                    // 其余模型仍按已解析素材 URL 计数。
-                    upstreamCounts={{
-                      ...(isHappyHorseModel ? upstreamTypeCounts : upstreamCounts),
-                      hasOtherReference: Boolean(data.referenceFileUrl || data.referenceLink?.trim()),
-                    }}
-                    restrictToMode={isExtendMode ? "allReference" : undefined}
-                    // 智能续写把模型 / 模式钉死时给出的统一理由，与下面模型选择器共用一句。
-                    restrictReason={t("node.videoOps.extendLockReason")}
-                    onChange={(nextMode) =>
-                      updateNodeData(id, {
-                        genMode: nextMode,
-                        modelParams: filterMediaModelParamsForMode(
-                          selectedVideoModel?.request?.parameters,
-                          data.modelParams,
-                          nextMode,
-                        ),
-                      })
-                    }
-                  />
                   <NodeContextPromptPaletteButton
                     nodeId={id}
                     onInsert={insertContextPaletteEntry}
                   />
-                </div>
+                  <button
+                    type="button"
+                    title={t("node.videoOps.translateTitle")}
+                    disabled={
+                      isTranslatingPrompt ||
+                      isGenerating ||
+                      prompt.trim().length === 0
+                    }
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void handleTranslatePrompt();
+                    }}
+                    className={`${NODE_INLINE_ICON_BUTTON_CLASS} ${
+                      isTranslatingPrompt
+                        ? NODE_INLINE_ICON_BUTTON_ACTIVE_CLASS
+                        : ""
+                    }`}
+                  >
+                    {isTranslatingPrompt ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Languages className="h-4 w-4" />
+                    )}
+                  </button>
+                </GenerationTools>
                 {showReferenceDocumentControls && (
-                  <div className="ml-3 flex shrink-0 items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2 px-3 pt-1">
                     {(supportsReferenceFile || data.referenceFileUrl) && (
                       <>
                         <button
@@ -958,13 +950,12 @@ export function VideoOperationsPanel({
                     />
                   </div>
                 )}
-                </div>
               </div>
 
               {/* 引用素材单独占一行：顶排功能 chip 已经排满，素材再挤进去会顶掉输入区。 */}
               {(upstreamTextContents.length > 0 ||
                 (!isExtendMode && referenceMedia.length > 0)) && (
-                <div className="nowheel flex shrink-0 items-center gap-3 overflow-x-auto px-3 pb-2">
+                <div className="nowheel flex shrink-0 items-center gap-3 overflow-x-auto px-3 pt-2">
                   {upstreamTextContents.map((content) => (
                     <ReferenceTextChip
                       key={`upstream-text-${content.nodeId}`}
@@ -996,7 +987,7 @@ export function VideoOperationsPanel({
               {/* 智能续写的引用只有原片一个，挤在工具条尾巴上会被右边的
                   展开按钮推得老远；单独起一行贴左放，跟下面的提示词对齐成一列。 */}
               {isExtendMode && referenceMedia.length > 0 && (
-                <div className="flex shrink-0 items-center overflow-x-auto px-3 pb-2">
+                <div className="flex shrink-0 items-center overflow-x-auto px-3 pt-2">
                   <ReferenceMediaRow
                     items={referenceMediaCapInfo}
                     caps={referenceCaps}
@@ -1058,12 +1049,13 @@ export function VideoOperationsPanel({
                       ? t("node.videoOps.upstreamPlaceholder")
                       : t("node.videoNode.placeholder")
                 }
-                className={`nodrag nowheel min-h-0 w-full flex-1 overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent px-3 py-2 text-sm leading-6 text-text-dark outline-none ${CANVAS_NODE_INPUT_PLACEHOLDER_CLASS}`}
+                className={`nodrag nowheel ${expanded ? "min-h-0 flex-1" : MEDIA_INLINE_PROMPT_CLASS} w-full overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent px-3 py-2 text-sm leading-6 text-text-dark outline-none ${CANVAS_NODE_INPUT_PLACEHOLDER_CLASS}`}
               />
 
               <div inert={isGenerating} aria-disabled={isGenerating} className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <ProviderModelPicker
+                    className="min-w-0"
                     selectedModelId={modelId}
                     onChange={(nextModelId) => {
                       const nextModel = availableVideoModels.find(
@@ -1169,30 +1161,6 @@ export function VideoOperationsPanel({
                       updateNodeData(id, { count: nextCount })
                     }
                   />
-                  <button
-                    type="button"
-                    title={t("node.videoOps.translateTitle")}
-                    disabled={
-                      isTranslatingPrompt ||
-                      isGenerating ||
-                      prompt.trim().length === 0
-                    }
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void handleTranslatePrompt();
-                    }}
-                    className={`${NODE_INLINE_ICON_BUTTON_CLASS} ${
-                      isTranslatingPrompt
-                        ? NODE_INLINE_ICON_BUTTON_ACTIVE_CLASS
-                        : ""
-                    }`}
-                  >
-                    {isTranslatingPrompt ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Languages className="h-4 w-4" />
-                    )}
-                  </button>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <CreditCostPill

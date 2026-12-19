@@ -22,14 +22,13 @@ import { toast } from "sonner";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { useCanvasPickStore } from "@/stores/canvasPickStore";
 import { useUpstreamNodes } from "@/features/canvas/application/useUpstreamGraph";
-import { landVideoBreakdownResult } from "@/features/canvas/application/videoBreakdownLanding";
+import { startVideoBreakdown, videoBreakdownSource } from "@/features/canvas/application/videoBreakdown";
 import { BillingRuleNotConfiguredError } from "@/lib/api-errors";
 import { CreditCostPill } from "@/components/credits/credit-visual";
 import { useGenerationCreditCost } from "@/lib/queries/generation-credit-cost";
 import {
   CANVAS_NODE_TYPES,
   VIDEO_BREAKDOWN_DIMENSIONS,
-  isVideoNode,
   type VideoBreakdownDimension,
   type VideoBreakdownNodeData,
 } from "@/features/canvas/domain/canvasNodes";
@@ -48,19 +47,8 @@ import {
   isVideoFile,
   VIDEO_FILE_ACCEPT,
 } from "@/features/canvas/application/videoFileTypes";
-import {
-  submitFreezoneVideoBreakdown,
-  uploadFreezoneVideo,
-  type FreezoneVideoBreakdownResult,
-} from "@/api/ops";
-import { awaitTaskCompletion } from "@/api/tasks";
+import { uploadFreezoneVideo } from "@/api/ops";
 import { readUrl } from "@/lib/url-params";
-import {
-  publishNodeActionAccepted,
-  publishNodeActionError,
-  publishNodeActionSuccess,
-  subscribeNodeAction,
-} from "@/features/canvas/application/nodeActionResult";
 
 type VideoBreakdownNodeProps = NodeProps & {
   id: string;
@@ -108,16 +96,8 @@ export const VideoBreakdownNode = memo(
 
     // 上游连着的视频节点优先：那根边就是「素材从哪来」的事实来源，断开边就该退回
     // 空态。本地上传没有上游边，落在 data.sourceVideoUrl 上。
-    const upstreamVideo = useMemo(
-      () =>
-        upstreamNodes.find((node) => isVideoNode(node) && Boolean(node.data.videoUrl)) ??
-        null,
-      [upstreamNodes],
-    );
-    const videoUrl =
-      (upstreamVideo && isVideoNode(upstreamVideo)
-        ? upstreamVideo.data.videoUrl
-        : null) ?? data.sourceVideoUrl ?? null;
+    const upstreamVideo = videoBreakdownSource(upstreamNodes);
+    const videoUrl = upstreamVideo?.data.videoUrl ?? data.sourceVideoUrl ?? null;
     const sourceLabel =
       (upstreamVideo
         ? resolveNodeDisplayName(CANVAS_NODE_TYPES.video, upstreamVideo.data)
@@ -206,128 +186,17 @@ export const VideoBreakdownNode = memo(
       startPick({ requesterNodeId: id, kind: "video" });
     }, [id, startPick]);
 
-    // submitted 回调只给 agent 的节点动作用：拉片要跑几分钟，动作在任务提交成功
-    // 那一刻就回报「已开跑」，不等结果落地。
-    const handleStartBreakdown = useCallback(async (
-      options: {
-        dimensions?: VideoBreakdownDimension[];
-        onSubmitted?: () => void;
-        onSubmitError?: (error: unknown) => void;
-      } = {},
-    ) => {
-      if (!videoUrl || isBreakingDown) return;
+    const handleStartBreakdown = useCallback(async () => {
       const projectId = readUrl().project;
-      if (!projectId) {
-        console.error("[video-breakdown] no project in URL");
-        options.onSubmitError?.(new Error("no project in URL"));
-        return;
-      }
-      const runDimensions = options.dimensions ?? dimensions;
-
-      updateNodeData(id, {
-        isBreakingDown: true,
-        breakdownStartedAt: Date.now(),
-        breakdownError: null,
-        ...(options.dimensions ? { dimensions: options.dimensions } : {}),
-      });
-
-      let submitted = false;
+      if (!projectId) return;
       try {
-        const ref = await submitFreezoneVideoBreakdown(projectId, {
-          videoUrl,
-          dimensions: runDimensions,
-        });
-        submitted = true;
-        options.onSubmitted?.();
-        const taskKey =
-          typeof ref?.task_key === "string" ? ref.task_key : null;
-        // 端点正常走异步任务（返回 task_key）；同步返回结果时直接当结果用，
-        // 与视频解读那条链路保持一致。
-        const result = taskKey
-          ? ((((
-              await awaitTaskCompletion(taskKey, projectId, {
-                taskType: ref.task_type,
-              })
-            ).result ?? {}) as unknown) as FreezoneVideoBreakdownResult)
-          : (ref as unknown as FreezoneVideoBreakdownResult);
-
-        const outcome = landVideoBreakdownResult({
-          nodeId: id,
-          result,
-          labels: {
-            storyboardFallbackLabel: (index) =>
-              t("videoBreakdown.groups.storyboard", {
-                index: String(index).padStart(2, "0"),
-              }),
-            motionFallbackLabel: t("videoBreakdown.groups.motion"),
-            musicFallbackLabel: t("videoBreakdown.groups.music"),
-          },
-        });
-
-        if (outcome === "node-gone") {
-          // 拉片要跑几分钟，等结果期间用户把节点删掉很正常。静默收工 —— 既没有
-          // 节点可写，也不该把用户自己的删除说成「零产出」。
-          return;
-        }
-
-        if (outcome === "empty") {
-          // 任务成功但三个维度一个产出都没有（例如全维度关掉、或源视频无音轨且
-          // 抽帧全失败）——不能静默，否则用户看不到任何反馈。
-          updateNodeData(id, {
-            isBreakingDown: false,
-            breakdownError: t("videoBreakdown.emptyResult"),
-          });
-          toast.error(t("videoBreakdown.emptyResult"));
-          return;
-        }
-
-        updateNodeData(id, { isBreakingDown: false, breakdownError: null });
+        const { completion } = startVideoBreakdown(id, { projectId, translate: t });
+        const message = await completion;
+        if (message) toast.error(message);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error("[video-breakdown] failed", error);
-        if (!submitted) options.onSubmitError?.(error);
-        updateNodeData(id, { isBreakingDown: false, breakdownError: message });
-        toast.error(t("videoBreakdown.failed"));
+        toast.error(error instanceof Error ? error.message : String(error));
       }
-    }, [
-      dimensions,
-      id,
-      isBreakingDown,
-      t,
-      updateNodeData,
-      videoUrl,
-    ]);
-
-    useEffect(
-      () => subscribeNodeAction(({ nodeId, action, requestId, parameters }) => {
-        if (nodeId !== id || action !== "start_video_breakdown") return;
-        publishNodeActionAccepted(requestId, id, action);
-        if (!videoUrl) {
-          publishNodeActionError(requestId, id, action, t("videoBreakdown.emptyHint"));
-          return;
-        }
-        if (isBreakingDown) {
-          publishNodeActionError(requestId, id, action, t("videoBreakdown.running"));
-          return;
-        }
-        if (breakdownBillingRuleMissing) {
-          publishNodeActionError(requestId, id, action, t("common.billingRuleNotConfiguredShort"));
-          return;
-        }
-        const requested = Array.isArray(parameters?.dimensions)
-          ? VIDEO_BREAKDOWN_DIMENSIONS.filter((dimension) =>
-              (parameters.dimensions as unknown[]).includes(dimension),
-            )
-          : [];
-        void handleStartBreakdown({
-          ...(requested.length > 0 ? { dimensions: requested } : {}),
-          onSubmitted: () =>
-            publishNodeActionSuccess(requestId, id, action, { started: true }),
-          onSubmitError: (error) => publishNodeActionError(requestId, id, action, error),
-        });
-      }),
-      [breakdownBillingRuleMissing, handleStartBreakdown, id, isBreakingDown, t, videoUrl],
-    );
+    }, [id, t]);
 
     return (
       <div

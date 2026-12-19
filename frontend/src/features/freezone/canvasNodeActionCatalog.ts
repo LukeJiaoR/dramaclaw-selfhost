@@ -27,6 +27,7 @@ import { isCommitCandidateData } from "@/features/freezone/commit/commitEligibil
 import { resolveInputsForSkill } from "@/features/freezone/context/skillNodeInputs";
 import type { SkillDefinition, SkillInputRole } from "@/features/freezone/context/skillRoles";
 import { nodeAgentSceneDigest } from "@/features/previz/agentScenePlanning";
+import { nodeShotTable } from "@/features/canvas/domain/shotTable";
 import { agentSceneCatalog } from "@/features/previz/domain/agentEdit";
 import { STANDARD_TIME_OF_DAY_OPTIONS } from "@/features/canvas/domain/timeOfDay";
 
@@ -969,15 +970,29 @@ function editableSchemaForNode(node: CanvasNode, defaults: NodeDataDefaults = de
         },
       };
     case CANVAS_NODE_TYPES.script:
+    case CANVAS_NODE_TYPES.videoStory: {
+      const table = nodeShotTable(node);
       return {
         displayName: { type: "string", label: "显示名称" },
-        prompt: {
-          type: "string",
-          label: "生成提示词",
-          description: "故事脚本生成节点的主要输入；普通自由格式文本请使用 textAnnotationNode.content。",
-        },
-        content: { type: "string", label: "内容" },
+        ...(node.type === CANVAS_NODE_TYPES.script ? {
+          prompt: {
+            type: "string",
+            label: "生成提示词",
+            description: "故事脚本生成节点的主要输入；普通自由格式文本请使用 textAnnotationNode.content。",
+          },
+          content: { type: "string", label: "内容" },
+        } : {}),
+        ...(table && !table.running ? {
+          shotEdits: {
+            type: "object",
+            label: "镜头修改",
+            description: "Read the current rows with freezone_get_node_detail(source_text_offset=0). " +
+              "Use {rows:[{row:1,data:{...}}]} with the returned 1-based row positions. " +
+              `Send only changed fields. Editable fields: ${table.fields.join(", ")}.`,
+          },
+        } : {}),
       };
+    }
     case CANVAS_NODE_TYPES.videoCompose:
       return {
         displayName: { type: "string", label: "显示名称" },
@@ -1612,7 +1627,7 @@ function addMediaActions(
       action: "run_video_analyze_story",
       execution: "frontend_node",
       command_type: "run_node_action",
-      description: "Analyze this video story structure and create a downstream video story node, matching the toolbar analyze action.",
+      description: "Submit story structure analysis of this video and create a connected video story node. The receipt reports task submission; shot rows are written to that node when analysis finishes.",
       parameters: { node_id: node.id },
     });
     actions.push({

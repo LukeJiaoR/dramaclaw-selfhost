@@ -6,6 +6,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import { execSync } from "node:child_process";
+import { rm } from "node:fs/promises";
 import path from "path";
 
 // YYMMDD build-date prefix (UTC), e.g. "260420-". Prepended to every
@@ -77,6 +78,14 @@ export default defineConfig(({ mode }) => {
       react(),
       tailwindcss(),
       {
+        // Asset-authoring checkouts can still hydrate public/piko with --all.
+        name: "exclude-piko-from-dist",
+        apply: "build",
+        async writeBundle({ dir }) {
+          if (dir) await rm(path.join(dir, "piko"), { recursive: true, force: true });
+        },
+      },
+      {
         // Emit a tiny manifest the running app polls to detect deploys. The
         // buildId written here is the SAME compile-time constant baked into the
         // bundle via `define` below, so the running code can compare its own
@@ -140,6 +149,7 @@ export default defineConfig(({ mode }) => {
     server: {
       host: true,
       port: 5173,
+      strictPort: true,
       proxy: {
         "^/assets/org-brand(?:/|$)": {
           target: apiTarget,
@@ -155,6 +165,10 @@ export default defineConfig(({ mode }) => {
               delete proxyResponse.headers.location;
             });
           },
+        },
+        "/mcp": {
+          target: apiTarget,
+          changeOrigin: true,
         },
         "/api/v1": {
           target: apiTarget,

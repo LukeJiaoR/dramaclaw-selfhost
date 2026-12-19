@@ -9,6 +9,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import {
   AlertTriangle,
+  ChevronDown,
   ExternalLink,
   History,
   ImageIcon,
@@ -2407,6 +2408,7 @@ function IdentitiesGridSection({
   const [newAgeGroup, setNewAgeGroup] = useState("");
   const [newAppearance, setNewAppearance] = useState("");
   const [addIdentityOpen, setAddIdentityOpen] = useState(false);
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     setNewName("");
@@ -2414,6 +2416,13 @@ function IdentitiesGridSection({
     setNewAppearance("");
     setAddIdentityOpen(false);
   }, [character.name]);
+
+  // Deep links into an identity should reveal the section automatically. The
+  // default collapsed state keeps the character editor focused on the profile
+  // and portrait fields until the user asks for identity details.
+  useEffect(() => {
+    if (deepLink.type === "identity") setOpen(true);
+  }, [deepLink.type]);
 
   const ageLabelKey = labelKeyFor(AGE_GROUP_OPTIONS, character.age_group);
   const ageLabel = ageLabelKey ? t(ageLabelKey) : "";
@@ -2449,7 +2458,19 @@ function IdentitiesGridSection({
   return (
     <section className="rounded-[10px] border border-white/[0.06] bg-white/[0.006] p-5">
       <div className="mb-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          aria-expanded={open}
+          className="flex min-w-0 items-center gap-2 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronDown
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform",
+              !open && "-rotate-90",
+            )}
+            aria-hidden="true"
+          />
           <Shirt className="size-4 text-muted-foreground/80" />
           <h3 className="text-sm font-semibold text-foreground">
             {t("characters.identities.title")}
@@ -2457,21 +2478,19 @@ function IdentitiesGridSection({
           <span className="rounded-[6px] bg-white/[0.04] px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
             {identities.length}
           </span>
-        </div>
-        {identities.length > 0 && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setAddIdentityOpen(true)}
-            className="h-8 gap-1 rounded-[8px] border-white/10 bg-transparent px-3 text-xs font-normal shadow-none hover:bg-white/[0.04] dark:bg-transparent"
-          >
-            <Plus className="size-3.5" />
-            {t("characters.identities.addNew")}
-          </Button>
-        )}
+        </button>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => setAddIdentityOpen(true)}
+          className="h-8 gap-1 rounded-[8px] border-white/10 bg-transparent px-3 text-xs font-normal shadow-none hover:bg-white/[0.04] dark:bg-transparent"
+        >
+          <Plus className="size-3.5" />
+          {t("characters.identities.addNew")}
+        </Button>
       </div>
 
-      {identities.length === 0 ? (
+      {open && (identities.length === 0 ? (
         <button
           type="button"
           onClick={() => setAddIdentityOpen(true)}
@@ -2499,7 +2518,7 @@ function IdentitiesGridSection({
             </div>
           ))}
         </div>
-      )}
+      ))}
 
       <Dialog open={addIdentityOpen} onOpenChange={handleDialogOpenChange}>
         <DialogContent
@@ -2660,13 +2679,15 @@ function DetailPanel({
         className="@container flex-1 space-y-3 overflow-y-auto p-4"
       >
         <section className="rounded-[10px] border border-white/[0.06] bg-white/[0.018] p-4">
-          <CharacterHeaderRow
-            character={character}
-            project={project}
-            detailsScope={detailsScope}
-            mainCopy={mainCopy}
-            onDeleted={onDeleted}
-          />
+          <div className="sticky top-0 z-20 -mx-4 -mt-4 border-b border-white/[0.06] bg-background/95 px-4 pb-3 pt-4 backdrop-blur-md">
+            <CharacterHeaderRow
+              character={character}
+              project={project}
+              detailsScope={detailsScope}
+              mainCopy={mainCopy}
+              onDeleted={onDeleted}
+            />
+          </div>
           <div className="mt-5 grid grid-cols-1 gap-5 @[900px]:grid-cols-[180px_minmax(0,1fr)]">
             <div className="w-full max-w-[180px] @[900px]:max-w-none">
               <PortraitBlock

@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from novelvideo import config as app_config
 from novelvideo.chat.codex_app_server import restart_shared_codex_runtime_when_idle
@@ -44,6 +44,8 @@ from novelvideo.model_gateway_settings import (
     set_model_gateway_mode,
     set_custom_llm_mode,
 )
+from novelvideo.model_providers import config as providers
+from novelvideo.model_providers import discovery
 from novelvideo.official_media_catalog_remote import (
     check_official_media_catalog_update,
 )
@@ -170,7 +172,7 @@ def _comfyui_media_model_config(
     return current
 
 
-def require_ce_gateway_management() -> None:
+def _require_local_settings() -> None:
     """Reject CE-local gateway mutations from an EE-composed process."""
     try:
         require_legacy_local_service_operation()
@@ -178,6 +180,10 @@ def require_ce_gateway_management() -> None:
         raise PermissionError(exc.code) from None
     if not is_ce_effective():
         raise ServiceControlEgressDenied()
+
+
+def require_ce_gateway_management() -> None:
+    _require_local_settings()
     require_provisioner_enabled()
 
 
@@ -426,7 +432,7 @@ def _build_media_model_channel_specs(
                 "seedream-"
             ):
                 media_type = "image"
-            elif model in {"index-tts-2", "LingShan-MU-11"}:
+            elif model in {"seed-audio-1.0", "index-tts-2", "LingShan-MU-11"}:
                 media_type = "audio"
             else:
                 media_type = "video"
@@ -519,30 +525,10 @@ def _media_relay_status() -> dict[str, Any]:
     )
 
 
-def _provisioner_status() -> dict[str, Any]:
-    if is_ce_effective():
-        return build_provisioner_status()
-    return {
-        "enabled": False,
-        "adminBaseUrl": "",
-        "dbConfigured": False,
-        "database": {
-            "configured": False,
-            "available": False,
-            "source": "unavailable",
-        },
-        "adminUsername": "",
-        "relayTokenName": "",
-        "providers": {},
-        "providerChannels": [],
-        "mediaModels": {},
-        "embeddingModel": {},
-        "relayBaseUrl": "",
-    }
-
-
 @router.get("/config")
 async def get_model_gateway_config() -> dict[str, Any]:
+    if not is_ce_effective():
+        raise HTTPException(status_code=404, detail="Not Found")
     return {
         "ok": True,
         "data": {
@@ -550,7 +536,7 @@ async def get_model_gateway_config() -> dict[str, Any]:
                 official_base_url=app_config.OFFICIAL_NEWAPI_BASE_URL,
                 official_api_key=app_config.NEWAPI_API_KEY,
             ),
-            "provisioner": _provisioner_status(),
+            "provisioner": build_provisioner_status(),
             "mediaRelay": _media_relay_status(),
         },
     }
@@ -559,6 +545,47 @@ async def get_model_gateway_config() -> dict[str, Any]:
 def _require_ce_media_catalog_management() -> None:
     if not is_ce_effective():
         raise PermissionError("official media catalog management is only available in CE")
+
+
+@router.post("/builtin/config")
+async def save_builtin_config(body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        _require_local_settings()
+        saved = providers.save_config(providers.ProviderConfig.model_validate(body))
+    except PermissionError as exc:
+        raise _permission_error(exc) from exc
+    except providers.StaleSettings as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValidationError:
+        # ValidationError includes the input, potentially including API keys.
+        raise HTTPException(400, "Check provider URLs, protocols and model assignments.") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    runtime = _refresh_runtime_after_gateway_write()
+    return {"ok": True, "data": saved.public(), "runtime": runtime}
+
+
+@router.post("/builtin/test")
+async def test_builtin_provider(body: dict[str, Any]) -> dict[str, Any]:
+    try:
+        _require_local_settings()
+        provider = providers.Provider.model_validate(body.get("provider"))
+        stored = providers.from_settings(get_model_gateway_settings()).by_id()
+        provider = provider.with_saved_key(stored.get(provider.id))
+        if body.get("agentModel"):
+            target = providers.Target(provider, str(body["agentModel"]).strip())
+            await asyncio.wait_for(discovery.test_agent(target), timeout=45)
+            return {"ok": True, "data": {"agent": True}}
+        models = await discovery.discover(provider)
+        return {"ok": True, "data": {"models": models}}
+    except PermissionError as exc:
+        raise _permission_error(exc) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(502, f"Provider returned HTTP {exc.response.status_code}.") from None
+    except (httpx.HTTPError, TimeoutError):
+        raise HTTPException(502, "Unable to connect. Check the provider URL.") from None
+    except (ValidationError, ValueError):
+        raise HTTPException(400, "Check endpoint, API key and protocol support.") from None
 
 
 @router.get("/official/media-catalog")
@@ -597,7 +624,7 @@ async def check_official_media_catalog() -> dict[str, Any]:
 @router.post("/official/enable")
 async def enable_official_gateway() -> dict[str, Any]:
     try:
-        require_ce_gateway_management()
+        _require_local_settings()
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     status = build_model_gateway_status(
@@ -624,7 +651,7 @@ async def enable_official_gateway() -> dict[str, Any]:
 @router.post("/custom/enable")
 async def enable_custom_gateway() -> dict[str, Any]:
     try:
-        require_ce_gateway_management()
+        _require_local_settings()
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     status = build_model_gateway_status(
@@ -650,7 +677,7 @@ async def enable_custom_gateway() -> dict[str, Any]:
 @router.post("/hybrid/enable")
 async def enable_hybrid_gateway() -> dict[str, Any]:
     try:
-        require_ce_gateway_management()
+        _require_local_settings()
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     status = build_model_gateway_status(
@@ -677,7 +704,7 @@ async def enable_hybrid_gateway() -> dict[str, Any]:
 @router.post("/official/config")
 async def save_official_gateway_config(body: OfficialGatewayBody) -> dict[str, Any]:
     try:
-        require_ce_gateway_management()
+        _require_local_settings()
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     api_key = normalize_api_key(body.new_api_api_key)
@@ -699,7 +726,7 @@ async def save_official_gateway_config(body: OfficialGatewayBody) -> dict[str, A
 async def save_agent_gateway_config(body: AgentLlmConfigBody) -> dict[str, Any]:
     """Save the CE Agent route independently from media gateway selection."""
     try:
-        require_ce_gateway_management()
+        _require_local_settings()
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     if body.mode not in {AGENT_LLM_MODE_INHERIT, AGENT_LLM_MODE_THIRD_PARTY}:
@@ -849,7 +876,7 @@ async def save_custom_llm_routing_mode(body: CustomLlmModeBody) -> dict[str, Any
 @router.post("/media-relay/config")
 async def save_media_relay_settings(body: MediaRelayConfigBody) -> dict[str, Any]:
     try:
-        require_ce_gateway_management()
+        _require_local_settings()
     except PermissionError as exc:
         raise _permission_error(exc) from exc
     provider = body.provider.strip().lower()

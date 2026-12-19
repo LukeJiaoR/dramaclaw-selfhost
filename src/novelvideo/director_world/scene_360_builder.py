@@ -1036,6 +1036,11 @@ async def run(args: argparse.Namespace) -> int:
     manifest_path = output_dir / "scene_360_manifest.json"
     prompt_path.write_text(prompt, encoding="utf-8")
 
+    from novelvideo.model_providers.config import image_config
+
+    direct = image_config(args.model or "") if os.environ.get("ST_ORG_EGRESS_MODE") != "1" else None
+    if direct:
+        provider = "openai"
     if provider in {"huimeng", "huimengi"}:
         api_key = os.environ.get("HUIMENGI_API_KEY")
         if not api_key:
@@ -1075,6 +1080,8 @@ async def run(args: argparse.Namespace) -> int:
             if provider == "provider_hub"
             else os.environ.get("OPENAI_API_KEY")
         )
+        if direct:
+            api_key = direct["api_key"]
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY is missing")
         model = (
@@ -1083,6 +1090,8 @@ async def run(args: argparse.Namespace) -> int:
             or os.environ.get("OPENAI_IMAGE_MODEL")
             or OPENAI_IMAGE_MODEL
         )
+        if direct:
+            model = direct["model"]
         image_bytes, _text, error = await _call_openai_image_api(
             api_key=api_key,
             model=model,
@@ -1094,7 +1103,9 @@ async def run(args: argparse.Namespace) -> int:
                 "quality": args.quality,
                 "output_format": "png",
             },
-            base_url=PROVIDER_HUB_BASE_URL if provider == "provider_hub" else None,
+            base_url=direct["base_url"] if direct else (
+                PROVIDER_HUB_BASE_URL if provider == "provider_hub" else None
+            ),
         )
     elif provider == "newapi":
         api_key, base_url = _resolve_newapi_credentials()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import tempfile
 import time
 from contextlib import contextmanager
@@ -39,8 +40,8 @@ from novelvideo.project_config import (
     load_narrator_reference_audio_from_state_dir,
 )
 from novelvideo.seedance2_i2v.voice_clone import (
-    build_reference_audio_url,
     file_sha256,
+    generate_reference_speech,
     narration_style_prompt,
     resolve_character_voice,
     resolve_narrator_source,
@@ -168,6 +169,41 @@ def _utc_now() -> str:
 
 def _safe_voice_name(value: str) -> str:
     return re.sub(r"[\x00-\x1f]", "", str(value or "").strip())[:80] or "未命名音色"
+
+
+class DuplicateVoiceNameError(ValueError):
+    """同一账号下「我的音色」名称必须唯一。"""
+
+    def __init__(self, name: str):
+        super().__init__(f"已有同名音色「{name}」，请换一个名称")
+        self.name = name
+
+
+def _voice_name_key(value: str) -> str:
+    return _safe_voice_name(value).casefold()
+
+
+def _taken_voice_names(records: list[dict]) -> set[str]:
+    return {
+        _voice_name_key(str(record.get("name") or record.get("label") or ""))
+        for record in records
+    }
+
+
+def user_audio_voice_name_taken(username: str, name: str) -> bool:
+    return _voice_name_key(name) in _taken_voice_names(
+        _load_user_voice_records(username)
+    )
+
+
+def _unique_voice_name(name: str, taken: set[str]) -> str:
+    """重名时自动加序号：「可莉」→「可莉 (2)」→「可莉 (3)」。"""
+    base = _safe_voice_name(name)
+    candidate, index = base, 2
+    while _voice_name_key(candidate) in taken:
+        candidate = f"{base[:74]} ({index})"
+        index += 1
+    return candidate
 
 
 def _safe_extension(filename: str | None) -> str:
@@ -325,12 +361,25 @@ def create_user_audio_voice(
     content: bytes,
     mime_type: str = "",
     save_identity: dict[str, str] | None = None,
+    auto_rename: bool = False,
 ) -> dict:
+    """写入账号级音色。
+
+    名称在账号锁内校验：`auto_rename=True`（上传克隆，名字取自文件名、用户没机会改）
+    时重名自动加序号；否则重名抛 `DuplicateVoiceNameError`（手动保存，提示用户改名）。
+    选名与写入同在一把锁里，并发同名上传不会互相撞名。
+    """
     if not content:
         raise ValueError("voice audio file is empty")
     extension = _safe_extension(filename)
     with _user_audio_voice_lock(username):
         records = _load_user_voice_records(username, strict=True)
+        taken = _taken_voice_names(records)
+        safe_name = _safe_voice_name(name)
+        if auto_rename:
+            safe_name = _unique_voice_name(safe_name, taken)
+        elif _voice_name_key(safe_name) in taken:
+            raise DuplicateVoiceNameError(safe_name)
         voice_id = f"fv_{uuid.uuid4().hex[:16]}"
         rel_path = f"_account/freezone/audio/voices/{voice_id}/reference{extension}"
         abs_path = Path(OUTPUT_DIR) / username / rel_path
@@ -338,7 +387,7 @@ def create_user_audio_voice(
         now = _utc_now()
         record = {
             "voice_id": voice_id,
-            "name": _safe_voice_name(name),
+            "name": safe_name,
             "path": rel_path,
             "sha256": file_sha256(abs_path),
             "duration_ms": _duration_ms(abs_path),
@@ -352,6 +401,28 @@ def create_user_audio_voice(
         records.append(record)
         _write_user_voice_records(username, records)
         return public_user_voice_payload(username, record)
+
+
+def delete_user_audio_voice(username: str, voice_id: str) -> bool:
+    """删除账号级音色：先从索引摘掉，再删它自己的音频目录。
+
+    返回 False 表示没有这个音色。引用它的节点之后会按「音色缺失」处理，需要重新选择。
+    """
+    target = str(voice_id or "").strip()
+    if not target:
+        return False
+    with _user_audio_voice_lock(username):
+        records = _load_user_voice_records(username, strict=True)
+        remaining = [r for r in records if str(r.get("voice_id") or "") != target]
+        if len(remaining) == len(records):
+            return False
+        _write_user_voice_records(username, remaining)
+    voices_root = user_audio_voices_dir(username).resolve()
+    voice_dir = (voices_root / target).resolve()
+    # voice_id 来自请求，只删音色库目录下、恰好以它命名的那一层。
+    if voice_dir.parent == voices_root and voice_dir.is_dir():
+        shutil.rmtree(voice_dir, ignore_errors=True)
+    return True
 
 
 def resolve_user_audio_voice(
@@ -664,6 +735,7 @@ async def generate_freezone_audio_speech(
     emotion_prompt: str = "",
     voice_ref: dict | None = None,
     speech_mode: str = "clone",
+    clone_model: str | None = None,
     preset_model: str = DEFAULT_PRESET_TTS_MODEL,
     preset_voice: str = "Serena",
     projection: Any = None,
@@ -690,7 +762,18 @@ async def generate_freezone_audio_speech(
         if not model_name or model_name in LEGACY_PRESET_TTS_MODELS:
             model_name = DEFAULT_PRESET_TTS_MODEL
         voice_name = str(preset_voice or "Serena").strip() or "Serena"
-        if model_name == DEFAULT_PRESET_TTS_MODEL:
+        from novelvideo.model_providers.config import resolve
+
+        direct = None
+        if egress_context is None or (
+            type(egress_context) is TrustedEgressContext and egress_context.credential.source == "local"
+        ):
+            direct = resolve("tts", requested=model_name)
+        if direct:
+            model_name = direct.model
+            if voice_name == "Serena":
+                voice_name = "mimo_default" if direct.provider.protocol == "mimo_chat_audio" else "alloy"
+        if not direct and model_name == DEFAULT_PRESET_TTS_MODEL:
             await _write_edge_tts_speech(
                 output_path=output_path,
                 input_text=clean_text,
@@ -734,23 +817,30 @@ async def generate_freezone_audio_speech(
         projection=projection,
     )
 
-    if egress_context is None:
+    # A validated catalog choice always routes through the configured gateway.
+    # Old queued jobs without a snapshot retain their original IndexTTS2 path.
+    if clone_model:
+        generator = IndexTTS2FalClient(
+            provider="newapi", model=clone_model, egress_context=egress_context
+        )
+    elif egress_context is None:
         generator = IndexTTS2FalClient()
     else:
         generator = IndexTTS2FalClient(
             provider="newapi",
             egress_context=egress_context,
         )
-    result = await generator.generate(
+    result = await generate_reference_speech(
+        generator,
         prompt=clean_text,
-        audio_url=build_reference_audio_url(selected_voice.audio_path),
+        reference_path=selected_voice.audio_path,
         output_path=output_path,
         emotion_prompt=str(emotion_prompt or "").strip()
         or narration_style_prompt(narration_style),
     )
     if not result.success:
         raise with_upstream_status(
-            RuntimeError(result.error or "IndexTTS2 generation failed"),
+            RuntimeError(result.error or "Reference speech generation failed"),
             result,
         )
 
@@ -761,7 +851,7 @@ async def generate_freezone_audio_speech(
         audio_path=output_path,
         duration_ms=duration_ms,
         mime_type="audio/mpeg",
-        model=INDEXTTS2_RECORD_MODEL,
+        model=clone_model or INDEXTTS2_RECORD_MODEL,
         voice_source=selected_voice.source,
         voice_sha256=selected_voice.sha256,
     )
@@ -844,6 +934,10 @@ async def _write_newapi_audio_speech(
 
     import httpx
 
+    from novelvideo.model_providers.audio import request_speech
+    from novelvideo.model_providers.config import resolve
+
+    direct = None
     lease = None
     if egress_context is not None and type(egress_context) is not TrustedEgressContext:
         raise RuntimeError("ORG_EGRESS_DENIED")
@@ -877,7 +971,10 @@ async def _write_newapi_audio_speech(
     else:
         from novelvideo.config import get_newapi_runtime_credentials
 
-        key, resolved_base_url = get_newapi_runtime_credentials(
+        if api_key is None and base_url is None:
+            capability = "music" if "music_length_ms" in (metadata or {}) else "tts"
+            direct = resolve(capability, requested=model)
+        key, resolved_base_url = direct.credentials if direct else get_newapi_runtime_credentials(
             api_key_override=api_key,
             base_url_override=base_url,
         )
@@ -913,7 +1010,7 @@ async def _write_newapi_audio_speech(
             max_attempts = 1 if lease is not None else 3
             for attempt in range(max_attempts):
                 try:
-                    response = await client.post(
+                    response = await request_speech(client, direct, body) if direct else await client.post(
                         endpoint,
                         headers={
                             "Authorization": f"Bearer {key}",

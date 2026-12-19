@@ -12,15 +12,28 @@ export function isReferenceDimmedEdge(edge: CanvasEdge): boolean {
   );
 }
 
+const NO_DIMMED_TARGETS: ReadonlySet<string> = new Set();
+
+/** The edge presentation depends on clip membership and selection, not geometry. */
+export function storyReferenceDimmedTargets(nodes: readonly CanvasNode[]): ReadonlySet<string> {
+  const groups = new Set<string>();
+  for (const node of nodes) if (isStoryGroupNode(node)) groups.add(node.id);
+  if (groups.size === 0) return NO_DIMMED_TARGETS;
+  const dimmedTargets = new Set<string>();
+  for (const node of nodes) {
+    if (!node.selected && node.type === CANVAS_NODE_TYPES.video && node.parentId && groups.has(node.parentId)) {
+      dimmedTargets.add(node.id);
+    }
+  }
+  return dimmedTargets;
+}
+
 /** 仅派生渲染状态（dimmed／hidden 标记），不修改真实连线或持久化引用关系。 */
 export function storyReferenceVisibleEdges(
-  nodes: CanvasNode[],
+  dimmedTargets: ReadonlySet<string>,
   edges: CanvasEdge[],
   hideAll = false,
 ): CanvasEdge[] {
-  const groups = new Set(nodes.filter(isStoryGroupNode).map((node) => node.id));
-  const clips = new Set(nodes.filter((node) => node.type === CANVAS_NODE_TYPES.video && node.parentId && groups.has(node.parentId)).map((node) => node.id));
-  const selected = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
   let changed = false;
   const rendered = edges.map((edge) => {
     // 本来就隐藏的边（全局折叠等）不参与派生，也不被强行显示。
@@ -32,10 +45,9 @@ export function storyReferenceVisibleEdges(
     // Shared character/scene assets often feed many story clips. Expanding every use when the
     // asset itself is selected creates a fan of duplicate-looking lines, so unselected
     // references stay visible but dimmed; the selected target clip reveals them normally.
-    const storyReference = clips.has(edge.target)
+    const dimmed = dimmedTargets.has(edge.target)
       && edge.type !== STORY_CHOICE_EDGE_TYPE
       && !isExecutionDependencyEdge(edge);
-    const dimmed = storyReference && !selected.has(edge.target);
     if (dimmed === isReferenceDimmedEdge(edge)) return edge;
     changed = true;
     return { ...edge, data: { ...edge.data, referenceDimmed: dimmed } };

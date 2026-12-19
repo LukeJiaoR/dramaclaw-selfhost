@@ -9,6 +9,7 @@ import { createServerTranslate } from '@/features/canvas/server/i18n';
 import { normalizeCanvasChatCommandEnvelopesForValidation, validateCanvasChatCommandEnvelopes } from '@/features/canvas/serverEntry';
 import { structuralEnvelopes } from './structuralEnvelopes';
 import { envelope, initialCanvas, deterministicIds } from './parityFixtures';
+import { nodeAgentSceneDigest } from '@/features/previz/agentScenePlanning';
 
 const env = () => ({ locale: 'en', catalogs: {}, ids: deterministicIds(), now: () => 1730000000000 });
 
@@ -33,6 +34,22 @@ describe('server applyCommands', () => {
     expect(canvas).toEqual(before);
   });
 
+  it('lands a previz sceneEdit into node data', async () => {
+    const canvas = { nodes: [{ id: 'pv', type: 'previzNode', position: { x: 0, y: 0 }, data: { scene: null } }], edges: [] } as never;
+    const add = (name: string) => ({ type: 'update_node_data' as const, node_id: 'pv', data: {
+      sceneEdit: { add: [{ kind: 'prop', shape: 'cube', name, position: [2, 0, 0] }] },
+    } as Record<string, unknown> });
+    // 同一批里的第二条要在第一条落地后的场景上继续改。
+    const result = await applyCommands(canvas, envelope([add('Wall'), add('Door')]), env());
+    expect(result.status).toBe('applied');
+    expect(result.receipt.errors).toEqual([]);
+    const data = result.canvas.nodes.find(n => n.id === 'pv')?.data as Record<string, unknown>;
+    expect(data).not.toHaveProperty('sceneEdit');
+    expect(data.summary).toMatchObject({ objectCount: 2 });
+    expect(nodeAgentSceneDigest('pv', data)?.objects.map(o => o.name)).toEqual(['Wall', 'Door']);
+    expect(result.changes.updated_node_ids).toEqual(['pv']);
+  });
+
   it('defers an entire batch containing a host command', async () => {
     const result = await applyCommands(initialCanvas(), envelope([
       { type: 'clear_canvas' }, { type: 'run_workflow', scope: 'canvas' },
@@ -42,6 +59,16 @@ describe('server applyCommands', () => {
     expect(result.canvas.nodes.map(n => n.id)).toEqual(['source', 'generated', 'spare']);
     expect(Object.values(result.changes).every(ids => ids.length === 0)).toBe(true);
     expect(result.receipt.applied).toBe(false);
+  });
+
+  it('reports view controls as waiting for an open canvas', async () => {
+    const result = await applyCommands(initialCanvas(), envelope([{ type: 'canvas_control', action: 'fit_view' }]), env());
+    expect(result.status).toBe('host_required');
+    expect(result.receipt).toMatchObject({
+      applied: false, canvas_apply_status: 'pending',
+      agent_hint: 'This command requires the open canvas before it can be applied.',
+    });
+    expect(result.receipt.background_execution_status).toBeUndefined();
   });
 
   it('returns the same validation messages and failed result shape as the browser', async () => {
@@ -105,6 +132,25 @@ describe('server applyCommands', () => {
     expect(result.status).toBe('applied');
     expect(result.changes.created_node_ids).toHaveLength(1);
     expect(result.canvas.nodes.find(node => node.id === result.changes.created_node_ids[0])?.data.imageUrl).toBe('data:image/png;base64,AAAA');
+  });
+
+  it('rejects a shot edit batch that would overwrite generated media', async () => {
+    const rows = [{ shotNumber: "S01", shotSize: "wide", keyframeUrl: "/output/frame.png" }];
+    const canvas = {
+      nodes: [{
+        id: "story", type: "videoStoryNode" as const, position: { x: 0, y: 0 }, data: { rows },
+      }],
+      edges: [],
+    };
+    const result = await applyCommands(canvas, envelope([
+      { type: "update_node_data", node_id: "story", data: { shotEdits: { rows: [
+        { row: 1, data: { shotSize: "close" } },
+        { row: 1, data: { keyframeUrl: "/output/another.png" } },
+      ] } } },
+    ]), env());
+    expect(result.status).toBe("validation_failed");
+    expect(result.receipt.errors.join(" ")).toContain("keyframeUrl");
+    expect(result.canvas.nodes[0].data.rows).toEqual(rows);
   });
 
   it('uses private bundled translations and normalizes locales', async () => {

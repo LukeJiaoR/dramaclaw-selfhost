@@ -1,6 +1,7 @@
 {
   "chatSnapshot": {
     "historyIncomplete": "Một phần lịch sử của cuộc trò chuyện này quá lớn để tải đầy đủ. Nội dung tin nhắn vẫn có thể xem. Vui lòng liên hệ quản trị viên để thu gọn lịch sử.",
+    "historyUnavailable": "Tạm thời không thể tải lịch sử của trợ lý. Cuộc trò chuyện đang hiển thị trên thiết bị này đã được giữ lại. Khi trợ lý hoạt động trở lại, phần còn thiếu sẽ được bổ sung khi bạn mở lại cuộc trò chuyện hoặc gửi tin nhắn tiếp theo.",
     "ceHistory": {
       "title": "Một phần lịch sử trò chuyện chưa được tải đầy đủ",
       "description": "Cuộc trò chuyện này có bản ghi lớn hoặc không hợp lệ nên một phần suy nghĩ và bản ghi công cụ chưa được tải. Nội dung tin nhắn vẫn có thể xem. Điều này không có nghĩa là lệnh gọi mô hình bị lỗi.",
@@ -519,7 +520,9 @@
         "error": "Tải ảnh đại diện thất bại, vui lòng thử lại"
       },
       "setPassword": "Đặt mật khẩu",
-      "languagePortuguese": "Português"
+      "languagePortuguese": "Português",
+      "languageBurmese": "မြန်မာဘာသာ",
+      "languageKorean": "한국어"
     },
     "pikoHub": {
       "play": "Piko một chút",
@@ -1048,6 +1051,11 @@
         "audioOff": "Tắt tiếng"
       },
       "clarification": {
+        "adDirection": {
+          "question": "Bạn muốn xác định hướng sáng tạo cho quảng cáo tương tác này như thế nào?",
+          "describe": "Tôi sẽ mô tả ý tưởng",
+          "recommend": "Hãy đề xuất dựa trên các điểm nổi bật của sản phẩm"
+        },
         "submitFailed": "Không thể gửi thông tin bổ sung. Vui lòng thử lại.",
         "cancelled": "Đã hủy",
         "skipped": "Đã bỏ qua",
@@ -2047,6 +2055,9 @@
       "configureHint": "Thiết lập phong cách của dự án ở trang nhập truyện"
     },
     "voiceSamples": {
+      "aiGenerate": "Tạo giọng nói bằng AI",
+      "aiGenerateTitle": "Tạo giọng nói bằng AI cho “{{slot}}”",
+      "generated": "Đã tạo và lưu giọng nói AI",
       "title": "Mẫu giọng nói (IndexTTS2)",
       "hint": "Thường chỉ cần tải giọng mặc định. Chỉ ghi đè theo nhóm tuổi khi biến thể cần chất giọng khác.",
       "defaultRequired": "Mặc định (bắt buộc)",
@@ -2627,6 +2638,9 @@
   },
   "assets": {
     "common": {
+    "legacyProjectTitle": "Nhập lại văn bản gốc",
+    "legacyProjectReimport": "Hãy tạo dự án mới và nhập văn bản gốc để tiếp tục tạo nội dung. Bạn vẫn có thể xem dự án và tư liệu cũ.",
+    "legacyProjectCreate": "Tạo dự án",
       "renameTitle": "Đổi tên asset",
       "confirmRename": "Đổi tên sẽ thay đổi ID asset. Các kế hoạch, bảng phân cảnh và kết quả đã tạo sẽ không được chuyển tự động. Sau khi lưu, bạn có thể cần lập kế hoạch và tạo lại. Bạn có muốn tiếp tục không?",
       "edit": "Sửa",
@@ -2973,7 +2987,7 @@
     },
     "logsPanel": "Log nhập truyện",
     "logCompleted": "Nhập xong",
-    "fileDeleted": "Đã xoá file",
+    "fileDeleted": "Đã gỡ tệp đã chọn",
     "buildHint": "Dựng sơ đồ ngữ nghĩa trước, sau đó tạo nhân vật và tập phim ở các trang tương ứng.",
     "emptyPreview": "Chưa có nội dung để xem trước. Hãy tải file lên để xem cấu trúc.",
     "chapterTitleFallback": "Chương {{n}}",
@@ -3741,6 +3755,8 @@
       "video": "Video"
     },
     "script": {
+      "aiSuggestSettings": "AI đề xuất",
+      "aiSuggestionApplied": "Đã áp dụng đề xuất của AI: {{reason}}",
       "rhythmDuration": "Theo thời lượng",
       "rhythmLiteral": "Từng dòng một",
       "rhythmDurationHint": "Chia cảnh theo thời lượng mục tiêu",
@@ -4025,6 +4041,9 @@
         "prereqHintVoices": ". Hãy sang Asset > Giọng nói để tải lên hoặc cắt một giọng dẫn truyện mặc định."
       },
       "video": {
+        "narratorVoiceAiGenerate": "AI tạo",
+        "narratorVoiceAiGenerateTitle": "Tạo giọng thuyết minh",
+        "narratorVoiceGenerated": "Đã tạo và lưu giọng thuyết minh bằng AI",
         "started": "Đã bắt đầu tạo video cho Beat #{{n}}",
         "regenFailed": "Tạo lại thất bại",
         "model": "Model",
@@ -6188,6 +6207,8 @@
     "annotateResultTitle": "Kết quả chú thích"
   },
   "nodeToolbar": {
+    "moreActions": "Thao tác khác",
+    "copyFailed": "Sao chép thất bại",
     "aiEdit": "Sửa bằng AI",
     "panorama": "Panorama",
     "generateDirectorWorld": "Tạo thế giới 3DGS",
@@ -6220,6 +6241,7 @@
     "copied": "Đã sao chép",
     "download": "Tải về",
     "ungroup": "Bỏ nhóm",
+    "deleteGroup": "Xóa",
     "saveAs": "Lưu thành...",
     "noDownloadPresetPathsHint": "Chưa có thư mục lưu nhanh. Dùng thư mục tải về mặc định.",
     "storyboardLine": "Ô {{index}}: {{content}}",
@@ -6459,6 +6481,7 @@
     }
   },
   "modelPicker": {
+    "details": "Chi tiết về {{model}}",
     "provider": "Nhà cung cấp",
     "model": "Model",
     "empty": "Không có model khả dụng"
@@ -6685,6 +6708,7 @@
     },
     "upload": {
       "uploadedAlt": "Tài nguyên đã tải lên",
+      "unsupportedHeif": "Hiện chưa hỗ trợ ảnh HEIC/HEIF. Vui lòng tải ảnh JPEG hoặc PNG lên.",
       "hint": "Kéo vào đây hoặc bấm tải lên để thêm ảnh hoặc video",
       "uploadImage": "Tải ảnh lên",
       "uploading": "Đang tải lên",
@@ -6721,6 +6745,8 @@
       "generateFailed": "Tạo thất bại"
     },
     "operationPanel": {
+      "details": "Xem chi tiết",
+      "options": "Thiết lập nâng cao",
       "expand": "Mở rộng",
       "collapse": "Thu gọn"
     },
@@ -6731,7 +6757,8 @@
         "textToVideo": "Text to Video",
         "imageToPrompt": "Image to Prompt",
         "textToMusic": "Nhân bản giọng",
-        "textToMusicGen": "Text to Music"
+        "textToMusicGen": "Text to Music",
+        "textToVoiceDesign": "Text to Voice"
       },
       "placeholder": "Viết một câu chuyện, một cảnh hoặc ý tưởng nhân vật. Ví dụ: trong một nhà ga cũ giữa đêm mưa, một lá thư đến muộn làm thay đổi lựa chọn của tất cả mọi người.",
       "generatePlaceholder": "Mô tả câu chuyện, bối cảnh, nhân vật, lời thoại hoặc ý tưởng bạn muốn tạo…",
@@ -6744,7 +6771,8 @@
         "textToVideo": "Nhóm chữ sang video",
         "imageToPrompt": "Nhóm ảnh sang prompt",
         "textToMusic": "Nhóm chữ sang nhạc",
-        "cloneAudio": "Nhóm nhân bản giọng"
+        "cloneAudio": "Nhóm nhân bản giọng",
+        "textToVoiceDesign": "Nhóm chữ sang giọng"
       },
       "detachUpstreamImage": "Gỡ tham chiếu này"
     },
@@ -6782,6 +6810,8 @@
       }
     },
     "videoNode": {
+      "askAgent": "Tạo với Xia Director",
+      "askAgentDraft": "Hãy tạo video trong {{node}}. Dùng lời nhắc, tài liệu tham chiếu và cài đặt hiện có, rồi chọn giá trị mặc định phù hợp cho các mục còn lại.",
       "uploading": "Đang tải lên...",
       "generating": "Đang tạo...",
       "noVideo": "Chưa có video",
@@ -6942,6 +6972,7 @@
         "modelUnsupported": "Model này không hỗ trợ tham chiếu đa năng. Đổi model hoặc chọn chế độ tạo khác."
       },
       "generation": {
+        "awaitingReceipt": "Đang kiểm tra yêu cầu tạo video. Hãy đợi kết quả ban đầu trước khi gửi lại.",
         "noResult": "Lượt tạo video không trả về kết quả nào",
         "failed": "Tạo video thất bại",
         "faceBlockedMessage": "Asset có mặt người thật và bị chính sách an toàn nội dung chặn. Bật “Kiểm duyệt asset người thật” bên dưới rồi thử lại (kiểm duyệt có thể lâu hơn và không chắc qua).",
@@ -7145,6 +7176,10 @@
       "voiceMissing": "Cấu hình hoặc chọn một giọng trước đã",
       "translate": "Dịch (Trung ⇄ Anh)",
       "voiceSettings": "Thiết lập giọng",
+      "cloneModel": "Mô hình giọng nói",
+      "noCloneModel": "Chọn mô hình giọng nói khả dụng",
+      "cloneModelsLoadFailed": "Không tải được mô hình giọng nói",
+      "cloneVoiceIdRequired": "Mô hình này cần ID giọng của nhà cung cấp, không thể sao chép trực tiếp từ âm thanh tham chiếu.",
       "advancedSettings": "Thiết lập nâng cao",
       "generate": "Tạo",
       "help": "Trợ giúp",
@@ -7158,6 +7193,14 @@
       "copied": "Đã sao chép",
       "copyFailed": "Sao chép thất bại",
       "copyVoiceRef": "Sao chép tham chiếu giọng",
+      "currentVoice": "Giọng: {{name}}",
+      "voiceMissingShort": "Chưa chọn",
+      "browseVoices": "Duyệt thư viện giọng…",
+      "designVoice": "Mô tả giọng mới",
+      "uploadCloneVoice": "Nhân bản từ bản ghi âm",
+      "backToSpeech": "Quay lại lồng tiếng",
+      "quickDesignSave": "Lưu và dùng tại đây",
+      "quickVoiceApplied": "Đang dùng giọng mới: {{name}}",
       "switchVoice": "Đổi giọng",
       "generateWithoutVoice": "Tạo (bỏ qua nếu chưa chọn giọng tuỳ chỉnh)"
     },
@@ -7173,6 +7216,18 @@
       "identityFallback": "Tạo hình"
     },
     "voiceModal": {
+      "deleteVoice": "Xóa \"{{name}}\"",
+      "deleteTitle": "Xóa giọng \"{{name}}\"?",
+      "deleteDescription": "Không thể hoàn tác. Các nút đang dùng giọng này sẽ cần chọn giọng khác.",
+      "delete": "Xóa",
+      "deleted": "Đã xóa \"{{name}}\"",
+      "deleteFailed": "Không xóa được giọng, vui lòng thử lại.",
+      "playPreview": "Nghe thử \"{{name}}\"",
+      "pausePreview": "Tạm dừng nghe thử",
+      "previewFailed": "Không phát được bản nghe thử",
+      "noPreview": "Chưa có âm thanh nghe thử",
+      "backToList": "Quay lại danh sách giọng",
+      "saveAndUse": "Lưu và dùng",
       "title": "Chọn giọng",
       "close": "Đóng",
       "tab": {
@@ -7755,6 +7810,7 @@
         }
       },
       "skillStatus": {
+        "inputs": "Đầu vào",
         "generating": "Đang tạo...",
         "submit": "Gửi",
         "queued": "Trong hàng đợi...",
@@ -7870,10 +7926,66 @@
     "secretSavedBadge": "Đã lưu",
     "secretSavedPlaceholder": "Đã lưu · {{preview}} (nhập giá trị mới để thay thế)",
     "pages": {
-      "models": "Model & Kênh",
+      "models": "Cài đặt mô hình",
       "storage": "Lưu trữ media",
       "freezoneSkills": "Skill Xiahua",
-      "freezoneRecipes": "Recipe Freezone"
+      "freezoneRecipes": "Recipe Freezone",
+      "agentKeys": "Agent Key"
+    },
+    "agentKeys": {
+      "title": "Agent Key",
+      "intro": "Agent key cho phép các công cụ AI bên ngoài (MCP client) thay mặt bạn thao tác trên các dự án đã chọn và sử dụng tín dụng của bạn. Không chia sẻ key. Nếu key bị mất hoặc lộ, hãy thu hồi ngay.",
+      "create": {
+        "title": "Tạo key",
+        "label": "Tên",
+        "labelPlaceholder": "Ví dụ: MCP client của tôi",
+        "scope": "Phạm vi dự án",
+        "scopeSelected": "Dự án đã chọn",
+        "scopeAll": "Tất cả dự án",
+        "allWarning": "Key này có thể thao tác trên mọi dự án hiện có của bạn và cả các dự án bạn tạo sau này.",
+        "projectsLoading": "Đang tải dự án…",
+        "projectsError": "Không thể tải danh sách dự án.",
+        "noProjects": "Bạn chưa có dự án nào.",
+        "selectProject": "Hãy chọn ít nhất một dự án.",
+        "submit": "Tạo key",
+        "created": "Đã tạo agent key"
+      },
+      "reveal": {
+        "title": "Agent key mới của bạn",
+        "keyLabel": "Agent key",
+        "warning": "Key này chỉ hiển thị một lần. Hãy sao chép ngay và lưu ở nơi an toàn; bạn sẽ không thể xem lại.",
+        "usage": "Trong MCP client, dùng endpoint {{tools}} hoặc {{workflows}} và gửi HTTP header {{header}}.",
+        "copy": "Sao chép",
+        "copied": "Đã sao chép agent key",
+        "copyFailed": "Sao chép thất bại. Vui lòng sao chép thủ công.",
+        "done": "Xong"
+      },
+      "list": {
+        "title": "Key của bạn",
+        "loading": "Đang tải key…",
+        "empty": "Bạn chưa có agent key nào.",
+        "retry": "Thử lại",
+        "allProjects": "Tất cả dự án",
+        "projects": "Dự án: {{names}}",
+        "created": "Tạo lúc {{time}}",
+        "lastUsed": "Dùng lần cuối {{time}}",
+        "neverUsed": "Chưa từng dùng",
+        "expires": "Hết hạn {{time}}"
+      },
+      "status": {
+        "active": "Đang hoạt động",
+        "revoked": "Đã thu hồi",
+        "expired": "Đã hết hạn"
+      },
+      "revoke": {
+        "button": "Thu hồi",
+        "aria": "Thu hồi {{label}}",
+        "confirmTitle": "Thu hồi agent key",
+        "confirmDescription": "Thu hồi “{{label}}”? Các công cụ dùng key này sẽ ngừng hoạt động ngay lập tức. Không thể hoàn tác.",
+        "confirm": "Thu hồi",
+        "cancel": "Hủy",
+        "done": "Đã thu hồi agent key"
+      }
     },
     "modelConfig": {
       "title": "Cấu hình model",
@@ -7891,7 +8003,93 @@
       "statusActive": "Đang dùng",
       "gatewayWarningIconLabel": "Chưa cấu hình model gateway",
       "gatewayNotConfiguredImpact": "Model gateway đang dùng chưa được cấu hình. Mọi lệnh gọi model văn bản, ảnh, video và âm thanh đều sẽ thất bại; hãy cấu hình kênh chính thức hoặc khởi tạo Local NewAPI trước khi tạo nội dung.",
+      "builtin": {
+        "activate": "Lưu & bật",
+        "loading": "Đang tải cấu hình mô hình",
+        "select": "Chọn mô hình",
+        "intro": "Thêm dịch vụ và chọn mô hình cho từng tác vụ. Máy chủ cục bộ gửi yêu cầu trực tiếp.",
+        "purpose": "Mục đích",
+        "feature": "Tính năng",
+        "other": "Tính năng khác",
+        "hint": "Chọn dịch vụ và mô hình theo mục đích hoặc nhập tên mô hình. Bảng phân cảnh mặc định dùng mô hình ảnh.",
+        "overrideHint": "Các lựa chọn này được ưu tiên. Chọn mặc định để dùng mô hình theo mục đích.",
+        "retry": "Tải lại cài đặt mô hình",
+        "features": {
+          "COGNEE_LLM_MODEL": "Trích xuất kiến thức",
+          "KEYFRAME_PROMPT_MODEL": "Lời nhắc khung hình chính",
+          "SCENE_OVERLAP_ANALYSIS_MODEL": "Phân tích cảnh chồng lấn",
+          "SCENE_SPATIAL_CONTRACT_MODEL": "Ràng buộc không gian cảnh"
+        },
+        "search": "Tìm dịch vụ hoặc mô hình",
+        "models": "Mô hình",
+        "noMatch": "Không có dịch vụ phù hợp",
+        "unsupported": "Giao thức không hỗ trợ tác vụ này",
+        "tooManyModels": "Sau khi gộp sẽ có hơn 4.096 mô hình. Danh sách cũ được giữ nguyên.",
+        "provider": "Dịch vụ",
+        "name": "Tên dịch vụ",
+        "protocol": "Giao thức",
+        "add": "Thêm dịch vụ",
+        "remove": "Xóa",
+        "confirm": "Xóa cả lựa chọn mô hình của dịch vụ này khi lưu?",
+        "test": "Kết nối và lấy mô hình",
+        "selectAll": "Chọn tất cả",
+        "selectNew": "Chọn mô hình mới",
+        "removeAll": "Xóa tất cả",
+        "restoreAll": "Khôi phục tất cả",
+        "removeSelected": "Xóa đã chọn",
+        "restoreSelected": "Khôi phục đã chọn",
+        "removeMatches": "Xóa kết quả",
+        "restoreMatches": "Khôi phục kết quả",
+        "syncTitle": "Chọn mô hình để đồng bộ",
+        "listed": "Đã có",
+        "addSelected": "Thêm vào danh sách",
+        "cancel": "Hủy",
+        "connectedEmpty": "Đã kết nối nhưng không có danh sách mô hình. Bạn có thể nhập tên thủ công.",
+        "syncHint": "Giữ nguyên các mô hình hiện có. Chọn mô hình mới chỉ áp dụng cho kết quả hiện tại. Chọn từng mô hình đã xóa để khôi phục, rồi lưu thay đổi.",
+        "manageModels": "Quản lý mô hình",
+        "findModel": "Tìm mô hình",
+        "removed": "Đã xóa",
+        "restore": "Khôi phục",
+        "inUse": "Đang dùng",
+        "noModels": "Không có mô hình để hiển thị",
+        "removeHint": "Các mô hình đã xóa sẽ không xuất hiện khi đồng bộ lại. Các lựa chọn hiện tại vẫn có hiệu lực.",
+        "removeService": "Xóa dịch vụ",
+        "listLimit": "Danh sách đích đã đạt giới hạn 4096 mô hình.",
+        "connected": "Đã kết nối · Có {{total}} mô hình · Thêm {{added}}",
+        "optional": "Có thể để trống nếu không cần khóa",
+        "retained": "Đã lưu, để trống để giữ",
+        "clearKey": "Xóa khóa đã lưu",
+        "keyChanged": "Nhập lại hoặc xóa khóa sau khi đổi URL hay giao thức.",
+        "defaults": "Mô hình mặc định",
+        "agent": "Agent",
+        "text": "Văn bản",
+        "vision": "Thị giác",
+        "image": "Hình ảnh",
+        "storyboard_image": "Phân cảnh",
+        "video": "Video",
+        "tts": "Giọng nói",
+        "music": "Nhạc",
+        "embedding": "Embedding",
+        "dimensions": "Số chiều",
+        "model": "Tên mô hình",
+        "inherit": "Dùng mặc định",
+        "unset": "Chưa chọn",
+        "incompatible": "Chọn lại",
+        "probe": "Thử Agent",
+        "cost": "Gửi một yêu cầu mô hình có thể mất phí.",
+        "agentOk": "Agent đã gọi công cụ thành công.",
+        "advanced": "Tùy chỉnh từng tính năng",
+        "reset": "Đặt lại",
+        "save": "Lưu thay đổi",
+        "saved": "Đã lưu và bật kết nối trực tiếp.",
+        "invalid": "Kiểm tra tên, URL, giao thức và tham số.",
+        "incomplete": "Chọn ít nhất một mặc định và điền đủ tên mô hình.",
+        "workflow": "Dán JSON quy trình ComfyUI xuất theo định dạng API.",
+        "stale": "Cấu hình đã đổi. Hãy đặt lại trước khi sửa.",
+        "failed": "Kiểm tra URL, khóa và giao thức. Bạn có thể nhập mô hình thủ công."
+      },
       "modes": {
+        "builtin": "Trực tiếp",
         "official": "Chính thức",
         "custom": "Tuỳ chỉnh",
         "hybrid": "Kết hợp cục bộ + chính thức"
@@ -8096,6 +8294,8 @@
           "novelImport": "XiaLiao · Kho tri thức truyện (Cognee)"
         },
         "features": {
+          "SKETCH_GATE": "Kiểm tra chất lượng hình ảnh bản phác thảo",
+          "VIDEO_PROMPT_TRANSLATOR": "Tối ưu hóa câu lệnh video bằng tiếng Anh",
           "HERMES": "Model chat của AI Director",
           "GLOBAL_VIDEO_OPTIMIZER": "Tối ưu prompt video từ hình ảnh",
           "SEEDANCE2_PROMPT_COMPOSER": "Soạn prompt tạo video",
@@ -8147,7 +8347,13 @@
       },
       "mediaModels": {
         "title": "Model tạo ảnh / video / âm thanh",
-        "description": "Danh sách model lấy từ cấu hình cục bộ tuỳ chỉnh hiện tại. Hãy thêm model ảnh hoặc video và cấu hình các năng lực hiển thị trong XiaHua.",
+        "description": "Quản lý mô hình ảnh, video, âm thanh và blockout cục bộ cùng các khả năng của chúng.",
+        "audioPurpose": "Công dụng âm thanh",
+        "speech": "Tổng hợp giọng nói",
+        "promptedSpeech": "Tạo giọng theo mô tả",
+        "voiceDesign": "Thiết kế giọng với mô hình đích",
+        "audioTarget": "Mô hình tổng hợp giọng đích",
+        "audioTargetRequired": "Hãy chọn mô hình tổng hợp giọng tương thích. Nếu bật mô hình thiết kế giọng, bạn cũng cần bật mô hình đích.",
         "addModel": "Thêm model",
         "addModelTitle": "Thêm model media",
         "editModelTitle": "Sửa model media",
@@ -10138,6 +10344,7 @@
       "collapsePanels": "Collapse panels",
       "expandPanels": "Expand panels",
       "sceneTooLarge": "The scene is too large to save. Remove some objects and try again.",
+      "externalSceneAdopted": "Agent đã thay đổi cảnh này và cảnh đã được tải lại. Hoàn tác để lấy lại chỉnh sửa của bạn.",
       "limitReached": "This object type has reached its limit",
       "noProject": "No project in the current URL — cannot upload a model",
       "propUpload": {

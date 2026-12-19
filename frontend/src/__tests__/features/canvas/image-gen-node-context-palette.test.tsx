@@ -80,6 +80,7 @@ function Host({ nodeId }: { nodeId: string }) {
   return (
     <ImageGenerationForm
       {...formProps}
+      inline
       onStylePickerOpenChange={() => {}}
       onOpenAssetLibrary={() => {}}
     />
@@ -104,6 +105,14 @@ function beatContextNode(id: string, ctx: MainlineContext = beatContext()): Canv
   } as CanvasNode;
 }
 
+function openOptions() {
+  const button = screen.getByRole("button", { name: "node.operationPanel.options" });
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(paletteButton()).toBeNull();
+  fireEvent.click(button);
+  expect(button).toHaveAttribute("aria-expanded", "true");
+}
+
 function paletteButton() {
   return screen.queryByRole("button", { name: PALETTE_BUTTON_LABEL });
 }
@@ -119,6 +128,7 @@ describe("ImageGenNode 的上下文调色盘", () => {
       .setCanvasData([imageGenNode("img-1"), beatContextNode("beat-1")], []);
 
     render(<Host nodeId="img-1" />);
+    openOptions();
 
     await waitFor(() => {
       expect(paletteButton()).not.toBeNull();
@@ -129,6 +139,7 @@ describe("ImageGenNode 的上下文调色盘", () => {
     useCanvasStore.getState().setCanvasData([imageGenNode("img-1")], []);
 
     render(<Host nodeId="img-1" />);
+    openOptions();
 
     await waitFor(() => {
       expect(paletteButton()).not.toBeNull();
@@ -167,6 +178,7 @@ describe("ImageGenNode 的上下文调色盘", () => {
     );
 
     render(<Host nodeId="img-1" />);
+    openOptions();
 
     await waitFor(() => {
       expect(paletteButton()).not.toBeNull();
@@ -183,6 +195,7 @@ describe("ImageGenNode 的上下文调色盘", () => {
       .setCanvasData([imageGenNode("img-1"), beatContextNode("beat-1")], []);
 
     render(<Host nodeId="img-1" />);
+    openOptions();
 
     await waitFor(() => {
       expect(paletteButton()).not.toBeNull();
@@ -200,5 +213,11 @@ describe("ImageGenNode 的上下文调色盘", () => {
         "#FF00FF 标记的人物「面馆男青年_青年时期」",
       );
     });
+
+    const editor = screen.getByRole("textbox");
+    fireEvent.click(screen.getByRole("button", { name: "node.operationPanel.options" }));
+    openOptions();
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor).toHaveTextContent("#FF00FF 标记的人物「面馆男青年_青年时期」");
   });
 });

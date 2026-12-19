@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import type { CanvasNodeData, CanvasNodeType } from '@/features/canvas/domain/canvasNodes';
+import { validLayoutRequest } from '@/features/canvas/application/canvasLayout';
 import { CANVAS_CHAT_COMMANDS_SCHEMA_VERSION, type CanvasChatCommand, type CanvasChatCommandEnvelope, type JsonRecord, type MainlineProjectionRequest } from '@/features/canvas/core/commands/types';
 import { isAgentCreatableCanvasNodeType } from './agentCreatableNodeTypes';
 import { normalizeCanvasEdgeSemanticKind } from './canvasEdgeSemantics';
@@ -353,23 +354,46 @@ function parseCommand(value: unknown): CanvasChatCommand | null {
         };
       }
     case "layout_nodes":
-      if (value.mode !== "horizontal" && value.mode !== "vertical" && value.mode !== "grid") return null;
+      if (!validLayoutRequest(value)) return null;
       return {
         type: "layout_nodes",
-        node_ids: Array.isArray(value.node_ids)
-          ? value.node_ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-          : undefined,
+        node_ids: value.node_ids,
         mode: value.mode,
+        ...(value.columns !== undefined ? { columns: value.columns } : {}),
+        ...(value.align !== undefined ? { align: value.align } : {}),
+        ...(value.focus !== undefined ? { focus: value.focus } : {}),
       };
     case "group_nodes":
       if (!Array.isArray(value.node_ids)) return null;
+      if (value.group_kind !== undefined && value.group_kind !== "plain"
+        && value.group_kind !== "storyboard" && value.group_kind !== "story") return null;
       return {
         type: "group_nodes",
         node_ids: value.node_ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+        client_id: cleanOptionalString(value.client_id),
+        group_kind: value.group_kind,
         label: typeof value.label === "string" && value.label.trim().length > 0
           ? value.label.trim()
           : undefined,
       };
+    case "duplicate_nodes":
+    case "ungroup_nodes":
+    case "reparent_nodes": {
+      if (!Array.isArray(value.node_ids) || !value.node_ids.length) return null;
+      const nodeIds = value.node_ids.map(cleanOptionalString);
+      if (nodeIds.some((id) => !id)) return null;
+      const node_ids = nodeIds as string[];
+      if (value.type !== "reparent_nodes") return { type: value.type, node_ids };
+      const groupId = cleanOptionalString(value.group_id);
+      if (value.group_id !== undefined && !groupId) return null;
+      return { type: value.type, node_ids, group_id: groupId };
+    }
+    case "resize_node": {
+      const nodeId = cleanOptionalString(value.node_id);
+      if (!nodeId || !isFiniteNumber(value.width) || !isFiniteNumber(value.height)
+        || value.width <= 0 || value.height <= 0) return null;
+      return { type: "resize_node", node_id: nodeId, width: value.width, height: value.height };
+    }
     case "move_nodes": {
       let positions = cleanNodePositions(value.positions ?? value.nodes ?? value.moves);
       let deltas = cleanNodeDeltas(value.deltas ?? value.delta_positions ?? value.nodes ?? value.moves);
@@ -437,6 +461,10 @@ function parseCommand(value: unknown): CanvasChatCommand | null {
         node_ids: value.node_ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0),
         focus: value.focus !== false,
       };
+    case "canvas_control":
+      if (value.action !== "undo" && value.action !== "redo" && value.action !== "fit_view"
+        && value.action !== "zoom_in" && value.action !== "zoom_out") return null;
+      return { type: "canvas_control", action: value.action };
     case "run_node_action":
       if (typeof value.node_id !== "string" || !value.node_id.trim()) return null;
       if (typeof value.action !== "string" || !value.action.trim()) return null;

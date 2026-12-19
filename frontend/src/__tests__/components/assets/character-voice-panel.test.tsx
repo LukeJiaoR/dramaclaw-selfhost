@@ -253,6 +253,9 @@ describe("CharacterVoicePanel", () => {
 
   it("uses the voice prompt produced during character extraction", async () => {
     server.use(
+      http.get("http://localhost:3000/api/v1/projects/demo/voice-design/models", () =>
+        HttpResponse.json({ ok: true, data: { models: designModels } }),
+      ),
       http.get(
         "http://localhost:3000/api/v1/projects/demo/characters/%E7%A7%A6/voice-samples",
         () =>
@@ -278,7 +281,7 @@ describe("CharacterVoicePanel", () => {
       expect(screen.getByText("未配置 → 角色将无法出声")).toBeInTheDocument(),
     );
     fireEvent.click(
-      screen.getAllByRole("button", { name: "characters.voiceSamples.aiGenerate" })[0],
+      (await screen.findAllByRole("button", { name: "按描述生成" }))[1],
     );
 
     expect(

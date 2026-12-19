@@ -403,6 +403,67 @@ async def test_custom_catalog_disabled_mapping_removes_official_model(
     assert all(item.get("id") != "LingShan-G2" for item in catalog)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("media_type,common_id", [("image", "LingShan-G2"), ("video", "seedance-2.0")])
+async def test_ce_canvas_picker_modes_do_not_mix_catalogs(monkeypatch, tmp_path, media_type, common_id):
+    _isolate_settings_db(monkeypatch, tmp_path)
+    set_model_gateway_mode(MODE_CUSTOM)
+    picker = (
+        freezone_routes._freezone_image_models_data
+        if media_type == "image" else freezone_routes._freezone_video_models_data
+    )
+    assert await picker("local") == []
+
+    local = {"provider": "comfyui", "mediaType": media_type}
+    guide = {"zh": {"tags": ["本地"]}}
+    save_newapi_media_model_mappings({
+        common_id: {**local, "upstreamModel": "my-upstream", "label": "Local override"},
+        "local-only": {**local, "config": {"pickerGuide": guide}},
+        "local-disabled": {**local, "enabled": False},
+    })
+    entries = {item["id"]: item for item in await picker("local")}
+    assert set(entries) == {common_id, "local-only"}
+    assert entries[common_id]["gatewayModel"] == "my-upstream"
+    assert "pickerGuide" not in entries[common_id]
+    assert entries["local-only"]["pickerGuide"] == guide
+
+    set_model_gateway_mode(MODE_OFFICIAL)
+    official = await picker("local")
+    official_entry = next(item for item in official if item["id"] == common_id)
+    assert official_entry["pickerGuide"] and official_entry["gatewayModel"] != "my-upstream"
+    assert not any(item["id"] == "local-only" for item in official)
+    set_model_gateway_mode(MODE_HYBRID)
+    assert await picker("local") == official
+
+
+@pytest.mark.asyncio
+async def test_custom_catalog_resolves_legacy_requests_without_importing_official_rows(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+
+    _isolate_settings_db(monkeypatch, tmp_path)
+    set_model_gateway_mode(MODE_CUSTOM)
+    video = {"provider": "volcengine", "mediaType": "video"}
+    save_newapi_media_model_mappings({
+        "LingShan-G2": {"provider": "openrouter", "mediaType": "image"},
+        "seedance-2.0": video,
+        "seedance-2.0-fast": {**video, "config": {"supportedModes": [], "humanReview": False}},
+    })
+    videos = {item["id"]: item for item in get_ce_media_model_catalog("video")}
+    assert set(videos) == {"seedance-2.0", "seedance-2.0-fast"}
+    assert {"all_reference", "text_to_video"} <= set(videos["seedance-2.0"]["supportedModes"])
+    assert videos["seedance-2.0-fast"]["supportedModes"] == []
+    assert videos["seedance-2.0-fast"]["humanReview"] is False
+    _, _, entry = await freezone_routes._resolve_catalog_request("image", "newapi_gpt_image2", {})
+    assert entry["catalogId"] == "LingShan-G2"
+    assert "pickerGuide" not in entry
+    save_newapi_media_model_mappings({
+        "LingShan-G2": {"provider": "openrouter", "mediaType": "image", "enabled": False},
+    })
+    with pytest.raises(HTTPException) as exc:
+        await freezone_routes._resolve_catalog_request("image", "newapi_gpt_image2", {})
+    assert exc.value.status_code == 409
+
+
 def test_provider_channel_partial_save_preserves_unmentioned_channels(
     monkeypatch, tmp_path
 ):
@@ -731,50 +792,6 @@ def test_ee_model_gateway_settings_reader_does_not_open_sqlite(monkeypatch, tmp_
         "model_gateway_mode": MODE_OFFICIAL
     }
     assert not (tmp_path / "state").exists()
-
-
-def test_cognee_newapi_resolution_prefers_saved_gateway(monkeypatch, tmp_path):
-    _isolate_settings_db(monkeypatch, tmp_path)
-    monkeypatch.delenv("COGNEE_LLM_PROVIDER", raising=False)
-    monkeypatch.delenv("COGNEE_LLM_MODEL", raising=False)
-    monkeypatch.delenv("NEWAPI_BASE_URL", raising=False)
-    monkeypatch.setenv("NEWAPI_API_KEY", "sk-env-secret")
-
-    save_custom_newapi_gateway(
-        base_url="https://custom.example",
-        api_key="sk-custom-secret",
-        activate=True,
-    )
-
-    from novelvideo.cognee import config as cognee_config
-
-    assert cognee_config._resolve_llm_provider() == "newapi"
-    assert (
-        cognee_config._resolve_llm_api_key("newapi", "openai/DC-model")
-        == "sk-custom-secret"
-    )
-    assert (
-        cognee_config._get_endpoint_env("newapi", "COGNEE_LLM_ENDPOINT", "LLM_ENDPOINT")
-        == "https://custom.example/v1"
-    )
-
-
-def test_cognee_provider_env_cannot_bypass_newapi(monkeypatch):
-    from novelvideo.cognee import config as cognee_config
-
-    monkeypatch.setenv("COGNEE_LLM_PROVIDER", "gemini")
-    monkeypatch.setenv("COGNEE_LLM_API_KEY", "direct-secret")
-    monkeypatch.setattr(
-        cognee_config,
-        "_effective_newapi_gateway",
-        lambda: ("gateway-secret", "https://gateway.example/v1"),
-    )
-
-    assert cognee_config._resolve_llm_provider() == "newapi"
-    assert (
-        cognee_config._resolve_llm_api_key("newapi", "DC-cognee-LLM")
-        == "gateway-secret"
-    )
 
 
 def test_cognee_embedding_provider_env_cannot_bypass_newapi(monkeypatch, tmp_path):
@@ -1722,52 +1739,33 @@ def test_model_gateway_config_route_masks_effective_key(monkeypatch, tmp_path):
     assert "sk-official-secret" not in response.text
 
 
-def test_ee_model_gateway_config_skips_ce_provisioner_and_settings(
-    monkeypatch,
-    tmp_path,
-):
+@pytest.mark.parametrize(
+    ("edition", "dsn"),
+    [
+        ("ee", ""),
+        ("ee", "postgresql://control-plane"),
+        ("", "postgresql://control-plane"),
+        ("ce", "postgresql://control-plane"),
+    ],
+)
+def test_model_gateway_config_is_unavailable_outside_ce(monkeypatch, tmp_path, edition, dsn):
     _isolate_settings_db(monkeypatch, tmp_path)
-    monkeypatch.setenv("ST_EDITION", "ee")
-    monkeypatch.setenv("ST_CONTROL_PLANE_DSN", "postgresql://control-plane")
-    monkeypatch.setenv("NEWAPI_BASE_URL", "https://ee-gateway.example/v1")
-    monkeypatch.setenv("NEWAPI_API_KEY", "sk-ee-secret")
-    monkeypatch.setattr(model_gateway.app_config, "NEWAPI_API_KEY", "sk-ee-secret")
-    monkeypatch.setattr(
-        model_gateway,
-        "build_provisioner_status",
-        lambda: pytest.fail("EE must not build CE provisioner status"),
-    )
-    monkeypatch.setattr(
-        model_gateway_settings,
-        "_connect",
-        lambda: pytest.fail("EE must not open CE settings.db"),
-    )
+    monkeypatch.setenv("ST_EDITION", edition)
+    monkeypatch.setenv("ST_CONTROL_PLANE_DSN", dsn)
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("Gateway configuration must not be read outside CE")
+
+    monkeypatch.setattr(model_gateway, "build_model_gateway_status", unexpected_read)
+    monkeypatch.setattr(model_gateway, "build_provisioner_status", unexpected_read)
+    monkeypatch.setattr(model_gateway, "_media_relay_status", unexpected_read)
     app = FastAPI()
-    app.include_router(model_gateway.router)
+    app.include_router(model_gateway.router, prefix="/api/v1")
 
-    response = TestClient(app).get("/model-gateway/config")
+    response = TestClient(app).get("/api/v1/model-gateway/config")
 
-    assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["effective"]["baseUrl"] == "https://ee-gateway.example/v1"
-    assert data["provisioner"] == {
-        "enabled": False,
-        "adminBaseUrl": "",
-        "dbConfigured": False,
-        "database": {
-            "configured": False,
-            "available": False,
-            "source": "unavailable",
-        },
-        "adminUsername": "",
-        "relayTokenName": "",
-        "providers": {},
-        "providerChannels": [],
-        "mediaModels": {},
-        "embeddingModel": {},
-        "relayBaseUrl": "",
-    }
-    assert not (tmp_path / "state").exists()
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
 
 
 def test_ce_model_gateway_config_uses_provisioner_builder(monkeypatch, tmp_path):
@@ -3532,7 +3530,23 @@ def test_official_media_model_catalog_uses_ce_export_shape():
     videos = get_official_media_model_catalog("video")
 
     assert len(images) == 8
-    assert len(videos) == 11
+    assert len(videos) == 9
+    assert {"seedance-1.0-pro-fast", "seedance-1.5-pro"}.isdisjoint(
+        entry["id"] for entry in videos
+    )
+    curated = {"LingShan-G2", "seedream-5.0-pro", "wan3.0-video-prime", "seedance-2.0", "seedance-2.5"}
+    entries = {entry["id"]: entry for entry in [*images, *videos]}
+    assert curated <= entries.keys()
+    for model_id, entry in entries.items():
+        guide = entry.get("pickerGuide", {})
+        if model_id in curated:
+            assert set(guide) == {"zh", "en", "pt", "vi"}
+        for localized in guide.values():
+            if model_id in curated:
+                assert localized["summary"] and localized["detail"]
+            else:
+                assert not (localized.get("summary") or localized.get("detail"))
+            assert len(localized.get("tags", [])) <= 2
     assert [entry["id"] for entry in videos[:2]] == [
         "wan3.0-video-prime",
         "wan3.0-video",
@@ -3822,29 +3836,6 @@ def test_ce_official_embedding_ignores_saved_custom_model(monkeypatch, tmp_path)
     assert effective.model == "DC-cognee-embedding"
     assert effective.dimensions == "1024"
     assert effective.upstream_model == ""
-
-
-def test_cognee_apply_embedding_env_sets_saved_batch_size(monkeypatch, tmp_path):
-    _isolate_settings_db(monkeypatch, tmp_path)
-    monkeypatch.delenv("EMBEDDING_BATCH_SIZE", raising=False)
-
-    save_custom_newapi_gateway(
-        base_url="https://custom.example",
-        api_key="sk-custom-secret",
-        activate=True,
-    )
-    save_newapi_embedding_model_config(
-        provider="ali",
-        upstream_model="text-embedding-v3",
-        dimension=1024,
-        batch_size=10,
-    )
-
-    from novelvideo.cognee import config as cognee_config
-
-    cognee_config._apply_embedding_env("newapi", "sk-custom-secret")
-
-    assert os.environ["EMBEDDING_BATCH_SIZE"] == "10"
 
 
 def test_custom_newapi_channels_batch_reports_partial_failure(monkeypatch, tmp_path):
@@ -4294,6 +4285,34 @@ def test_ee_media_relay_ignores_ce_database_config(monkeypatch, tmp_path):
     assert status["endpoint"] == "ee.endpoint"
     assert status["bucket"] == "ee-bucket"
     assert status["configured"] is True
+
+
+def test_custom_audio_editor_configs_persist_and_resolve(monkeypatch, tmp_path):
+    from novelvideo.audio.voice_design_service import list_voice_design_catalog
+
+    _isolate_settings_db(monkeypatch, tmp_path)
+    configs = {
+        "speech": {},
+        "seed-audio-1.0": {
+            "request": {"endpoint": "audio/speech", "parameters": []},
+            "voiceDesignMode": "prompted_speech",
+        },
+        "design": {
+            "request": {"endpoint": "audio/voice-designs", "parameters": []},
+            "targetModel": "speech",
+        },
+    }
+    _, mappings = model_gateway._build_media_model_channel_specs({
+        key: model_gateway.MediaModelConfigBody(provider="doubao_audio", mediaType="audio", config=config)
+        for key, config in configs.items()
+    })
+    save_newapi_media_model_mappings(mappings)
+    catalog = get_ce_media_model_catalog("audio")
+    assert {entry["id"] for entry in catalog} == set(configs)
+    designs = {item.model_id: item for item in list_voice_design_catalog(catalog)}
+    assert set(designs) == {"seed-audio-1.0", "design"}
+    assert designs["seed-audio-1.0"].mode == "prompted_speech"
+    assert designs["design"].target_model_id == "speech"
 
 
 def test_audio_voice_design_catalog_round_trip(monkeypatch):

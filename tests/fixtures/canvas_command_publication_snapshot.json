@@ -81,7 +81,7 @@
       "freezone_get_neighbor_graph": "64c6d6a951b3eccc6a6667978e01df2087e122d22490155dc0bdca2c69981e8d",
       "freezone_get_node_action_catalog": "fd39c5d636b735adc0b25c501bfcb65bfd787971765ae2a89009d572185528ea",
       "freezone_get_node_create_schema": "0555dc680697b810ee55ed1448147150138f85da0919ab3e4b8051b79860262a",
-      "freezone_get_node_detail": "c054690b8883c7197479c5b36686a15066ffcc7fb7ac32bdf6858a85df13965b",
+      "freezone_get_node_detail": "c6636a97dc2a69314cb0edc1dd73a7f94674ab01010a5db49825d7cb20224e4e",
       "freezone_get_saved_recipe": "446027e9fa8fbc1260fc5193d57757a9c59e39569ed8e8380c428742b64d38fe",
       "freezone_get_saved_skill": "281aad539790fde484fd08492ac2fb28087a0f4b50487b0fd75b7addc755ef72",
       "freezone_get_selection": "aaa4d7a2e6265ae818ce3d79bc0e258926856c00d143c4e03f8ead529b9f8dc9",
@@ -90,9 +90,9 @@
       "freezone_get_workflow": "1402e98218cceccb821f3a7ccf55e7c821434dd1247751d8c10ef053e9885f3b",
       "freezone_get_workflow_capabilities": "aaa4d7a2e6265ae818ce3d79bc0e258926856c00d143c4e03f8ead529b9f8dc9",
       "freezone_get_workflow_skill": "171f451342db518b44cdaf147e93b154e66731abc7f603a3e6667f66ecc0bb24",
-      "freezone_group_nodes": "dd2715d58915aafdf7d69dabefdd525d92d5295379ef4162849ede14488cef38",
+      "freezone_group_nodes": "f30375570e4407588c19622862bcc0f4dc5c556d503589a5f7c4b2891ec4e7c8",
       "freezone_import_external_skill": "1aa7fd0b7921f815a998fd3ea06af673671c4349e4799f3ee73420a96d7eed8d",
-      "freezone_layout_nodes": "132bbbf8a3eeee2347c31dbc8ac13e7559b92a016246c053b6d05c7ca2eda375",
+      "freezone_layout_nodes": "5d6062eb2fc2de9b623d91af8ee9a166d32b5d128bc2d257cc34968f806a300e",
       "freezone_list_agent_catalog": "5841a852abad01dd7a8942f1f3f30589cc367b9b173c865c5f4946c005d7572b",
       "freezone_list_canvases": "b30ab62a3985f10bce7190009929dd0cebca194b3ab2476026c40dbcf70b4340",
       "freezone_move_nodes": "5ed31a17eabc02aae44d00145d70880277ab0c59a3955c0d0f36bd9b0b0968bb",
@@ -107,17 +107,17 @@
       "freezone_put_agent_catalog_draft_outline": "04dfc958b62a6e148092852e95a38cea5580c97da2bb5e545a1dbbe89ca23c37",
       "freezone_put_agent_catalog_recipe": "cb8007ef3b0a690938dd52a58846c28a924b2c22c5b7a16159671dea270e89f2",
       "freezone_put_agent_catalog_skill": "fea69acf6d06d1e8deefd8af3de2ba8fda095b32ac4a9aca2965bf0443b321b4",
-      "freezone_request_user_clarification": "7c696c14ce20ee1f4fbedfcdd55f654d535dc9337e4af7fe141e739c7b96e355",
+      "freezone_request_user_clarification": "95f529107a367195bcbe6bbceb4ec7a8f64e661a7b151cd14691321c6ba39487",
       "freezone_revise_workflow": "a89f690d7988bd1b085426f75b405774f0c53af0269d1a3cff9a102a00decc35",
       "freezone_run_node_action": "5718c9d935a07d6bb2e2921d7429276d75eb8c79738568e48426f8d6ba72779e",
       "freezone_run_workflow": "a9500df893efda769222263b6cca00ca89b18f8212af1201ef52036cf1f9d6d3",
-      "freezone_select_nodes": "c7cc07e59d1cdb863f0196d8970bfeb0472d99a90cc7798d9897d5d09fb89ab5",
+      "freezone_select_nodes": "12141890175870ed57ffee0277309106aac24440bead173f8028943b120cb168",
       "freezone_summarize_canvas": "aaa4d7a2e6265ae818ce3d79bc0e258926856c00d143c4e03f8ead529b9f8dc9",
       "freezone_update_node_data": "749c9b48790fbeb7eeb2ff79b4e57d68eb42870f7b35e92683489e1800b6f174"
     }
   },
   "registry_parameters": {
-    "freezone_emit_canvas_command": "d103643094109e29ef8d8114e2eb4a7fdee85f76afcf8a3f3c14c7df629364ca",
-    "freezone_validate_canvas_commands": "4b9de7f2261fbb9dd85716012e3a4fc95623de9fb9649ed23ae3f094ed7845e7"
+    "freezone_emit_canvas_command": "a935f1911bd84fa12f044fdb4fb122f3a21e9bee9e0abc561cccc21860afc906",
+    "freezone_validate_canvas_commands": "37f6164d56fe976ae0b599675c8f4413f314d0e11b25ef276878bcd217ac41e0"
   }
 }

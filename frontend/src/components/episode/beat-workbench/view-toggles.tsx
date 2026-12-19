@@ -48,8 +48,9 @@ export function ViewToggles({
                   key={id}
                   type="button"
                   onClick={() => onToggle(id)}
+                  aria-pressed={active}
                   className={cn(
-                    "inline-flex h-[22px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11px] font-medium transition-colors",
+                    "inline-flex h-7 items-center gap-1.5 rounded-[5px] px-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
                     active
                       ? "bg-white/[0.035] text-foreground"
                       : "text-muted-foreground hover:bg-foreground/[0.035] hover:text-foreground",
@@ -73,27 +74,31 @@ export function ViewToggles({
           </div>
           {hasSelection ? (
             <div className="ml-5 flex items-center gap-2">
-              <span className="tabular-nums text-[11px] text-foreground/70">
+              <span
+                className="tabular-nums text-[11px] text-foreground/70"
+                role="status"
+                aria-live="polite"
+              >
                 {t("episode.workbench.view.selectedCount", { count: checkedCount })}
               </span>
               <button
                 type="button"
                 onClick={onBatchRegenSketch}
-                className="inline-flex h-[22px] items-center rounded-[5px] border border-primary/35 bg-primary/[0.07] px-2 text-[11px] font-medium text-primary/90 transition-colors hover:border-primary/55 hover:bg-primary/[0.12] hover:text-primary"
+                className="inline-flex h-7 items-center rounded-[5px] border border-primary/35 bg-primary/[0.07] px-2 text-[11px] font-medium text-primary/90 transition-colors hover:border-primary/55 hover:bg-primary/[0.12] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
               >
                 {t("episode.workbench.view.batchRegenSketch")}
               </button>
               <button
                 type="button"
                 onClick={onBatchRegenRender}
-                className="inline-flex h-[22px] items-center rounded-[5px] border border-primary/35 bg-primary/[0.07] px-2 text-[11px] font-medium text-primary/90 transition-colors hover:border-primary/55 hover:bg-primary/[0.12] hover:text-primary"
+                className="inline-flex h-7 items-center rounded-[5px] border border-primary/35 bg-primary/[0.07] px-2 text-[11px] font-medium text-primary/90 transition-colors hover:border-primary/55 hover:bg-primary/[0.12] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
               >
                 {t("episode.workbench.view.batchRegenRender")}
               </button>
               <button
                 type="button"
                 onClick={onClearSelection}
-                className="inline-flex h-[22px] items-center rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+                className="inline-flex h-7 items-center rounded-md px-2 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
               >
                 {t("episode.workbench.view.clear")}
               </button>

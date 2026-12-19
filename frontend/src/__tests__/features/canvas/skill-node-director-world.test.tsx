@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { act, render, cleanup } from '@testing-library/react';
+import { act, render, cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SkillNode } from '@/features/canvas/nodes/SkillNode';
 import { useCanvasStore } from '@/stores/canvasStore';
@@ -12,14 +12,21 @@ import { CANVAS_NODE_TYPES, type SkillNodeData } from '@/features/canvas/domain/
 
 vi.mock('@xyflow/react', async (original) => ({
   ...await original<typeof import('@xyflow/react')>(),
-  Handle: () => null,
+  Handle: ({ id, type }: { id: string; type: string }) => <span data-testid={`${type}-${id}`} />,
   useUpdateNodeInternals: () => () => {},
 }));
 vi.mock('@/features/canvas/ui/NodeHeader', () => ({ NodeHeader: () => null, NODE_HEADER_FLOATING_POSITION_CLASS: '' }));
 vi.mock('@/features/viewer-kit/three-d/ThreeDDirectorDialog', () => ({ ThreeDDirectorDialog: () => null }));
 vi.mock('@/features/canvas/ui/BackgroundCropperDialog', () => ({ BackgroundCropperDialog: () => null }));
 vi.mock('@/api/skills', () => ({
-  getSkillRegistry: async () => [{ id: 'sample', provider: 'tool', display_name: 'Sample', description: '', inputs: [], outputs: [] }],
+  getSkillRegistry: async () => [
+    { id: 'sample', provider: 'tool', display_name: 'Sample', description: '', inputs: [], outputs: [] },
+    {
+      id: 'frame', provider: 'tool', display_name: 'Frame', description: '',
+      inputs: [{ role: 'source_image', label: 'Source', accepts: {}, required: true, cardinality: 'single' }],
+      outputs: [{ role: 'current_frame_candidate', label: 'Frame', media_type: 'image', node_type: 'image', pushable: true }],
+    },
+  ],
   getSkillRunResult: async () => ({ status: 'completed', outputs: [] }),
 }));
 vi.mock('@/api/tasks', () => ({ awaitTaskCompletion: async () => undefined }));
@@ -135,6 +142,22 @@ describe("SkillNode director world entry", () => {
 });
 
 
+it('keeps named skill handles mounted exactly once when viewing details', async () => {
+  const data: SkillNodeData = { skill_id: 'frame' };
+  useCanvasStore.getState().setCanvasData([{ id: 'skill', type: CANVAS_NODE_TYPES.skill,
+    position: { x: 0, y: 0 }, data, selected: true }], []);
+  render(<SkillNode id="skill" data={data} type={CANVAS_NODE_TYPES.skill}
+    selected dragging={false} zIndex={0} isConnectable
+    selectable deletable draggable positionAbsoluteX={0} positionAbsoluteY={0} />);
+  const input = await screen.findByTestId('target-source_image');
+  const output = screen.getByTestId('source-current_frame_candidate');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+  expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  expect(screen.getByTestId('target-source_image')).toBe(input);
+  expect(screen.getByTestId('source-current_frame_candidate')).toBe(output);
+});
+
 it('does not resume or enable submission for a server-owned persisted skill run', async () => {
   const data: SkillNodeData = { skill_id: 'sample', isGenerating: true,
     generationTaskKey: 'skill-task', skillRunId: 'run', generationOwner: 'server' };
@@ -149,6 +172,10 @@ it('does not resume or enable submission for a server-owned persisted skill run'
   });
   expect(useCanvasStore.getState().nodes.find(node => node.id === 'skill')?.data)
     .toMatchObject({ isGenerating: true, generationTaskKey: 'skill-task', generationOwner: 'server' });
-  expect(container!.querySelector('button.bg-cyan-300')?.hasAttribute('disabled')).toBe(true);
+  const trigger = screen.getByRole('button', { name: '查看详情' });
+  expect(container!.querySelector('[role="status"]')).toHaveTextContent('生成中');
+  expect(screen.queryByRole('button', { name: '提交' })).toBeNull();
+  fireEvent.click(trigger);
+  expect(await screen.findByRole('button', { name: '提交' })).toBeDisabled();
   useTaskCenterStore.getState().reset();
 });

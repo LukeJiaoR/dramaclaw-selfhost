@@ -14,6 +14,7 @@ import {
   Languages,
   Loader2,
   Music,
+  AudioLines,
   Music2,
   PlaySquare,
   X,
@@ -29,6 +30,7 @@ import {
   type VideoNodeData,
 } from '@/features/canvas/domain/canvasNodes';
 import { resolveImageDisplayUrl } from '@/features/canvas/application/imageData';
+import { findDownstreamPosition } from '@/features/canvas/application/textNodeModes';
 import { joinUpstreamText } from '@/features/canvas/application/graphContentResolver';
 import {
   publishNodeActionAccepted,
@@ -41,6 +43,8 @@ import { generateWorkflowText } from '@/features/canvas/application/workflowReci
 import { isSystemManagedNodeData } from '@/features/canvas/domain/mainlineNodeFlags';
 import { localizeNodeDisplayName } from '@/features/canvas/domain/nodeDisplay';
 import { NodeHeader, NODE_HEADER_FLOATING_POSITION_CLASS } from '@/features/canvas/ui/NodeHeader';
+import { NodeSummaryCard } from '@/features/canvas/ui/NodeSummaryCard';
+import { PROMPT_SUMMARY_SIZE } from '@/features/canvas/domain/summarySizes';
 import { NodeResizeHandle } from '@/features/canvas/ui/NodeResizeHandle';
 import { NodeGenerationOverlay } from '@/features/canvas/ui/NodeGenerationOverlay';
 import {
@@ -51,6 +55,7 @@ import {
   CANVAS_NODE_INPUT_SURFACE_CLASS,
 } from '@/features/canvas/ui/nodeFrameStyles';
 import { useCanvasStore, useIsBoxSelecting } from '@/stores/canvasStore';
+import { canvasIncomingEdges, canvasNodesById } from '../core/graphLookup';
 import {
   ensureBackendImageUrl,
   fetchFreezoneReversePromptResult,
@@ -148,6 +153,7 @@ const REAL_MODES = new Set<TextNodeMode>([
   'imageToPrompt',
   'textToMusic',
   'textToMusicGen',
+  'textToVoiceDesign',
 ]);
 
 const MODES: ReadonlyArray<{
@@ -160,6 +166,7 @@ const MODES: ReadonlyArray<{
   { key: 'imageToPrompt', icon: ImageIcon, labelKey: 'node.textNode.modes.imageToPrompt' },
   { key: 'textToMusic', icon: Music, labelKey: 'node.textNode.modes.textToMusic' },
   { key: 'textToMusicGen', icon: Music2, labelKey: 'node.textNode.modes.textToMusicGen' },
+  { key: 'textToVoiceDesign', icon: AudioLines, labelKey: 'node.textNode.modes.textToVoiceDesign' },
 ];
 
 const EDIT_VIEW_ZOOM = 1.4;
@@ -287,9 +294,9 @@ export const TextAnnotationNode = memo(({
   // Reactive lookup of the upstream image URL (e.g. uploaded reference image
   // for `imageToPrompt` mode). Re-evaluates whenever edges/nodes change.
   const upstreamImageUrl = useCanvasStore((state) => {
-    const edge = state.edges.find((e) => e.target === id);
+    const [edge] = canvasIncomingEdges(state.edges, id);
     if (!edge) return null;
-    const node = state.nodes.find((n) => n.id === edge.source);
+    const node = canvasNodesById(state.nodes).get(edge.source);
     return resolveUpstreamImageUrl(node?.data);
   });
 
@@ -297,7 +304,7 @@ export const TextAnnotationNode = memo(({
   // 才显示，所以这里删第一条 target===id 的边即对应当前展示的素材）。
   const handleDetachUpstreamImage = useCallback(() => {
     const state = useCanvasStore.getState();
-    const edge = state.edges.find((e) => e.target === id);
+    const [edge] = canvasIncomingEdges(state.edges, id);
     if (edge) {
       deleteEdge(edge.id);
     }
@@ -377,16 +384,22 @@ export const TextAnnotationNode = memo(({
   // 克隆音频 / 文字生成音乐：在文本节点下游派生一个音频节点并连边（文本 → 音频），
   // 与「文生视频」派生视频节点同构。音频节点默认尺寸 480×180。
   // audioKind 决定下游音频节点走语音克隆(speech) 还是文本生成音乐(music)。
-  const spawnAudioNode = useCallback((audioKind: 'speech' | 'music') => {
-    const position = findNodePosition(id, 480, 180);
-    const newNodeId = addNode(CANVAS_NODE_TYPES.audio, position, { audioKind });
+  const spawnAudioNode = useCallback((audioKind: 'speech' | 'music' | 'voiceDesign') => {
+    const position = findDownstreamPosition(id, 480, 180);
+    const seedData =
+      audioKind === 'voiceDesign'
+        ? { audioKind: 'speech' as const, voiceDesignOpen: true }
+        : { audioKind };
+    const newNodeId = addNode(CANVAS_NODE_TYPES.audio, position, seedData);
     addEdge(id, newNodeId);
     const label =
       audioKind === 'music'
         ? t('node.textNode.group.textToMusic')
-        : t('node.textNode.group.cloneAudio');
+        : audioKind === 'voiceDesign'
+          ? t('node.textNode.group.textToVoiceDesign')
+          : t('node.textNode.group.cloneAudio');
     useCanvasStore.getState().autoGroupSpawn(id, [newNodeId], { label });
-  }, [addEdge, addNode, findNodePosition, id, t]);
+  }, [addEdge, addNode, id, t]);
 
   const handlePickMode = useCallback((nextMode: TextNodeMode) => {
     if (nextMode === 'writing') {
@@ -404,6 +417,14 @@ export const TextAnnotationNode = memo(({
         pickerDismissed: true,
         content: TEXT_TO_MUSIC_DEFAULT_CONTENT,
       });
+      enterEditMode();
+      return;
+    }
+    // 文生音色：派生下游音频节点（直接打开音色生成表单），文本节点回到编辑态，
+    // 这里写的内容会作为音色描述引用进下游表单。
+    if (nextMode === 'textToVoiceDesign') {
+      spawnAudioNode('voiceDesign');
+      updateNodeData(id, { mode: 'writing', pickerDismissed: true });
       enterEditMode();
       return;
     }
@@ -652,6 +673,37 @@ export const TextAnnotationNode = memo(({
     selected ? CANVAS_NODE_INPUT_BODY_SELECTED_FRAME_CLASS : CANVAS_NODE_INPUT_BODY_FRAME_CLASS
   }`;
   const inputPanelToneClass = `${CANVAS_NODE_INPUT_SURFACE_CLASS} ${CANVAS_NODE_INPUT_FRAME_CLASS}`;
+
+  // Preset prompts are read-only and may contain thousands of words. Keep the
+  // full Markdown available for inspection without rendering it on every card.
+  if (isSystemManaged && hasUserContent && !isGenerating) {
+    return (
+      <NodeSummaryCard
+        nodeId={id}
+        size={PROMPT_SUMMARY_SIZE}
+        selected={selected}
+        icon={<FileText className="size-4" />}
+        title={resolvedTitle}
+        renderDetails={() => (
+          <div className="select-text break-words p-4 text-sm leading-6">
+            <TextNodeMarkdown content={content} />
+          </div>
+        )}
+      >
+        <Handle type="target" position={Position.Left} id="target" />
+        <Handle type="source" position={Position.Right} id="source" />
+        <NodeResizeHandle
+          minWidth={PROMPT_SUMMARY_SIZE.width}
+          minHeight={PROMPT_SUMMARY_SIZE.height}
+          maxWidth={MAX_WIDTH}
+          maxHeight={MAX_HEIGHT}
+        />
+        <div className="line-clamp-2 break-words text-sm leading-5 text-text-dark/70">
+          {content.slice(0, 300)}
+        </div>
+      </NodeSummaryCard>
+    );
+  }
 
   return (
     <div
@@ -965,7 +1017,7 @@ export const TextAnnotationNode = memo(({
             </div>
           ) : (
             <div
-              className="flex min-h-0 flex-1 flex-col justify-center gap-2 py-4"
+              className="flex min-h-0 flex-1 flex-col justify-center gap-1.5 py-3"
               style={{ marginInline: PICKER_INSET }}
             >
               <div className="text-xs text-[var(--canvas-node-input-helper)]">{t('node.textNode.tryHint')}</div>
@@ -980,7 +1032,7 @@ export const TextAnnotationNode = memo(({
                         event.stopPropagation();
                         handlePickMode(item.key);
                       }}
-                      className="-mx-2 inline-flex items-center gap-3 rounded-lg px-2 py-2 text-sm text-text-dark transition-colors hover:bg-white/[0.08]"
+                      className="-mx-2 inline-flex items-center gap-3 rounded-lg px-2 py-1.5 text-sm text-text-dark transition-colors hover:bg-white/[0.08]"
                     >
                       <Icon className="h-4 w-4 text-text-muted/90" />
                       <span>{t(item.labelKey)}</span>

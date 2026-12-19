@@ -19,10 +19,8 @@ vi.mock("@/stores/app-store", () => ({
 }));
 const modelGatewayMocks = vi.hoisted(() => ({
   config: undefined as Record<string, unknown> | undefined,
-  saveAgent: vi.fn(),
-  saveBrainClaw: vi.fn(),
+  refetch: vi.fn(),
   saveMediaRelay: vi.fn(),
-  setCustomLlmMode: vi.fn(),
 }));
 const freezoneAgentConfigMocks = vi.hoisted(() => ({
   delete: vi.fn(),
@@ -71,47 +69,11 @@ vi.mock("@/lib/queries/model-gateway", () => ({
   useModelGatewayConfig: () => ({
     data: modelGatewayMocks.config ? { data: modelGatewayMocks.config } : undefined,
     isLoading: false,
+    refetch: modelGatewayMocks.refetch,
   }),
-  useOfficialMediaCatalogStatus: () => ({ data: undefined, isLoading: false }),
-  useSaveOfficialMediaCatalogPreferences: () => ({
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
-  useCheckOfficialMediaCatalog: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useNewApiChannelTypes: () => ({ data: undefined, isLoading: false }),
-  useEnableOfficial: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useEnableCustom: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useEnableHybrid: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useEnableBrainClaw: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveOfficialConfig: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveAgentLlmConfig: () => ({
-    mutateAsync: modelGatewayMocks.saveAgent,
-    isPending: false,
-  }),
-  useSaveBrainClawConfig: () => ({
-    mutateAsync: modelGatewayMocks.saveBrainClaw,
-    isPending: false,
-  }),
-  useSetCustomLlmMode: () => ({
-    mutateAsync: modelGatewayMocks.setCustomLlmMode,
-    isPending: false,
-  }),
-  useInitCustomNewApi: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveCustomChannel: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveCustomChannelsBatch: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveEmbeddingModel: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveMediaModels: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useSaveProviderChannels: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useSaveMediaRelayConfig: () => ({
     mutateAsync: modelGatewayMocks.saveMediaRelay,
     isPending: false,
-  }),
-  useSyncProviderChannel: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useChannelModels: () => ({
-    data: undefined,
-    isFetching: false,
-    isError: false,
-    refetch: vi.fn(),
   }),
 }));
 
@@ -140,7 +102,7 @@ vi.mock("react-i18next", async () => {
         sharedCount?: number;
       },
     ) =>
-      key.startsWith("settings.mediaStorage.errors.")
+      key.startsWith("settings.mediaStorage.errors.") || key.startsWith("settings.modelConfig.")
         ? (localeState.language === "en" ? enT : zhT)(key, options)
         : ({
         "settings.title": "功能设置",
@@ -152,6 +114,8 @@ vi.mock("react-i18next", async () => {
         "header.account.languageEnglish": "English",
         "header.account.languageVietnamese": "Tiếng Việt",
         "header.account.languagePortuguese": "Português",
+        "header.account.languageBurmese": "မြန်မာဘာသာ",
+        "header.account.languageKorean": "한국어",
         "settings.close": "关闭",
         "settings.navigationLabel": "设置导航",
         "settings.pages.models": "模型配置",
@@ -160,34 +124,6 @@ vi.mock("react-i18next", async () => {
         "settings.pages.freezoneRecipes": "虾画 Recipes",
         "settings.statusConfigured": `${options?.page ?? ""}已配置`,
         "settings.statusNotConfigured": `${options?.page ?? ""}未配置`,
-        "settings.modelConfig.title": "模型配置",
-        "settings.modelConfig.description": "选择模型网关渠道",
-        "settings.modelConfig.gatewayWarningIconLabel": "模型网关未配置",
-        "settings.modelConfig.gatewayNotConfiguredImpact": "模型网关未配置",
-        "settings.modelConfig.modes.official": "官方渠道",
-        "settings.modelConfig.modes.custom": "自定义 NewAPI",
-        "settings.modelConfig.official.description": "官方渠道说明",
-        "settings.modelConfig.official.registerLink": "注册",
-        "settings.modelConfig.official.save": "保存并启用",
-        "settings.modelConfig.brainclaw.tab": "虾驿 BrainClaw（推荐）",
-        "settings.modelConfig.brainclaw.advancedTab": "高级自定义",
-        "settings.modelConfig.brainclaw.title": "虾脑 BrainClaw（推荐）",
-        "settings.modelConfig.brainclaw.description": "虾脑仅通过虾驿提供",
-        "settings.modelConfig.brainclaw.model": "固定模型",
-        "settings.modelConfig.brainclaw.save": "保存并启用 BrainClaw",
-        "settings.modelConfig.agent.title": "Agent 模型",
-        "settings.modelConfig.agent.description": "Agent 模型说明",
-        "settings.modelConfig.agent.inherit": "跟随当前渠道",
-        "settings.modelConfig.agent.thirdParty": "第三方",
-        "settings.modelConfig.agent.model": "模型名称",
-        "settings.modelConfig.agent.thirdPartyHint": "需要兼容 Responses API",
-        "settings.modelConfig.agent.save": "保存 Agent 配置",
-        "settings.modelConfig.agent.saved": "Agent 模型配置已保存",
-        "settings.modelConfig.featureModels.title": "业务模型映射",
-        "settings.modelConfig.embeddingModel.title": "Embedding 模型",
-        "settings.modelConfig.mediaModels.title": "媒体模型",
-        "settings.modelConfig.fields.gatewayBaseUrl": "网关地址",
-        "settings.modelConfig.fields.apiKey": "API Key",
         "settings.mediaStorage.title": "图床 / 媒体存储",
         "settings.mediaStorage.description": "媒体存储说明",
         "settings.freezoneCatalog.skills.description": "管理 Agent 可直接使用的技能。",
@@ -395,13 +331,10 @@ beforeEach(() => {
   runtimeState.isCeRuntime = true;
   localeState.language = "zh";
   modelGatewayMocks.config = undefined;
-  modelGatewayMocks.saveAgent.mockReset();
-  modelGatewayMocks.saveBrainClaw.mockReset();
+  modelGatewayMocks.refetch.mockReset();
   modelGatewayMocks.saveMediaRelay.mockReset();
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.success).mockClear();
-  modelGatewayMocks.setCustomLlmMode.mockReset();
-  modelGatewayMocks.setCustomLlmMode.mockResolvedValue({ ok: true });
   freezoneAgentConfigMocks.delete.mockReset();
   freezoneAgentConfigMocks.exportBundle.mockReset();
   freezoneAgentConfigMocks.installBundle.mockReset();
@@ -647,6 +580,12 @@ describe("SettingsDialog pages", () => {
     fireEvent.click(screen.getByRole("button", { name: "Português" }));
     expect(languageMocks.changeLanguage).toHaveBeenCalledWith("pt");
     expect(languageMocks.setLanguage).toHaveBeenCalledWith("pt");
+    fireEvent.click(screen.getByRole("button", { name: "မြန်မာဘာသာ" }));
+    expect(languageMocks.changeLanguage).toHaveBeenCalledWith("my");
+    expect(languageMocks.setLanguage).toHaveBeenCalledWith("my");
+    fireEvent.click(screen.getByRole("button", { name: "한국어" }));
+    expect(languageMocks.changeLanguage).toHaveBeenCalledWith("ko");
+    expect(languageMocks.setLanguage).toHaveBeenCalledWith("ko");
     fireEvent.click(screen.getByRole("button", { name: "虾画 Skills" }));
     expect(screen.getByText("暂无虾画 Skills")).toBeInTheDocument();
   });
@@ -666,7 +605,7 @@ describe("SettingsDialog pages", () => {
     );
     expect(screen.queryByRole("button", { name: "更换头像" })).not.toBeInTheDocument();
     expect(document.querySelector('input[type="file"]')).toBeNull();
-    expect(screen.getByRole("button", { name: /模型配置/ })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "模型配置" })).toHaveAttribute("aria-current", "page");
     fireEvent.click(screen.getByRole("button", { name: "选择语言" }));
     expect(screen.getByRole("button", { name: "Português" })).toBeInTheDocument();
   });
@@ -708,128 +647,40 @@ describe("SettingsDialog pages", () => {
     fetchMock.mockRestore();
   });
 
-  it("opens on the model settings page", () => {
-    renderSettingsDialog();
-
-    expect(screen.getByRole("button", { name: /模型配置/ })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    expect(screen.getByText("选择模型网关渠道")).toBeInTheDocument();
-    expect(screen.getByText("Agent 模型")).toBeInTheDocument();
-  });
-
-  it("saves an independent third-party Agent model", async () => {
-    modelGatewayMocks.config = {
-      mode: "official",
-      effective: { source: "official", baseUrl: "https://relay.example/v1", apiKeyPreview: "", configured: false },
-      llmEffective: { mode: "official", source: "official", baseUrl: "https://relay.example/v1", apiKeyPreview: "", configured: false, model: "brainclaw", brainclaw: true },
-      agent: { mode: "inherit", baseUrl: "", apiKeyPreview: "", configured: false, model: "" },
-      official: { source: "database", baseUrl: "https://relay.example/v1", apiKeyPreview: "", configured: false, environment: { baseUrl: "https://relay.example/v1", apiKeyPreview: "", configured: false } },
-      custom: { llmMode: "advanced", baseUrl: "", apiKeyPreview: "", configured: false, adminBaseUrl: "", tokenName: "", tokenId: "" },
-    };
-    modelGatewayMocks.saveAgent.mockResolvedValue({ ok: true, data: modelGatewayMocks.config });
-
-    renderSettingsDialog();
-    fireEvent.click(screen.getByRole("tab", { name: "第三方" }));
-    fireEvent.change(screen.getByPlaceholderText("https://api.example.com/v1"), {
-      target: { value: "https://agent.example/v1" },
-    });
-    const agentApiKey = document.querySelector(
-      'input[name="agent-third-party-api-key"]',
-    );
-    expect(agentApiKey).not.toBeNull();
-    fireEvent.change(agentApiKey!, {
-      target: { value: "sk-agent-secret" },
-    });
-    fireEvent.change(screen.getByPlaceholderText("gpt-5.2-codex"), {
-      target: { value: "vendor-agent-model" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "保存 Agent 配置" }));
-
-    await waitFor(() => {
-      expect(modelGatewayMocks.saveAgent).toHaveBeenCalledWith({
-        mode: "third_party",
-        baseUrl: "https://agent.example/v1",
-        apiKey: "sk-agent-secret",
-        model: "vendor-agent-model",
-      });
-    });
-  });
-
-  it("lets BrainClaw use an editable NewAPI endpoint in custom mode", async () => {
-    modelGatewayMocks.config = {
-      mode: "custom",
-      effective: {
-        source: "custom",
-        baseUrl: "http://local-newapi:3000/v1",
-        apiKeyPreview: "sk-c...cret",
-        configured: true,
-      },
-      llmEffective: {
-        mode: "relayclaw_brainclaw",
-        source: "official",
-        baseUrl: "https://relayclaw.cdnfg.com/v1",
-        apiKeyPreview: "sk-r...cret",
-        configured: true,
-        model: "brainclaw",
-        brainclaw: true,
-      },
-      official: {
-        source: "database",
-        baseUrl: "https://relayclaw.cdnfg.com/v1",
-        apiKeyPreview: "sk-r...cret",
-        configured: true,
-        environment: {
-          baseUrl: "https://relayclaw.cdnfg.com/v1",
-          apiKeyPreview: "",
-          configured: false,
+  it.each(["builtin", "official", "custom", "hybrid"])(
+    "only offers direct providers when the saved mode is %s",
+    (mode) => {
+      modelGatewayMocks.config = {
+        mode,
+        effective: { configured: true },
+        builtin: {
+          revision: "r1", protocols: { openai: ["agent"] }, embeddingDimensions: 1024,
+          providers: [{
+            id: "p", name: "Studio", protocol: "openai", baseUrl: "https://studio.example/v1",
+            models: ["demo"], hasKey: true, hasWorkflow: false,
+          }],
+          bindings: { agent: { providerId: "p", model: "demo" } },
+          overrides: {},
         },
-      },
-      brainclaw: {
-        baseUrl: "https://relayclaw.cdnfg.com/v1",
-        apiKeyPreview: "sk-r...cret",
-        configured: true,
-      },
-      custom: {
-        llmMode: "relayclaw_brainclaw",
-        baseUrl: "http://local-newapi:3000/v1",
-        apiKeyPreview: "sk-c...cret",
-        configured: true,
-        adminBaseUrl: "http://local-newapi:3000",
-        tokenName: "dramaclaw",
-        tokenId: "1",
-      },
-    };
+      };
+      renderSettingsDialog();
+      expect(screen.getByRole("button", { name: "模型配置" })).toHaveAttribute("aria-current", "page");
+      expect(screen.getByRole("tab", { name: "默认模型" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "模型服务" })).toBeVisible();
+      expect(screen.getByRole("tab", { name: "按功能覆盖" })).toBeVisible();
+      expect(screen.getAllByRole("tab")).toHaveLength(3);
+      expect(screen.getByLabelText("Agent 对话 模型名称")).toHaveValue("demo");
+      expect(screen.getByRole("button", { name: mode === "builtin" ? "保存更改" : "保存并启用" })).toBeEnabled();
+      expect(screen.queryByText(/第三方|官方渠道|自定义 NewAPI|混合模式|BrainClaw/)).toBeNull();
+    },
+  );
 
+  it("retries unsupported model settings without exposing the legacy gateway", () => {
+    modelGatewayMocks.config = { mode: "official", effective: { configured: true } };
     renderSettingsDialog();
-
-    expect(screen.getByRole("tab", { name: "虾驿 BrainClaw（推荐）" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "高级自定义" })).toBeInTheDocument();
-    expect(screen.getByText("虾脑 BrainClaw（推荐）")).toBeInTheDocument();
-    const endpoint = screen.getByDisplayValue("https://relayclaw.cdnfg.com/v1");
-    expect(endpoint).not.toHaveAttribute("readonly");
-    expect(screen.getByText("brainclaw")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "保存并启用 BrainClaw" })).toBeEnabled();
-    expect(screen.getByText("Embedding 模型")).toBeInTheDocument();
-    expect(screen.getByText("媒体模型")).toBeInTheDocument();
-    expect(screen.queryByText("业务模型映射")).not.toBeInTheDocument();
-
-    modelGatewayMocks.saveBrainClaw.mockResolvedValue({ ok: true, data: modelGatewayMocks.config });
-    fireEvent.change(endpoint, { target: { value: "http://127.0.0.1:8317" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存并启用 BrainClaw" }));
-    await waitFor(() => {
-      expect(modelGatewayMocks.saveBrainClaw).toHaveBeenCalledWith({
-        newApiBaseUrl: "http://127.0.0.1:8317",
-      });
-    });
-
-    fireEvent.click(screen.getByRole("tab", { name: "高级自定义" }));
-
-    expect(modelGatewayMocks.setCustomLlmMode).toHaveBeenCalledWith("advanced");
-    expect(screen.getByText("业务模型映射")).toBeInTheDocument();
-    expect(screen.getByText("Embedding 模型")).toBeInTheDocument();
-    expect(screen.getByText("媒体模型")).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重新加载模型配置" }));
+    expect(modelGatewayMocks.refetch).toHaveBeenCalledOnce();
   });
 
   it("limits EE settings to Freezone Skills with Recipes under advanced management", () => {
@@ -850,6 +701,38 @@ describe("SettingsDialog pages", () => {
 
     expect(screen.getByText("暂无虾画 Recipes")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "返回 Skills" })).toBeInTheDocument();
+  });
+
+  it("hides the Agent Key page on CE servers, which do not provide agent keys", () => {
+    renderSettingsDialog({ avatarInitial: "L", displayName: "Local", passwordConfigured: true });
+
+    expect(
+      screen.queryByRole("button", { name: zhT("settings.pages.agentKeys") }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("falls back to model settings when a CE runtime is asked for the Agent Key page", () => {
+    renderSettingsDialog(undefined, vi.fn(), "agent-keys");
+
+    expect(
+      screen.queryByRole("button", { name: zhT("settings.pages.agentKeys") }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "模型配置" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("offers the Agent Key page between account pages and Skills on non-CE runtimes", () => {
+    runtimeState.isCeRuntime = false;
+    renderSettingsDialog({ avatarInitial: "A", displayName: "Admin", passwordConfigured: true, onPasswordChanged: vi.fn() });
+
+    const navigation = screen.getByRole("navigation", { name: "设置导航" });
+    const labels = within(navigation).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      "更换头像",
+      "修改密码",
+      "选择语言",
+      zhT("settings.pages.agentKeys"),
+      "虾画 Skills",
+    ]);
   });
 
   it("opens Recipes from the Skills advanced management entry", () => {

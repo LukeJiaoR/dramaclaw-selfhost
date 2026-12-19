@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import runpy
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -57,6 +60,28 @@ def test_compose_is_image_only_and_prefixed() -> None:
         assert "pull_policy" not in service, f"{name} must not set pull_policy"
         assert service["image"].startswith(IMAGE_PREFIX), name
         assert service.get("restart") == "unless-stopped", name
+
+
+@pytest.mark.parametrize("filename", COMPOSE_FILES)
+def test_compose_rejects_a_pinned_native_checkout(tmp_path: Path, filename: str) -> None:
+    if not shutil.which("docker") or subprocess.run(
+        ["docker", "compose", "version"], capture_output=True, timeout=10
+    ).returncode:
+        pytest.skip("Requires the Docker Compose plugin")
+    for source in COMPOSE_FILES:
+        shutil.copyfile(REPOSITORY_ROOT / source, tmp_path / source)
+    env = {"PATH": os.environ["PATH"], "HOME": str(Path.home())}
+    command = ["docker", "compose", "-p", "dramaclaw", "-f", filename, "config", "--services"]
+    normal = subprocess.run(
+        command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10
+    )
+    assert normal.returncode == 0, normal.stderr
+    assert set(normal.stdout.split()) == {"api", "web"}
+    (tmp_path / ".env").write_text(f"DRAMACLAW_LOCAL_CE_ROOT={tmp_path}\n")
+    pinned = subprocess.run(
+        command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10
+    )
+    assert pinned.returncode != 0 and "scripts/start-ce.sh" in pinned.stderr
 
 
 def test_gateway_is_the_dramaclaw_fork_pinned_by_variable() -> None:
@@ -114,9 +139,10 @@ def test_api_provisioner_env_matches_desktop_contract() -> None:
     assert env["NEWAPI_SQL_DSN"] == "local"
     assert env["NEWAPI_SQLITE_PATH"] == "/newapi-data/one-api.db"
     assert env["NEWAPI_ADMIN_USERNAME"] == "root"
-    assert env["NEWAPI_PROVISIONER_ENABLED"] == "${NEWAPI_PROVISIONER_ENABLED:-true}"
+    assert env["NEWAPI_PROVISIONER_ENABLED"] == "${NEWAPI_PROVISIONER_ENABLED:-false}"
     assert "newapi-data:/newapi-data" in api["volumes"]
-    assert api["depends_on"] == {"newapi": {"condition": "service_started"}}
+    assert "newapi" not in api.get("depends_on", {})
+    assert _compose()["services"]["newapi"]["profiles"] == ["newapi"]
 
 
 def test_gateway_shares_sqlite_volume_and_has_healthcheck() -> None:
@@ -161,8 +187,6 @@ def test_source_file_extends_release_and_builds_all_three() -> None:
         "dockerfile": "Dockerfile",
         "args": {
             "INSTALL_WORLD": "${INSTALL_WORLD:-0}",
-            "HERMES_REPO": "${HERMES_REPO:-https://github.com/dramaclaw/hermes-agent.git}",
-            "HERMES_REF": "${HERMES_REF:-brainclaw/evidence-plane}",
         },
     }
     assert services["newapi"]["build"] == {
@@ -188,16 +212,16 @@ def test_compose_runtime_matches_the_selected_image() -> None:
     source = _api(SOURCE_FILE)["environment"]
     release = _api(RELEASE_FILE)["environment"]
     assert source["DRAMACLAW_CHAT_BACKEND"] == "${DRAMACLAW_CHAT_BACKEND:-codex}"
-    assert source["HERMES_CLI_PATH"] == "/usr/local/bin/hermes"
+    assert "HERMES_CLI_PATH" not in source
     assert release["DRAMACLAW_CHAT_BACKEND"] == "${DRAMACLAW_CHAT_BACKEND:-codex}"
-    assert release["HERMES_CLI_PATH"] == "/usr/local/bin/hermes"
+    assert "HERMES_CLI_PATH" not in release
 
 
-def test_all_ce_compose_variants_keep_hermes_explicit_fallback_enabled() -> None:
+def test_all_ce_compose_variants_do_not_enable_retired_hermes_fallback() -> None:
     for relative_path in COMPOSE_FILES:
         api = _api(relative_path)
 
-        assert api["environment"]["SUPERTALE_ALLOW_UNSANDBOXED"] == "1"
+        assert "SUPERTALE_ALLOW_UNSANDBOXED" not in api["environment"]
         assert api["environment"]["ST_CONTROL_PLANE_DSN"] == ""
 
 
@@ -359,3 +383,33 @@ def test_env_example_documents_image_variables() -> None:
         "DRAMACLAW_GATEWAY_VERSION",
     ):
         assert re.search(rf"^# {key}=", env_example, re.MULTILINE), key
+
+
+def test_release_image_does_not_install_the_retired_hermes_runtime() -> None:
+    dockerfile = (REPOSITORY_ROOT / "Dockerfile").read_text()
+    assert "DRAMACLAW_CHAT_BACKEND=codex" in dockerfile
+    for obsolete in (
+        "ARG HERMES_",
+        "HERMES_CLI_PATH=",
+        "uv pip install --system -e",
+        "hermes --version",
+        "deploy/verify_hermes_fork.py",
+    ):
+        assert obsolete not in dockerfile
+    assert "RUN ! command -v hermes" in dockerfile
+    # MCP and Freezone still load shared tool definitions from this legacy path.
+    assert "COPY .hermes ./.hermes" in dockerfile
+    assert "bubblewrap" in dockerfile
+    assert "codex-linux-sandbox --help" in dockerfile
+
+
+def test_evidence_compose_uses_codex_and_the_image_api_port() -> None:
+    evidence = yaml.safe_load(
+        (REPOSITORY_ROOT / "docker-compose.brainclaw-evidence.yml").read_text()
+    )
+    service = evidence["services"]["dramaclaw"]
+    assert "args" not in service["build"]
+    assert "DRAMACLAW_CHAT_BACKEND=codex" in service["environment"]
+    assert service["ports"] == [
+        "${DRAMACLAW_BIND_ADDRESS:-127.0.0.1}:${DRAMACLAW_PORT:-8000}:8780"
+    ]

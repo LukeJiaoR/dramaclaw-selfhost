@@ -591,16 +591,6 @@ def _clear_agent_singletons() -> list[str]:
     return cleared
 
 
-def _cognee_runtime_status() -> str:
-    module = sys.modules.get("novelvideo.cognee.config")
-    if module is None:
-        return "not_loaded"
-    restart_required = getattr(module, "cognee_gateway_restart_required", None)
-    if callable(restart_required) and restart_required():
-        return "restart_required"
-    return "ready"
-
-
 def refresh_model_gateway_runtime() -> dict[str, Any]:
     """Invalidate CE caches after a model gateway settings.db write.
 
@@ -622,10 +612,14 @@ def refresh_model_gateway_runtime() -> dict[str, Any]:
     agent_llm_gateway = get_effective_agent_llm_config()
     api_key = str(gateway.api_key or "").strip()
     base_url = str(gateway.base_url or "").strip().rstrip("/")
+    from novelvideo.model_providers.config import active_config
+
+    builtin = active_config()
     version = _runtime_version(
         (
             f"{api_key}\n{llm_gateway.api_key}\n{llm_gateway.mode}\n"
-            f"{agent_llm_gateway.api_key}\n{agent_llm_gateway.mode}"
+            f"{agent_llm_gateway.api_key}\n{agent_llm_gateway.mode}\n"
+            f"{builtin.revision if builtin else ''}"
         ),
         f"{base_url}\n{llm_gateway.base_url}\n{agent_llm_gateway.base_url}",
     )
@@ -635,7 +629,7 @@ def refresh_model_gateway_runtime() -> dict[str, Any]:
     return {
         "mode": gateway.mode,
         "source": gateway.source,
-        "configured": bool(api_key and base_url),
+        "configured": bool(builtin.bindings) if builtin else bool(api_key and base_url),
         "llm": {
             "mode": llm_gateway.mode,
             "source": llm_gateway.source,
@@ -645,5 +639,5 @@ def refresh_model_gateway_runtime() -> dict[str, Any]:
         },
         "runtimeVersion": version,
         "clearedCaches": cleared,
-        "cognee": _cognee_runtime_status(),
+        "cognee": "not_loaded",
     }

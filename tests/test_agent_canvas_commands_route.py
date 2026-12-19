@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Elastic-2.0
 # Copyright (c) 2026 ClaymoreLab
 import asyncio
+from contextlib import closing
 from copy import deepcopy
 import logging
 import json
@@ -11,10 +12,12 @@ from types import SimpleNamespace
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
+from canvas_core_requirements import CANVAS_CORE_BUNDLE, requires_canvas_core_bundle
 
 from novelvideo.api.routes import freezone as routes
 from novelvideo.api.schemas import CanvasPayload
 from novelvideo.freezone import canvas_store
+from novelvideo.freezone.canvas_events import canvas_event_log_path
 from novelvideo.freezone.workflow_drafts import (
     bind_workflow_draft_task,
     claim_workflow_draft_confirmation,
@@ -64,7 +67,10 @@ def setup(monkeypatch, tmp_path):
 
     monkeypatch.setenv("DRAMACLAW_AGENT_CANVAS_EXECUTOR", "server")
     monkeypatch.setenv("DRAMACLAW_CANVAS_PATCH_PUSH", "1")
-    ctx = SimpleNamespace(project_id="proj", state_dir=tmp_path, requester_user_id="owner")
+    ctx = SimpleNamespace(
+        project_id="proj", state_dir=tmp_path, requester_user_id="owner",
+        owner_username="alice", project_name="demo",
+    )
 
     async def resolve(project, user, **kwargs):
         assert kwargs["require_home_node"] is False
@@ -109,8 +115,215 @@ async def dispatch():
     )
 
 
+@requires_canvas_core_bundle
+async def test_agent_breakdowns_read_full_script_and_save_connected_cards(setup, monkeypatch):
+    from novelvideo.freezone import agent_canvas
+    from novelvideo.freezone.canvas_core_pool import CanvasCorePool
+
+    root, _, _ = setup
+    script = "INT. STORE — NIGHT\n" + "门外下着雨。\n" * 950 + "EXT. PLATFORM — DAWN\n车终于来了。"
+    canvas_store.save_canvas(
+        root, "default", base_revision=1,
+        build_payload=lambda existing: {
+            **existing, "revision": 2, "nodes": [{
+                "id": "script", "type": "textAnnotationNode",
+                "position": {"x": 0, "y": 0}, "data": {"content": script},
+            }],
+        },
+    )
+
+    with closing(CanvasCorePool(CANVAS_CORE_BUNDLE, size=1)) as pool:
+        monkeypatch.setattr(agent_canvas, "get_canvas_core_pool", lambda: pool)
+        offset, pages = 0, []
+        while offset is not None:
+            response = await routes.agent_canvas_context(
+                "proj", "default", routes.AgentCanvasContextRequest(requests=[{
+                    "type": "node_detail", "node_id": "script", "source_text_offset": offset,
+                }]), USER,
+            )
+            page = response["data"]["responses"][0]["data"]["source_text"]
+            pages.append(page["text"])
+            offset = page["next_offset"]
+        assert len(pages) == 2
+        assert "".join(pages) == script
+
+        deliverables = [
+            ("场景拆解", "1. 夜间商店\n2. 清晨站台"),
+            ("剧情拆解", "1. 等车受阻\n2. 车辆抵达"),
+            ("分镜拆解", "1. 3 秒，站台全景\n2. 2 秒，车灯近景"),
+        ]
+        response = await routes.agent_canvas_commands(
+            "proj", "default", routes.AgentCanvasCommandsRequest(envelopes=[{
+                "schema_version": "canvas_chat_commands.v1", "external_mcp_command": True,
+                "commands": [
+                    *[{
+                        "type": "add_next_node", "node_type": "textAnnotationNode",
+                        "source_node_id": "script", "connect": True, "client_id": f"draft-{index}",
+                        "data": {"displayName": title, "content": content},
+                    } for index, (title, content) in enumerate(deliverables)],
+                    {"type": "layout_nodes", "mode": "vertical",
+                     "node_ids": [f"draft-{index}" for index in range(len(deliverables))]},
+                ],
+            }]), USER,
+        )
+        assert response["data"]["receipt"]["canvas_apply_status"] == "applied"
+        saved = canvas_store.read_canvas(root, "default")
+        assert saved["nodes"][0]["data"]["content"] == script
+        assert saved["nodes"][0]["position"] == {"x": 0, "y": 0}
+        assert all(not node.get("parentId") for node in saved["nodes"])
+        assert [(node["data"]["displayName"], node["data"]["content"])
+                for node in saved["nodes"][1:]] == deliverables
+        positions = [node["position"] for node in saved["nodes"][1:]]
+        assert len({position["x"] for position in positions}) == 1
+        assert [position["y"] for position in positions] == sorted(position["y"] for position in positions)
+        assert {(edge["source"], edge["target"]) for edge in saved["edges"]} == {
+            ("script", node["id"]) for node in saved["nodes"][1:]
+        }
+
+
+@requires_canvas_core_bundle
+async def test_agent_director_adjustments_persist_shot_and_previz_edits(setup, monkeypatch):
+    from novelvideo.freezone import agent_canvas
+    from novelvideo.freezone.canvas_core_pool import CanvasCorePool
+
+    root, _, _ = setup
+    original_rows = [
+        {"shotNumber": "S01", "shotSize": "全景", "keyframeUrl": "/static/first.png"},
+        {"shotNumber": "S02", "shotSize": "中景", "cameraMovement": "静止"},
+    ]
+    canvas_store.save_canvas(
+        root, "default", base_revision=1,
+        build_payload=lambda existing: {
+            **existing, "revision": 2, "nodes": [
+                {"id": "story", "type": "videoStoryNode", "position": {"x": 0, "y": 0},
+                 "data": {"rows": original_rows}},
+                {"id": "stage", "type": "previzNode", "position": {"x": 900, "y": 0},
+                 "data": {"scene": None}},
+            ],
+        },
+    )
+    pool = CanvasCorePool(CANVAS_CORE_BUNDLE, size=1)
+    monkeypatch.setattr(agent_canvas, "get_canvas_core_pool", lambda: pool)
+    try:
+        response = await routes.agent_canvas_commands(
+            "proj", "default", routes.AgentCanvasCommandsRequest(envelopes=[{
+                "schema_version": "canvas_chat_commands.v1", "external_mcp_command": True,
+                "commands": [
+                    {"type": "update_node_data", "node_id": "story", "data": {
+                        "shotEdits": {"rows": [{"row": 1, "data": {"shotSize": "特写"}}]},
+                    }},
+                    {"type": "update_node_data", "node_id": "stage", "data": {
+                        "sceneEdit": {
+                            "add": [
+                                {"kind": "camera", "ref": "camera", "name": "机位 A", "position": [0, 1.7, 4]},
+                                {"kind": "character", "ref": "actor", "name": "演员", "position": [0, 0, 0]},
+                            ],
+                            "timeline": {
+                                "durationFrames": 120,
+                                "paths": [{"objectId": "actor", "points": [[0, 0, 0], [2, 0, 0]], "endFrame": 90}],
+                                "cuts": [{"frame": 0, "cameraId": "camera"}],
+                            },
+                        },
+                    }},
+                ],
+            }]), USER,
+        )
+        assert response["data"]["receipt"]["canvas_apply_status"] == "applied"
+        assert response["data"]["receipt"]["errors"] == []
+        saved = canvas_store.read_canvas(root, "default")
+        assert saved["revision"] == 3
+        data = {node["id"]: node["data"] for node in saved["nodes"]}
+        assert data["story"]["rows"] == [{**original_rows[0], "shotSize": "特写"}, original_rows[1]]
+        assert "shotEdits" not in data["story"]
+        assert data["stage"]["summary"]["objectCount"] == 2
+        assert data["stage"]["summary"]["durationFrames"] == 120
+        assert data["stage"]["scene"]["timeline"]["tracks"]
+        assert data["stage"]["scene"]["timeline"]["program"]
+        assert "sceneEdit" not in data["stage"]
+    finally:
+        pool.close()
+
+
+@requires_canvas_core_bundle
+async def test_agent_structural_edits_persist_a_compact_and_collision_free_layout(setup, monkeypatch):
+    from novelvideo.freezone import agent_canvas
+    from novelvideo.freezone.canvas_core_pool import CanvasCorePool
+
+    root, _, _ = setup
+    pool = CanvasCorePool(CANVAS_CORE_BUNDLE, size=1)
+    monkeypatch.setattr(agent_canvas, "get_canvas_core_pool", lambda: pool)
+    canvas_store.save_canvas(
+        root, "default", base_revision=1,
+        build_payload=lambda existing: {
+            **existing, "revision": 2,
+            "nodes": [
+                {"id": node_id, "type": node_type, "position": {"x": x, "y": y},
+                 "width": width, "height": height, "data": {"displayName": node_id}}
+                for node_id, node_type, x, y, width, height in [
+                    ("brief", "textAnnotationNode", 20, 80, 440, 320),
+                    ("video", "videoNode", 450, 80, 850, 500),
+                    ("reference", "imageGenNode", 4000, 1600, 700, 360),
+                    ("existing", "audioNode", 300, 0, 550, 220),
+                ]
+            ],
+            "edges": [{"id": "dependency", "source": "brief", "target": "video"}],
+        },
+    )
+
+    async def apply(commands):
+        response = await routes.agent_canvas_commands(
+            "proj", "default", routes.AgentCanvasCommandsRequest(envelopes=[{
+                "schema_version": "canvas_chat_commands.v1", "external_mcp_command": True,
+                "commands": commands,
+            }]), USER,
+        )
+        result = response["data"]
+        assert result["status"] == "applied"
+        assert result["receipt"]["errors"] == []
+        return canvas_store.read_canvas(root, "default")
+
+    def assert_disjoint(nodes):
+        for index, node in enumerate(nodes):
+            x, y = node["position"]["x"], node["position"]["y"]
+            for other in nodes[index + 1:]:
+                ox, oy = other["position"]["x"], other["position"]["y"]
+                assert (x + node["width"] <= ox or ox + other["width"] <= x
+                        or y + node["height"] <= oy or oy + other["height"] <= y), (node, other)
+
+    try:
+        saved = await apply([
+            {"type": "group_nodes", "client_id": "scene", "node_ids": ["brief", "video"]},
+            {"type": "reparent_nodes", "group_id": "scene", "node_ids": ["reference"]},
+            {"type": "resize_node", "node_id": "brief", "width": 640, "height": 380},
+            {"type": "duplicate_nodes", "node_ids": ["brief"]},
+            {"type": "layout_nodes", "node_ids": ["scene"], "mode": "grid"},
+        ])
+        assert saved["revision"] == 3
+        roots = [node for node in saved["nodes"] if not node.get("parentId")]
+        assert_disjoint(roots)
+        group = next(node for node in roots if node["type"] == "groupNode")
+        assert group["width"] < 2000 and group["height"] < 1500
+        assert next(node for node in roots if node["id"] == "existing")["position"] == {"x": 300, "y": 0}
+        members = [node for node in saved["nodes"] if node.get("parentId") == group["id"]]
+        assert len(members) == 4
+        assert_disjoint(members)
+        for node in members:
+            assert node["position"]["x"] + node["width"] < group["width"]
+            assert node["position"]["y"] + node["height"] < group["height"]
+        assert next(node for node in members if node["id"] == "brief")["width"] == 640
+
+        saved = await apply([{"type": "ungroup_nodes", "node_ids": [group["id"]]}])
+        assert saved["revision"] == 4
+        assert all(not node.get("parentId") for node in saved["nodes"])
+        assert len(saved["nodes"]) == 5
+        assert_disjoint(saved["nodes"])
+        assert [edge["id"] for edge in saved["edges"]] == ["dependency"]
+    finally:
+        pool.close()
+
+
 @pytest.mark.parametrize(
-    "recorded,body_locale,expected", [("en", None, "en"), ("en", "vi", "vi"), (None, None, "zh")],
+    "recorded,body_locale,expected", [("en", None, "en"), ("en", "vi", "vi"), ("en", "my", "my"), ("en", "ko", "ko"), (None, None, "zh")],
 )
 async def test_commands_locale_precedence(setup, monkeypatch, recorded, body_locale, expected):
     root, _, _ = setup
@@ -152,7 +365,7 @@ async def test_applied_save_and_metrics(setup, caplog):
     assert saved["viewport"] == {"x": 1, "y": 2, "zoom": 1}
     assert events[0]["event_type"] == "canvas.saved"
     assert events[0]["payload"]["save_source"] == "agent_patch"
-    record = json.loads(routes._canvas_event_log_path(root, "default").read_text())
+    record = json.loads(canvas_event_log_path(root, "default").read_text())
     assert record["event_type"] == "canvas.saved"
     assert record["payload"]["save_source"] == "agent_patch"
     assert record["payload"]["revision"] == 2

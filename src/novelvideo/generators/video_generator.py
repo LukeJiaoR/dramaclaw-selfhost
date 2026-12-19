@@ -33,6 +33,13 @@ import aiohttp
 import websockets
 from dotenv import load_dotenv
 
+from novelvideo.freezone.video_submission import (
+    VideoSubmissionUnknown,
+    read_video_submission,
+    serialize_video_job,
+    video_route_fingerprints,
+)
+from novelvideo.utils.ref_image_hash import file_sha256
 from novelvideo.egress_context import ambient_egress_context
 from novelvideo.authz_retry import retry_authz_read
 from novelvideo.i18n_message import lmsg
@@ -40,6 +47,12 @@ from novelvideo.ports import (
     get_usage_meter,
     get_video_result_delivery,
     update_current_model_call_log,
+)
+from novelvideo.ports.video_receipts import (
+    VideoReceiptClaim,
+    VideoReceiptConflict,
+    VideoReceiptLeaseLost,
+    VideoSubmissionInProgress,
 )
 from novelvideo.ports.authz import AuthzError, detach_authz_error
 from novelvideo.ports.video_delivery import (
@@ -93,6 +106,15 @@ class VideoEgressError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(_VIDEO_EGRESS_ERROR_MESSAGES.get(code, "video egress failed"))
         self.code = code
+
+
+def _renew_receipt_hold(claim: VideoReceiptClaim) -> None:
+    try:
+        claim.renew()
+    except OSError as exc:
+        logger.warning(
+            "Receipt renewal failed for job %s (%s)", claim.job_id, type(exc).__name__
+        )
 
 
 def _video_egress_context(value: object):
@@ -157,13 +179,17 @@ async def _reserve_video_model_call(
     source: str,
     resolution: str | None = None,
     duration_seconds: int | float | str | None = 1,
+    submission_metadata: dict[str, str] | None = None,
 ) -> str:
+    metadata = {"source": source}
+    if submission_metadata is not None:
+        metadata.update(submission_metadata)
     return await get_usage_meter().reserve_current_model_call_credit(
         model=model,
         billing_kind="video",
         billing_params=_video_credit_billing_params(resolution=resolution),
         billing_quantity=duration_seconds,
-        metadata={"source": source},
+        metadata=metadata,
     )
 
 
@@ -206,60 +232,6 @@ async def _confirm_video_model_call(
         )
     except Exception:
         pass
-
-
-ACCEPTED_VIDEO_JOB_ROUTE_CHANGED_ERROR = (
-    "The accepted video job belongs to a different gateway or account than the "
-    "current configuration and cannot be resumed. The reserved credits were "
-    "released; run the node again."
-)
-ACCEPTED_VIDEO_JOB_RECEIPT_INVALID_ERROR = (
-    "The record of the accepted video job is unreadable, so the job cannot be "
-    "resumed. Any reserved credits recorded in it were released; run the node again."
-)
-
-
-def _read_accepted_video_job_receipt(
-    path: Path, route: str
-) -> tuple[dict[str, str] | None, str]:
-    """Read the receipt of an already accepted job.
-
-    Returns ``(None, "")`` when there is no receipt.  Otherwise returns the
-    identifiers that could be read and an error that is empty only when the
-    receipt can be used to resume polling on ``route``.
-    """
-    try:
-        text = path.read_text()
-    except FileNotFoundError:
-        return None, ""
-    except (OSError, ValueError):
-        text = ""
-    try:
-        receipt = json.loads(text)
-    except ValueError:
-        receipt = None
-    if not isinstance(receipt, dict):
-        receipt = {}
-
-    def field(name: str) -> str:
-        value = receipt.get(name)
-        return value if isinstance(value, str) else ""
-
-    accepted = {
-        "task_id": field("task_id"),
-        "provider_request_id": field("provider_request_id"),
-        "reservation_id": field("reservation_id"),
-    }
-    if (
-        not field("route")
-        or not accepted["task_id"]
-        or not isinstance(receipt.get("provider_request_id"), str)
-        or not isinstance(receipt.get("reservation_id"), str)
-    ):
-        return accepted, ACCEPTED_VIDEO_JOB_RECEIPT_INVALID_ERROR
-    if field("route") != route:
-        return accepted, ACCEPTED_VIDEO_JOB_ROUTE_CHANGED_ERROR
-    return accepted, ""
 
 
 class VideoGenStatus(Enum):
@@ -498,20 +470,13 @@ class SeedanceVideoGenerator(VideoGeneratorBase):
             raise ValueError("VOLCENGINE_VISUAL_API_KEY or ARK_API_KEY must be set")
 
     def _local_to_data_url(self, image_path: str) -> str:
-        """将本地图片转换为 data URL（base64）。"""
-        import base64
+        """将本地图片转换为 data URL（base64），图片先按参考图上限归一化。"""
+        import mimetypes
 
-        if image_path.lower().endswith(".png"):
-            mime_type = "image/png"
-        elif image_path.lower().endswith((".jpg", ".jpeg")):
-            mime_type = "image/jpeg"
-        else:
-            mime_type = "image/png"
+        from novelvideo.utils.reference_image import reference_file_to_data_url
 
-        with open(image_path, "rb") as f:
-            image_data = base64.b64encode(f.read()).decode()
-
-        return f"data:{mime_type};base64,{image_data}"
+        mime_type = mimetypes.guess_type(image_path)[0] or "image/png"
+        return reference_file_to_data_url(image_path, mime_type=mime_type)
 
     @staticmethod
     def _normalize_aspect_ratio(value: str | None) -> str:
@@ -927,8 +892,7 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
             raise ValueError("VOLCENGINE_VISUAL_API_KEY or ARK_API_KEY must be set")
 
     def _file_to_data_url(self, file_path: str) -> str:
-        """将本地文件转换为 data URL（base64）。"""
-        import base64
+        """将本地文件转换为 data URL（base64），图片先按参考图上限归一化。"""
         import mimetypes
 
         mime_type, _ = mimetypes.guess_type(file_path)
@@ -948,9 +912,9 @@ class Seedance2VideoGenerator(VideoGeneratorBase):
             }
             mime_type = mime_map.get(ext, "application/octet-stream")
 
-        with open(file_path, "rb") as f:
-            data = base64.b64encode(f.read()).decode()
-        return f"data:{mime_type};base64,{data}"
+        from novelvideo.utils.reference_image import reference_file_to_data_url
+
+        return reference_file_to_data_url(file_path, mime_type=mime_type)
 
     async def _download_video(self, url: str, output_path: str) -> bool:
         """下载视频文件。"""
@@ -1247,19 +1211,13 @@ class GrokVideoGenerator(VideoGeneratorBase):
             raise ValueError("XAI_API_KEY must be set for Grok video generation")
 
     def _local_to_data_url(self, image_path: str) -> str:
-        import base64
+        """将本地图片转换为 data URL（base64），图片先按参考图上限归一化。"""
+        import mimetypes
 
-        suffix = Path(image_path).suffix.lower()
-        if suffix == ".png":
-            mime_type = "image/png"
-        elif suffix in {".jpg", ".jpeg"}:
-            mime_type = "image/jpeg"
-        else:
-            mime_type = "image/png"
+        from novelvideo.utils.reference_image import reference_file_to_data_url
 
-        with open(image_path, "rb") as f:
-            encoded = base64.b64encode(f.read()).decode()
-        return f"data:{mime_type};base64,{encoded}"
+        mime_type = mimetypes.guess_type(image_path)[0] or "image/png"
+        return reference_file_to_data_url(image_path, mime_type=mime_type)
 
     async def _download_video(
         self, url: str, output_path: str, max_retries: int = 3
@@ -1587,6 +1545,10 @@ class HuimengVideoGenerator(VideoGeneratorBase):
         require_http_url: bool = False,
     ) -> str | None:
         from novelvideo.generators.huimengi import local_file_to_data_url
+        from novelvideo.utils.reference_image import (
+            bound_reference_data_url,
+            bounded_reference_file,
+        )
 
         text = str(value or "").strip()
         if not text:
@@ -1599,12 +1561,12 @@ class HuimengVideoGenerator(VideoGeneratorBase):
                     "human_review requires HTTP/HTTPS media URLs; "
                     f"unsupported direct media reference for {label}: data:"
                 )
-            return text
+            return bound_reference_data_url(text)
         if os.path.exists(text):
             if require_http_url:
                 from novelvideo.utils.oss_client import presign_or_upload_output
 
-                oss_url = presign_or_upload_output(text)
+                oss_url = presign_or_upload_output(str(bounded_reference_file(text)))
                 if not oss_url:
                     raise ValueError(
                         "human_review requires OSS presigned HTTP media URLs. "
@@ -1976,6 +1938,10 @@ class NewApiVideoError(RuntimeError):
         with_upstream_status(self, status_code)
 
 
+_STATUS_GET_TIMEOUT_SECONDS = 10.0
+_STATUS_MAX_BYTES = 256 * 1024
+
+
 class NewApiVideoGenerator(VideoGeneratorBase):
     """newAPI OpenAI-style async video task generator."""
 
@@ -2011,8 +1977,19 @@ class NewApiVideoGenerator(VideoGeneratorBase):
             NEWAPI_VIDEO_RESOLUTION,
         )
 
+        from novelvideo.model_providers.config import resolve
+
         self.egress_context = _video_egress_context(egress_context)
-        if self.egress_context is not None and self.egress_context.is_organization:
+        self._direct = (
+            resolve("video", requested=model or "")
+            if not (self.egress_context and self.egress_context.is_organization)
+            and api_key is None and endpoint is None
+            else None
+        )
+        if self._direct:
+            self.api_key, self.base_url = self._direct.credentials
+            model = self._direct.model
+        elif self.egress_context is not None and self.egress_context.is_organization:
             # Organization egress is request-scoped: the credential never lands on
             # the instance, so there is no local gateway to select a mode from.
             self.api_key = ""
@@ -2108,6 +2085,8 @@ class NewApiVideoGenerator(VideoGeneratorBase):
 
     @property
     def headers(self) -> dict[str, str]:
+        if self._direct:
+            return self._direct.provider.headers
         return {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -2126,7 +2105,10 @@ class NewApiVideoGenerator(VideoGeneratorBase):
     ) -> dict:
         async with aiohttp.ClientSession(timeout=self._client_timeout()) as session:
             async with session.post(
-                url, json=payload, headers=headers or self.headers
+                url,
+                json=payload,
+                headers=headers or self.headers,
+                allow_redirects=False,
             ) as resp:
                 text = await resp.text()
                 if resp.status < 200 or resp.status >= 300:
@@ -2154,26 +2136,42 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         *,
         headers: dict[str, str] | None = None,
     ) -> dict:
-        async with aiohttp.ClientSession(timeout=self._client_timeout()) as session:
-            async with session.get(url, headers=headers or self.headers) as resp:
-                text = await resp.text()
+        timeout = self._client_timeout()
+        request_headers = {**(headers or self.headers), "Accept-Encoding": "identity"}
+        async with aiohttp.ClientSession(timeout=timeout, auto_decompress=False) as session:
+            redirect = {"allow_redirects": False} if self._direct else {}
+            async with session.get(url, headers=request_headers, **redirect) as resp:
+                if resp.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
+                    raise ValueError("Unsupported video status response encoding")
+                if (resp.content_length or 0) > _STATUS_MAX_BYTES:
+                    raise ValueError("Video status response exceeds size limit")
+                body = bytearray()
+                async for chunk in resp.content.iter_chunked(16 * 1024):
+                    if len(body) + len(chunk) > _STATUS_MAX_BYTES:
+                        raise ValueError("Video status response exceeds size limit")
+                    body.extend(chunk)
+                text = body.decode("utf-8-sig")
                 if resp.status < 200 or resp.status >= 300:
                     request_id = self._extract_request_id(text, resp.headers)
                     raise NewApiVideoError(
-                        f"DramaClawAPI task query failed: HTTP {resp.status} - {text}",
+                        f"DramaClawAPI task query failed: HTTP {resp.status} - {text[:1024]}",
                         request_id=request_id,
                         status_code=resp.status,
                     )
                 try:
                     return json.loads(text)
                 except json.JSONDecodeError as exc:
-                    raise RuntimeError(
-                        f"DramaClawAPI task query returned invalid JSON: {text}"
+                    raise ValueError(
+                        "DramaClawAPI task query returned invalid JSON"
                     ) from exc
 
     async def _download_video(self, url: str, output_path: str) -> VideoDeliveryReceipt:
         from novelvideo.utils.media_download import download_to_path
 
+        if self._direct:
+            from novelvideo.model_providers.video import download_headers
+
+            return await download_to_path(url, output_path, headers=download_headers(self._direct, url))
         return await download_to_path(url, output_path)
 
     @staticmethod
@@ -2311,6 +2309,10 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         if normalized_mode == "text_to_video":
             return
 
+        frame_input = self._relay_frame_input
+        if self._direct and self._direct.provider.protocol in {"comfyui_native", "veo3", "volcengine_omni", "autodl_comfyui_h3"}:
+            from novelvideo.model_providers.video import frame_input
+
         if normalized_mode == "first_frame":
             first_frame_path = image_path
             if not first_frame_path:
@@ -2325,7 +2327,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 )
             if not first_frame_path:
                 raise ValueError("first frame is required for first_frame mode")
-            metadata["image_url"] = await self._relay_frame_input(first_frame_path)
+            metadata["image_url"] = await frame_input(first_frame_path)
             return
 
         if normalized_mode == "first_last_frame":
@@ -2334,11 +2336,11 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     "at least one keyframe is required for first_last_frame mode"
                 )
             if image_path:
-                metadata["first_frame_image"] = await self._relay_frame_input(
+                metadata["first_frame_image"] = await frame_input(
                     image_path
                 )
             if last_frame_path:
-                metadata["last_frame_image"] = await self._relay_frame_input(
+                metadata["last_frame_image"] = await frame_input(
                     str(last_frame_path)
                 )
             return
@@ -2365,7 +2367,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 continue
             seen.add(identity)
             if media_type == "image":
-                url = await self._relay_frame_input(path)
+                url = await frame_input(path)
             elif media_type == "link":
                 parsed = urllib.parse.urlsplit(path)
                 if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -2643,10 +2645,14 @@ class NewApiVideoGenerator(VideoGeneratorBase):
             return merged
         return task
 
+    @staticmethod
+    def _reported_task_id(task: dict):
+        return task.get("task_id") or task.get("id")
+
     @classmethod
     def _task_id_from_submit_response(cls, submitted: dict) -> str:
         task = cls._task_response_data(submitted)
-        return str(task.get("task_id") or task.get("id") or "").strip()
+        return str(cls._reported_task_id(task) or "").strip()
 
     async def _relay_seedance2_references(
         self,
@@ -2999,6 +3005,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         except Exception:
             raise VideoEgressError("EGRESS_OPERATION_TRANSITION_FAILED") from None
 
+    @serialize_video_job
     async def generate(
         self,
         image_path: Optional[str],
@@ -3131,41 +3138,84 @@ class NewApiVideoGenerator(VideoGeneratorBase):
         last_delivery_error = ""
         request_base_url = self.base_url
         request_headers = self.headers if not organization_request else None
-        receipt_path = None if organization_request else kwargs.get("accepted_job_receipt")
-        if receipt_path is not None:
+        claim = None if organization_request else kwargs.get("video_receipt_claim")
+        binding = (
+            {"resume": kwargs["video_resume"]} if kwargs.get("video_resume") else {}
+        )
+        if claim is not None:
             # The receipt belongs to one Freezone job and one gateway account.
-            route = hashlib.sha256(
-                json.dumps([request_base_url, self.model, self.api_key]).encode()
-            ).hexdigest()
-            accepted, receipt_error = _read_accepted_video_job_receipt(receipt_path, route)
+            route_metadata = video_route_fingerprints(
+                request_base_url, self.model, self.api_key
+            )
+            route = route_metadata["freezone_video_route_fingerprint"]
+            accepted = read_video_submission(
+                claim,
+                route,
+                allow_new=kwargs.get("allow_new_video_submission", True),
+            )
             if accepted is not None:
                 provider_request_id = accepted["provider_request_id"]
                 reservation_id = accepted["reservation_id"]
-                if not receipt_error:
-                    task_id = accepted["task_id"]
-            if receipt_error:
-                # The accepted job may still be running upstream, so this run
-                # must not submit another one.  Release what the receipt
-                # reserved and drop it, so the job ends instead of failing the
-                # same way on every redelivery.
-                log(f"Accepted video job cannot be resumed: {receipt_error}")
-                if reservation_id:
-                    await _refund_video_model_call(
-                        reservation_id,
-                        source="newapi_video_generation",
-                        error="accepted_job_receipt_unusable",
-                        provider_request_id=provider_request_id,
-                        provider_task_id=accepted["task_id"],
+                task_id = accepted["task_id"]
+                if binding and not accepted.get("resume"):
+                    claim.write({**accepted, **binding})
+                if (
+                    binding
+                    and accepted.get("resume", binding["resume"]) != binding["resume"]
+                ):
+                    raise VideoSubmissionUnknown(
+                        claim.job_id, "recovery_binding_changed"
                     )
-                try:
-                    receipt_path.unlink(missing_ok=True)
-                except OSError as exc:
-                    log(f"Accepted video job receipt cleanup failed: {type(exc).__name__}")
-                return VideoGenResult(
-                    status=VideoGenStatus.FAILED,
-                    error=receipt_error,
-                    task_id=accepted["task_id"] or None,
-                )
+
+                if binding and accepted.get("delivery_state") == "completed":
+                    output = Path(output_path)
+                    if (
+                        output.is_file()
+                        and 0 < output.stat().st_size == accepted.get("delivery_size")
+                        and await asyncio.to_thread(file_sha256, output)
+                        == accepted.get("delivery_sha256")
+                    ):
+                        return VideoGenResult(
+                            status=VideoGenStatus.DONE,
+                            video_path=output_path,
+                            task_id=task_id,
+                            provider_task_id=task_id,
+                            duration_seconds=float(duration),
+                        )
+                if binding and accepted.get("delivery_state") in {
+                    "failed",
+                    "cancelled",
+                }:
+                    # The worker may have died between recording the provider's
+                    # terminal outcome and releasing its reservation.
+                    if reservation_id:
+                        await _refund_video_model_call(
+                            reservation_id,
+                            source="newapi_video_generation",
+                            error="Video provider reported a terminal failure",
+                            provider_request_id=provider_request_id,
+                            provider_task_id=task_id,
+                        )
+                    return VideoGenResult(
+                        status=VideoGenStatus.FAILED,
+                        task_id=task_id,
+                        error="Video provider reported a terminal failure",
+                    )
+
+        def record_delivery(state, **details):
+            if claim is None or not binding:
+                return
+            claim.write(
+                {
+                    "route": route,
+                    "task_id": task_id,
+                    "provider_request_id": provider_request_id,
+                    "reservation_id": reservation_id,
+                    **binding,
+                    "delivery_state": state,
+                    **details,
+                },
+            )
 
         if organization_request:
             from novelvideo.ports import get_egress_operation_port
@@ -3221,6 +3271,32 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 "Authorization": f"Bearer {resolved.api_key}",
                 "Content-Type": "application/json",
             }
+
+        async def release_unsubmitted_reservation() -> None:
+            if reservation_id and not submit_attempted and not task_id:
+                await _refund_video_model_call(
+                    reservation_id,
+                    source="newapi_video_generation",
+                    error="receipt_claim_lost",
+                )
+
+        async def defer_model_settlement(source: str, **details):
+            if reservation_id and not provider_settled:
+                try:
+                    await get_usage_meter().mark_model_call_credit_settlement_for_review(
+                        reservation_id,
+                        metadata={
+                            "source": source,
+                            "provider_request_id": provider_request_id,
+                            "provider_task_id": task_id or "",
+                            **details,
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.error(
+                        "model_call_settlement_review_enqueue_failed",
+                        extra={"safe_error_type": type(exc).__name__, "error_id": uuid.uuid4().hex},
+                    )
 
         async def fail_before_submit(error: str) -> VideoGenResult:
             nonlocal operation_terminal
@@ -3527,15 +3603,44 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     payload, media_type="video"
                 )
                 payload = enforce_newapi_video_duration_contract(payload)
+                submit_url = f"{request_base_url}/video/generations"
+                submit_payload = payload
+                if self._direct and not organization_request:
+                    from novelvideo.model_providers import video
+
+                    submit_url, submit_payload = await video.submission(self._direct, payload)
+                if claim is not None:
+                    claim.write({"state": "submitting", "route": route, **binding})
                 reservation_id = await _reserve_video_model_call(
                     self.model,
                     source="newapi_video_generation",
                     resolution=request_resolution,
                     duration_seconds=duration,
+                    **(
+                        {
+                            "submission_metadata": {
+                                **route_metadata,
+                                "freezone_video_operation_id": claim.job_id,
+                            }
+                        }
+                        if claim is not None and tracking_task_type != "single_video"
+                        else {}
+                    ),
                 )
+                if claim is not None and reservation_id:
+                    claim.write(
+                        {
+                            "state": "submitting",
+                            "route": route,
+                            "reservation_id": reservation_id,
+                            **binding,
+                        },
+                    )
                 await update_current_model_call_log(
                     request_payload=payload,
                 )
+                if claim is not None:
+                    _renew_receipt_hold(claim)
                 submit_attempted = True
                 if organization_request:
                     submitted = await self._post_json(
@@ -3544,14 +3649,34 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         headers=request_headers,
                     )
                 else:
-                    submitted = await self._post_json(
-                        f"{request_base_url}/video/generations", payload
-                    )
-                await update_current_model_call_log(
-                    response_payload=submitted,
-                )
+                    submitted = await self._post_json(submit_url, submit_payload)
+                    if self._direct:
+                        submitted = {
+                            **video.normalize_task(self._direct, submitted),
+                            "_newapi_request_id": submitted.get("_newapi_request_id", ""),
+                        }
                 task_id = self._task_id_from_submit_response(submitted)
                 provider_request_id = str(submitted.get("_newapi_request_id") or "").strip()
+                if claim is not None:
+                    if not task_id:
+                        raise VideoSubmissionUnknown(
+                            claim.job_id, "missing_task_id", reservation_id
+                        )
+                    try:
+                        claim.write(
+                            {
+                                "route": route,
+                                "task_id": task_id,
+                                **binding,
+                                "provider_request_id": provider_request_id,
+                                "reservation_id": reservation_id,
+                            },
+                        )
+                    except (OSError, VideoReceiptConflict, VideoReceiptLeaseLost) as exc:
+                        raise VideoSubmissionUnknown(
+                            claim.job_id, "receipt_write_failed", reservation_id, task_id
+                        ) from exc
+                await update_current_model_call_log(response_payload=submitted)
                 if not task_id:
                     if organization_request:
                         await self._mark_operation_unknown(
@@ -3585,15 +3710,6 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         authz_version=egress_context.authz_version,
                     )
                     operation_version = accepted.version
-                if receipt_path is not None:
-                    from novelvideo.utils.state_index_files import write_json_atomic
-
-                    write_json_atomic(receipt_path, {
-                        "route": route,
-                        "task_id": task_id,
-                        "provider_request_id": provider_request_id,
-                        "reservation_id": reservation_id,
-                    })
                 try:
                     await get_usage_meter().mark_current_paid_execution_attempt(
                         status="accepted",
@@ -3607,6 +3723,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 log(f"任务已提交: {task_id}")
                 progress(0.2)
 
+            consecutive_poll_errors = 0
             for poll_count in range(max_polls):
                 if organization_request:
                     running_authority_error = None
@@ -3634,15 +3751,45 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         )
                     if running_authority_error is not None:
                         raise running_authority_error from None
-                    polled = await self._get_json(
-                        f"{request_base_url}/video/generations/{task_id}",
-                        headers=request_headers,
-                    )
-                else:
-                    polled = await self._get_json(
-                        f"{request_base_url}/video/generations/{task_id}"
-                    )
+                if claim is not None:
+                    _renew_receipt_hold(claim)
+                poll_url = f"{request_base_url}/video/generations/{task_id}"
+                try:
+                    if self._direct and not organization_request:
+                        from novelvideo.model_providers import video
+
+                        poll_url = video.poll_url(self._direct, task_id)
+                    if organization_request:
+                        polled = await self._get_json(poll_url, headers=request_headers)
+                    elif kwargs.get("recovery_poll_once"):
+                        async with asyncio.timeout(_STATUS_GET_TIMEOUT_SECONDS):
+                            polled = await self._get_json(poll_url)
+                    else:
+                        polled = await self._get_json(poll_url)
+                    if self._direct and not organization_request:
+                        polled = video.normalize_task(self._direct, polled, task_id)
+                except (aiohttp.ClientError, OSError, ValueError, RecursionError, NewApiVideoError):
+                    if claim is not None:
+                        raise VideoSubmissionUnknown(
+                            claim.job_id, "accepted_poll_incomplete", reservation_id, task_id
+                        ) from None
+                    # Without a local receipt, retry the accepted ID within this call.
+                    consecutive_poll_errors += 1
+                    if consecutive_poll_errors >= 3 or poll_count + 1 == max_polls:
+                        break
+                    await asyncio.sleep(poll_interval)
+                    continue
+                consecutive_poll_errors = 0
                 task = self._task_response_data(polled)
+                reported_id = self._reported_task_id(task)
+                if (
+                    claim is not None
+                    and reported_id
+                    and str(reported_id) != task_id
+                ):
+                    raise VideoSubmissionUnknown(
+                        claim.job_id, "poll_identity_mismatch", reservation_id
+                    )
                 status = str(task.get("status") or "").lower()
                 progress(0.2 + (poll_count / max(max_polls, 1)) * 0.7)
 
@@ -3821,6 +3968,13 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                             )
                             await asyncio.sleep(poll_interval)
                             continue
+                        if exc.retryable and claim is not None:
+                            raise VideoSubmissionUnknown(
+                                claim.job_id,
+                                "accepted_delivery_incomplete",
+                                reservation_id,
+                                task_id,
+                            ) from exc
                         if organization_request:
                             await self._mark_operation_unknown(
                                 operation_port,
@@ -3906,6 +4060,23 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                         )
                         operation_version = completed.version
                         operation_terminal = True
+                    if claim is not None and binding:
+                        output = Path(output_path)
+                        if not output.is_file() or not (size := output.stat().st_size):
+                            raise VideoSubmissionUnknown(
+                                claim.job_id,
+                                "accepted_delivery_incomplete",
+                                reservation_id,
+                                task_id,
+                            )
+                        digest = (
+                            delivery.sha256
+                            if isinstance(delivery, VideoDeliveryReceipt)
+                            else await asyncio.to_thread(file_sha256, output)
+                        )
+                        record_delivery(
+                            "completed", delivery_size=size, delivery_sha256=digest
+                        )
                     return VideoGenResult(
                         status=VideoGenStatus.DONE,
                         video_url=video_url,
@@ -3949,6 +4120,7 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                             expected_version=operation_version,
                         )
                         operation_terminal = True
+                    record_delivery("cancelled" if status in {"canceled", "cancelled"} else "failed")
                     update_request_status(task_id, "failed", safe_task_error)
                     await _refund_video_model_call(
                         reservation_id,
@@ -3970,6 +4142,23 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                     )
                 await asyncio.sleep(poll_interval)
 
+            if claim is not None and task_id:
+                raise VideoSubmissionUnknown(
+                    claim.job_id, "accepted_poll_incomplete", reservation_id, task_id
+                )
+            if consecutive_poll_errors or (
+                task_id and not provider_completed and not organization_request
+            ):
+                if organization_request:
+                    await self._mark_operation_unknown(
+                        operation_port, operation_claim, expected_version=operation_version
+                    )
+                    operation_terminal = True
+                await defer_model_settlement("video_accepted_poll_incomplete")
+                return VideoGenResult(
+                    status=VideoGenStatus.PROCESSING, task_id=task_id,
+                    provider_task_id=task_id, error="VIDEO_STATUS_UNAVAILABLE",
+                )
             timeout_error = (
                 last_delivery_error or "Timeout waiting for DramaClawAPI video task"
             )
@@ -4002,32 +4191,39 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 error=timeout_error,
                 task_id=task_id,
             )
+        except VideoReceiptLeaseLost:
+            await release_unsubmitted_reservation()
+            raise
+        except (VideoSubmissionInProgress, VideoSubmissionUnknown):
+            raise
+        except asyncio.CancelledError:
+            if claim is not None and (submit_attempted or task_id):
+                raise VideoSubmissionUnknown(
+                    claim.job_id,
+                    "accepted_poll_incomplete" if task_id else "interrupted_submit",
+                    reservation_id,
+                    task_id or "",
+                )
+            raise
         except RunningTaskAuthorityIndeterminate as exc:
             # Provider acceptance is already durable.  This branch must not
             # resubmit the provider request or decide refund/confirm locally.
-            if reservation_id and not provider_settled:
-                try:
-                    await get_usage_meter().mark_model_call_credit_settlement_for_review(
-                        reservation_id,
-                        metadata={
-                            "source": "video_post_accept_authz_indeterminate",
-                            "failure_kind": exc.failure_kind,
-                            "provider_request_id": provider_request_id,
-                            "provider_task_id": task_id or "",
-                        },
-                    )
-                except Exception as review_exc:  # noqa: BLE001
-                    logger.error(
-                        "model_call_settlement_review_enqueue_failed",
-                        extra={
-                            "safe_error_type": type(review_exc).__name__,
-                            "error_id": uuid.uuid4().hex,
-                        },
-                    )
+            await defer_model_settlement(
+                "video_post_accept_authz_indeterminate", failure_kind=exc.failure_kind
+            )
             raise
         except VideoEgressError:
             raise
         except NewApiVideoError as exc:
+            if claim is not None and (submit_attempted or task_id):
+                # The gateway can retry channels internally. Even its last HTTP
+                # 4xx cannot prove that all previous channel attempts were rejected.
+                raise VideoSubmissionUnknown(
+                    claim.job_id,
+                    "accepted_poll_incomplete" if task_id else "ambiguous_submit",
+                    reservation_id,
+                    task_id or "",
+                ) from exc
             await update_current_model_call_log(
                 response_payload={
                     "status_code": exc.status_code,
@@ -4104,6 +4300,29 @@ class NewApiVideoGenerator(VideoGeneratorBase):
                 task_id=task_id,
             )
         except Exception as exc:
+            if claim is not None:
+                if not task_id and isinstance(exc, aiohttp.ClientConnectorError):
+                    # No connection was made, and POST redirects are disabled.
+                    submit_attempted = False
+                    await get_usage_meter().mark_current_paid_execution_attempt(
+                        status="rejected_no_cost",
+                        metadata={
+                            "source": "newapi_video_generation",
+                            "error": "connection_not_established",
+                        },
+                    )
+                if submit_attempted or task_id:
+                    raise VideoSubmissionUnknown(
+                        claim.job_id,
+                        "accepted_poll_incomplete" if task_id else "ambiguous_submit",
+                        reservation_id,
+                        task_id or "",
+                    ) from exc
+                try:
+                    claim.discard()
+                except VideoReceiptLeaseLost:
+                    await release_unsubmitted_reservation()
+                    raise
             await update_current_model_call_log(
                 error_message=type(exc).__name__,
             )
@@ -4715,6 +4934,16 @@ def newapi_video_backend_options(
     from novelvideo.config import NEWAPI_VIDEO_MODELS
     from novelvideo.shared.runtime_env import is_ce_effective
 
+    from novelvideo.model_providers.config import active_config
+
+    builtin = active_config()
+    if builtin:
+        from novelvideo.model_gateway_settings import get_builtin_media_model_catalog
+
+        return {
+            f"newapi_{entry['id']}": entry["label"]
+            for entry in get_builtin_media_model_catalog("video")
+        }
     models = [
         model
         for model in NEWAPI_VIDEO_MODELS

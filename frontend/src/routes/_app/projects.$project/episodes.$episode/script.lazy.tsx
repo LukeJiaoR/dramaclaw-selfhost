@@ -684,7 +684,10 @@ function ScriptTabContent() {
                   <Lightbulb className="size-3.5" />
                 )}
                 {t("episode.script.aiSuggestSettings")}
-                <CreditCostInline display={generateRewriteCostDisplay} />
+                <CreditCostInline
+                  display={generateRewriteCostDisplay}
+                  promotion={generateRewriteCost.data?.data.promotion}
+                />
               </Button>
               <Button
                 variant="outline"

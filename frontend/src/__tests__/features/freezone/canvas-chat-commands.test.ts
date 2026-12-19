@@ -553,8 +553,6 @@ describe("canvas chat commands", () => {
   it.each([
     "newapi_seedance-2.0-fast",
     "newapi_seedance-2.0",
-    "newapi_seedance-1.5-pro",
-    "newapi_seedance-1.0-pro-fast",
   ])("accepts the workflow compiler's canonical video model %s", (model) => {
     const envelopes = extractCanvasChatCommandEnvelopes([{
       schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
@@ -569,6 +567,20 @@ describe("canvas chat commands", () => {
     expect(result.applied).toBe(1);
     expect(useCanvasStore.getState().nodes[0]?.data.model).toBe(model);
   });
+
+  it.each(["newapi_seedance-1.0-pro", "newapi_seedance-1.0-pro-fast", "newapi_seedance-1.5-pro"])(
+    "rejects retired video model %s without substituting another model", (model) => {
+      const envelopes = extractCanvasChatCommandEnvelopes([{
+        schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
+        commands: [{ type: "create_node", node_type: CANVAS_NODE_TYPES.video,
+          data: { displayName: "测试视频", prompt: "雨夜撑伞", model } }],
+      }]);
+      const result = applyCanvasChatCommands(envelopes);
+      expect(result.errors).toEqual([expect.stringContaining(`field model value "${model}" is not a valid option`)]);
+      expect(result.applied).toBe(0);
+      expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    },
+  );
 
   it("keeps an ordinary upstream action when the same source feeds an unrelated Recipe", async () => {
     const store = useCanvasStore.getState();
@@ -2716,7 +2728,7 @@ describe("canvas chat commands", () => {
     expect(positions.get(thirdId)?.y).toBe(0);
   });
 
-  it("uses the Hermes-compatible 2×2 grid for a grouped workflow", () => {
+  it("packs a grouped workflow into a 2×2 grid without dropping its connections", () => {
     const store = useCanvasStore.getState();
     store.setCanvasData(
       [
@@ -2764,24 +2776,22 @@ describe("canvas chat commands", () => {
       (nodeId) => positions.get(nodeId)!,
     );
     expect(a).toEqual({ x: 20, y: 34 });
-    expect(b).toEqual({ x: 252, y: 34 });
-    expect(c).toEqual({ x: 20, y: 216 });
-    expect(d).toEqual({ x: 252, y: 216 });
+    expect(b).toEqual({ x: 284, y: 34 });
+    expect(c).toEqual({ x: 20, y: 232 });
+    expect(d).toEqual({ x: 284, y: 232 });
+    expect(useCanvasStore.getState().edges.map((edge) => edge.id)).toEqual(["a-b", "b-c", "c-d"]);
   });
 
-  it("uses the exact legacy Hermes grid geometry for external MCP workflows", () => {
+  it("lays out mixed card sizes from external MCP using the supplied node order", () => {
     useCanvasStore.getState().setCanvasData(
       [
-        { id: "a", position: { x: 0, y: 0 } },
-        { id: "b", position: { x: 400, y: 0 } },
-        { id: "c", position: { x: 0, y: 300 } },
-        { id: "d", position: { x: 400, y: 300 } },
+        { id: "a", position: { x: 0, y: 0 }, width: 540, height: 450 },
+        { id: "b", position: { x: 400, y: 0 }, width: 680, height: 600 },
+        { id: "c", position: { x: 0, y: 300 }, width: 600, height: 460 },
+        { id: "d", position: { x: 400, y: 300 }, width: 880, height: 500 },
       ].map((node) => ({
         ...node,
         type: CANVAS_NODE_TYPES.imageEdit,
-        width: 200,
-        height: 150,
-        style: { width: 200, height: 150 },
         data: { imageUrl: `${node.id}.png` },
       })),
       [],
@@ -2812,14 +2822,108 @@ describe("canvas chat commands", () => {
     expect(result.errors).toEqual([]);
     const nodes = useCanvasStore.getState().nodes;
     const positions = new Map(nodes.map((node) => [node.id, node.position]));
-    expect(positions.get("d")).toEqual({ x: 60, y: 80 });
-    expect(positions.get("b")).toEqual({ x: 580, y: 80 });
-    expect(positions.get("a")).toEqual({ x: 60, y: 440 });
-    expect(positions.get("c")).toEqual({ x: 580, y: 440 });
+    expect(positions.get("d")).toEqual({ x: 20, y: 34 });
+    expect(positions.get("b")).toEqual({ x: 964, y: 34 });
+    expect(positions.get("a")).toEqual({ x: 20, y: 682 });
+    expect(positions.get("c")).toEqual({ x: 964, y: 682 });
 
     const group = nodes.find((node) => node.type === CANVAS_NODE_TYPES.group);
-    expect(group?.style?.width).toBe(720);
-    expect(group?.style?.height).toBe(610);
+    expect(group?.style?.width).toBe(1664);
+    expect(group?.style?.height).toBe(1162);
+  });
+
+  it("tidies and frames only the new cards when a batch supplies no positions", () => {
+    const original = useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.textAnnotation, { x: 30, y: 20 });
+    const result = applyCanvasChatCommands(extractCanvasChatCommandEnvelopes([{
+      schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
+      commands: ["one", "two", "three", "four"].map((title) => ({
+        type: "create_node", node_type: CANVAS_NODE_TYPES.textAnnotation,
+        data: { title, content: title },
+      })),
+    }]));
+    expect(result.errors).toEqual([]);
+    const state = useCanvasStore.getState();
+    expect(state.pendingFitNodeIds).toEqual(result.createdNodeIds);
+    const [first, second, third, fourth] = result.createdNodeIds.map((id) => state.nodes.find((n) => n.id === id)!);
+    expect(first.position.y).toEqual(second.position.y);
+    expect(first.position.x).toEqual(third.position.x);
+    expect(second.position.x).toEqual(fourth.position.x);
+    expect(third.position.y).toBeGreaterThan(first.position.y);
+    expect(state.nodes.find((n) => n.id === original)?.position).toEqual({ x: 30, y: 20 });
+  });
+
+  it("frames an ordered three-column layout, supports no camera movement, and undoes in one step", () => {
+    const ids = ["c", "a", "b", "d"];
+    const cards = [...ids, "untouched"].map((id, index) => ({
+      id, type: CANVAS_NODE_TYPES.textAnnotation, data: {}, width: 200, height: 100,
+      position: { x: index * 1200, y: index * 500 },
+    }));
+    useCanvasStore.getState().setCanvasData(cards, []);
+    const run = (command: unknown) => applyCanvasChatCommands(extractCanvasChatCommandEnvelopes([{
+      schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION, commands: [command],
+    }]));
+    expect(run({ type: "layout_nodes", node_ids: ids, mode: "grid", columns: 3 }).errors).toEqual([]);
+    const current = useCanvasStore.getState();
+    const [a, b, c, d, last] = current.nodes;
+    expect(a.position.y).toBe(b.position.y);
+    expect(a.position.y).toBe(c.position.y);
+    expect(d.position.x).toBe(a.position.x);
+    expect(d.position.y).toBeGreaterThan(a.position.y);
+    expect(last.position).toEqual(cards[4].position);
+    expect(current.pendingFitNodeIds).toEqual(ids);
+    current.undo();
+    expect(useCanvasStore.getState().nodes.map((n) => n.position)).toEqual(cards.map((n) => n.position));
+    expect(run({ type: "layout_nodes", mode: "vertical", align: "end", node_ids: ids, focus: false }).errors).toEqual([]);
+    expect(useCanvasStore.getState().pendingFitNodeIds).toBeNull();
+    expect(useCanvasStore.getState().pendingFocusNodeId).toBeNull();
+    expect(run({ type: "select_nodes", node_ids: ids, focus: false }).errors).toEqual([]);
+    expect(useCanvasStore.getState().pendingFocusNodeId).toBeNull();
+  });
+
+  it("uses the active canvas history for standalone undo and redo commands", () => {
+    const id = useCanvasStore.getState().addNode(CANVAS_NODE_TYPES.textAnnotation, { x: 0, y: 0 });
+    const run = (action: 'undo' | 'redo') => applyCanvasChatCommands(extractCanvasChatCommandEnvelopes([{
+      schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION, commands: [{ type: 'canvas_control', action }],
+    }]));
+
+    expect(run('undo').commandResults[0]).toMatchObject({ status: 'success', action: 'undo' });
+    expect(useCanvasStore.getState().nodes).toHaveLength(0);
+    expect(run('redo').commandResults[0]).toMatchObject({ status: 'success', action: 'redo' });
+    expect(useCanvasStore.getState().nodes.map((node) => node.id)).toEqual([id]);
+    expect(run('redo').commandResults[0]).toMatchObject({ status: 'error' });
+  });
+
+  it.each([
+    ['storyboard', CANVAS_NODE_TYPES.imageGen, { imageUrl: '/static/frame.png' }, 'storyboardGroup'],
+    ['story', CANVAS_NODE_TYPES.video, {}, 'storyGroup'],
+  ] as const)("creates an actual %s group through a canvas command", (groupKind, nodeType, data, flag) => {
+    const store = useCanvasStore.getState();
+    const ids = [0, 1].map((x) => store.addNode(nodeType, { x, y: 0 }, data));
+    const result = applyCanvasChatCommands(extractCanvasChatCommandEnvelopes([{
+      schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
+      commands: [{ type: 'group_nodes', node_ids: ids, group_kind: groupKind, label: 'Sequence' }],
+    }]));
+    expect(result.errors).toEqual([]);
+    const [groupId] = result.createdNodeIds;
+    const nodes = useCanvasStore.getState().nodes;
+    expect(nodes.find((node) => node.id === groupId)?.data).toMatchObject({ [flag]: true, label: 'Sequence' });
+    expect(nodes.filter((node) => node.parentId === groupId).map((node) => node.id)).toEqual(ids);
+  });
+
+  it("reports a view command as applied only after the open canvas acknowledges it", async () => {
+    const envelopes = extractCanvasChatCommandEnvelopes([{
+      schema_version: CANVAS_CHAT_COMMANDS_SCHEMA_VERSION,
+      commands: [{ type: 'canvas_control', action: 'fit_view' }],
+    }]);
+    expect((await applyCanvasChatCommandsAsync(envelopes)).commandResults[0].status).toBe('error');
+
+    const receive = vi.fn(({ accept }) => accept(Promise.resolve(true)));
+    const unsubscribe = canvasEventBus.subscribe('freezone/canvas-view', receive);
+    try {
+      const result = await applyCanvasChatCommandsAsync(envelopes);
+      expect(receive).toHaveBeenCalledWith(expect.objectContaining({ action: 'fit_view', accept: expect.any(Function) }));
+      expect(result.commandResults[0]).toMatchObject({ status: 'success', action: 'fit_view' });
+    } finally { unsubscribe(); }
   });
 
   it("treats an immediate unknown select_nodes id as an implicit client id for a created node", () => {
@@ -3803,6 +3907,7 @@ describe("canvas chat commands", () => {
     expect(selectedIds).toEqual([existingId, createdId]);
     expect(state.selectedNodeId).toBeNull();
     expect(state.pendingFocusNodeId).toBe(existingId);
+    expect(state.pendingFitNodeIds).toEqual([existingId, createdId]);
   });
 
   it("focuses the outer group after selecting newly grouped workflow nodes", () => {
@@ -3844,6 +3949,7 @@ describe("canvas chat commands", () => {
     expect(result.errors).toEqual([]);
     expect(first?.parentId).toBeTruthy();
     expect(state.pendingFocusNodeId).toBe(first?.parentId);
+    expect(state.pendingFitNodeIds).toEqual([firstId, result.createdNodeIds[1]]);
     expect(state.nodes.find((node) => node.id === first?.parentId)?.parentId).toBeUndefined();
   });
 

@@ -29,7 +29,7 @@ from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
-from novelvideo.chat import mcp_runtime
+from novelvideo.chat import mcp_runtime, request_context
 from novelvideo.chat.mcp_compact_schemas import compact_codex_tool
 from novelvideo.chat.mcp_runtime import (
     _integer_string_argument_paths as _integer_string_argument_paths,
@@ -171,14 +171,20 @@ def _tool_index(*plugins: Any) -> dict[str, tuple[dict[str, Any], Any]]:
     return index
 
 
-_PLUGIN_CACHE: dict[tuple[str, bool], Any] = {}
-_PLUGIN_TOOL_CACHE: dict[tuple[str, bool], ToolIndex] = {}
+_PLUGIN_CACHE: dict[tuple[str, bool, bool], Any] = {}
+_PLUGIN_TOOL_CACHE: dict[tuple[str, bool, bool], ToolIndex] = {}
 SERVER = Server("dramaclaw", version="0.1.0")
 _EXCLUDE_STORY_TOOLS = False
 
 
+def _plugin_cache_key(plugin_name: str) -> tuple[str, bool, bool]:
+    # A plugin fixes host-dependent tools and schemas while it loads, so one loaded
+    # from the process environment is not reused inside a request scope, or the reverse.
+    return (plugin_name, _EXCLUDE_STORY_TOOLS, request_context.active())
+
+
 def _plugin(plugin_name: str) -> Any:
-    cache_key = (plugin_name, _EXCLUDE_STORY_TOOLS)
+    cache_key = _plugin_cache_key(plugin_name)
     plugin = _PLUGIN_CACHE.get(cache_key)
     if plugin is None:
         plugin = _load_plugin(plugin_name)
@@ -192,7 +198,7 @@ def _agent_plugin_name() -> str:
 
 
 def _plugin_tools(plugin_name: str) -> dict[str, tuple[dict[str, Any], Any]]:
-    cache_key = (plugin_name, _EXCLUDE_STORY_TOOLS)
+    cache_key = _plugin_cache_key(plugin_name)
     tools = _PLUGIN_TOOL_CACHE.get(cache_key)
     if tools is None:
         tools = _tool_index(_plugin(plugin_name))
@@ -212,20 +218,33 @@ _MISSING_PROJECT_ERROR = (
 _PROJECT_DISCOVERY_HINT = " Call freezone_list_projects and pass project_id."
 
 
-def _external_unbound_freezone() -> bool:
-    # Only external MCP connections opt into per-call project selection.
-    if os.environ.get("DRAMACLAW_EXTERNAL_MCP", "").strip() != "1":
+def _external_key_freezone() -> bool:
+    if request_context.get("DRAMACLAW_EXTERNAL_MCP", "").strip() != "1":
         return False
-    # Keep other plugins and already-bound connections on their existing paths.
-    if _agent_plugin_name() != "freezone" or _scope_kind() != "home":
+    if _agent_plugin_name() != "freezone":
         return False
     plugin = _plugin("freezone")
     # Turn tokens take precedence over keys; hosted turns also set EXTERNAL_MCP.
     return plugin._agent_key_configured() and not plugin._agent_token_configured()
 
 
+def _external_unbound_freezone() -> bool:
+    return _external_key_freezone() and _scope_kind() == "home"
+
+
 def server_instructions() -> str | None:
     return _PROJECT_DISCOVERY_INSTRUCTIONS if _external_unbound_freezone() else None
+
+
+def _project_discovery_guidance() -> str:
+    project_id = request_context.get("DRAMACLAW_PROJECT_ID", "").strip()
+    if not project_id:
+        return _PROJECT_DISCOVERY_INSTRUCTIONS
+    return (
+        f"This connection is already bound to project {project_id}. "
+        "Other Freezone tools act on it without project_id. "
+        "This list shows the projects this agent key can access."
+    )
 
 
 def _list_freezone_projects(arguments: dict[str, Any]) -> str:
@@ -246,7 +265,7 @@ def _list_freezone_projects(arguments: dict[str, Any]) -> str:
         "ok": True,
         "projects": projects,
         "count": len(projects),
-        "agent_instruction": _PROJECT_DISCOVERY_INSTRUCTIONS,
+        "agent_instruction": _project_discovery_guidance(),
     }, ensure_ascii=False)
 
 
@@ -291,10 +310,11 @@ _PROJECT_DISCOVERY_SCHEMA = {
 def _agent_tools() -> dict[str, tuple[dict[str, Any], Any]]:
     """Load only the plugin belonging to the active agent profile."""
     tools = _plugin_tools(_agent_plugin_name())
-    if _external_unbound_freezone():
-        return {**tools, "freezone_list_projects": (
-            _PROJECT_DISCOVERY_SCHEMA, _list_freezone_projects,
-        )}
+    if _external_key_freezone():
+        schema = _PROJECT_DISCOVERY_SCHEMA
+        if _scope_kind() == "project":
+            schema = {**schema, "description": _project_discovery_guidance()}
+        return {**tools, "freezone_list_projects": (schema, _list_freezone_projects)}
     if _scope_kind() == "home":
         return {name: tools[name] for name in sorted(HOME_TOOL_NAMES) if name in tools}
     return tools
@@ -406,21 +426,23 @@ HOME_TOOL_NAMES = frozenset(
 
 
 def _scope_kind() -> str:
-    return "project" if os.environ.get("DRAMACLAW_PROJECT_ID", "").strip() else "home"
+    return (
+        "project" if request_context.get("DRAMACLAW_PROJECT_ID", "").strip() else "home"
+    )
 
 
 def _freezone_canvas_mode() -> bool:
     """Detect Freezone even when a shared App Server drops one env flag."""
-    if os.environ.get("DRAMACLAW_TOOL_MODE", "").strip() == "freezone_canvas":
+    if request_context.get("DRAMACLAW_TOOL_MODE", "").strip() == "freezone_canvas":
         return True
     return (
         bool(
-            os.environ.get("DRAMACLAW_CANVAS_ID", "").strip()
-            and os.environ.get("DRAMACLAW_AGENT_PROFILE", "")
+            request_context.get("DRAMACLAW_CANVAS_ID", "").strip()
+            and request_context.get("DRAMACLAW_AGENT_PROFILE", "")
             .strip()
             .startswith("freezone")
         )
-        or os.environ.get("DRAMACLAW_CHAT_SURFACE", "").strip() == "freezone"
+        or request_context.get("DRAMACLAW_CHAT_SURFACE", "").strip() == "freezone"
     )
 
 
@@ -913,6 +935,22 @@ def _tool_call_hooks(name: str) -> mcp_runtime.ToolCallHooks:
         collect_all_errors=lambda name: False,
         adapt_result=_adapt_external_agent_tool_result,
         normalize_result=_normalize_structured_result,
+    )
+
+
+def load_workflow_draft_tool_schemas() -> ToolIndex:
+    """Load the bundled tool definitions before a hosted Codex turn starts."""
+    return _plugin_tools("freezone")
+
+
+def workflow_draft_arguments_are_valid(name: str, arguments: dict[str, Any]) -> bool:
+    """Apply the same input contract used to dispatch a hosted workflow draft tool."""
+    schema, _ = load_workflow_draft_tool_schemas()[name]
+    hooks = _tool_call_hooks(name)
+    # The subprocess dispatch checks the bundled schema itself. The observer
+    # only has to validate the arguments before the draft request can arrive.
+    return mcp_runtime.tool_arguments_are_valid(
+        name, hooks.normalize_arguments(name, arguments), schema, hooks
     )
 
 

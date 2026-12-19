@@ -31,7 +31,7 @@ describe("canvas command executor", () => {
     const state = store.getState();
     expect(state.nodes.map((node) => [node.id, node.type, node.position])).toEqual([
       ["n-1", "textAnnotationNode", { x: 15, y: 25 }],
-      ["n-2", "imageGenNode", { x: 358, y: 20 }],
+      ["n-2", "imageGenNode", { x: 514, y: 20 }],
       ["n-3", "textAnnotationNode", { x: 900, y: 40 }],
     ]);
     expect(state.nodes.find((node) => node.id === "n-1")?.data.displayName).toBe("Renamed");

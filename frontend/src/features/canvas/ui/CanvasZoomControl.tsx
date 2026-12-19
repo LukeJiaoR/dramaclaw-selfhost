@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Waypoints, Wand2 } from 'lucide-react';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
@@ -48,7 +48,9 @@ export function CanvasZoomControl({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [draft, setDraft] = useState<string>('');
+  const menuId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const handleZoomIn = useCallback(() => {
@@ -107,7 +109,11 @@ export function CanvasZoomControl({
   const openMenu = () => {
     setDraft(String(percent));
     setMenuOpen(true);
-    window.requestAnimationFrame(() => inputRef.current?.select());
+    // 将焦点移到输入框，打开菜单后可以直接输入缩放比例。
+    window.requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
   };
 
   const commitDraft = () => {
@@ -120,6 +126,7 @@ export function CanvasZoomControl({
   const runAndClose = (action: () => void) => {
     action();
     setMenuOpen(false);
+    window.requestAnimationFrame(() => menuButtonRef.current?.focus());
   };
 
   const organizeTitle = `${t('canvas.toolbar.organize')} ${t('canvas.toolbar.organizeShortcut')}`;
@@ -183,12 +190,15 @@ export function CanvasZoomControl({
         </span>
         <span className="mx-0.5 h-3 w-px bg-white/10" aria-hidden />
         <button
+          ref={menuButtonRef}
           type="button"
           onClick={() => (menuOpen ? setMenuOpen(false) : openMenu())}
           className="min-w-[42px] rounded-full px-1.5 text-center text-[11px] tabular-nums text-text transition hover:bg-white/10"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={t('canvas.zoom.menuLabel')}
+          aria-controls={menuId}
+          aria-label={`${t('canvas.zoom.menuLabel')} (${percent}%)`}
+          title={t('canvas.zoom.menuLabel')}
         >
           {percent}%
         </button>
@@ -196,7 +206,9 @@ export function CanvasZoomControl({
 
       {menuOpen && (
         <div
+          id={menuId}
           role="menu"
+          aria-label={t('canvas.zoom.menuLabel')}
           className={`absolute right-0 z-40 w-[200px] rounded-xl border border-white/10 bg-[#1c1c1e]/95 p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] backdrop-blur-2xl ${
             isTop ? 'top-full mt-2' : 'bottom-full mb-2'
           }`}
@@ -211,8 +223,10 @@ export function CanvasZoomControl({
                 if (event.key === 'Enter') {
                   commitDraft();
                   setMenuOpen(false);
+                  window.requestAnimationFrame(() => menuButtonRef.current?.focus());
                 } else if (event.key === 'Escape') {
                   setMenuOpen(false);
+                  window.requestAnimationFrame(() => menuButtonRef.current?.focus());
                 }
               }}
               onBlur={commitDraft}

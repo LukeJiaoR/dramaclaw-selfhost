@@ -2,6 +2,7 @@
 // Copyright (c) 2026 ClaymoreLab
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { GenerationTools } from './GenerationTools';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUp,
@@ -51,6 +52,7 @@ import {
 } from '@/components/credits/credit-visual';
 import {
   CANVAS_NODE_INPUT_PLACEHOLDER_CLASS,
+  MEDIA_INLINE_PROMPT_CLASS,
 } from '@/features/canvas/ui/nodeFrameStyles';
 import {
   NODE_COUNT_POPOVER_CLASS,
@@ -129,7 +131,6 @@ function AspectSizeChip({
   const aspectLabel = nearestAspect.value === 'auto'
     ? t('node.imageGen.aspect.auto')
     : nearestAspect.label;
-  const qualityLabel = t(`node.imageGen.quality.${quality}`, { defaultValue: quality });
 
   return (
     <div className="relative">
@@ -146,7 +147,7 @@ function AspectSizeChip({
         {showQuality && (
           <>
             <span className="text-text-muted/80">·</span>
-            <span>{qualityLabel}</span>
+            <span className="max-w-32 truncate" title={quality}>{quality}</span>
           </>
         )}
         <span className="text-text-muted/80">·</span>
@@ -163,22 +164,23 @@ function AspectSizeChip({
           {showQuality && (
             <>
               <div className={IMAGE_PARAM_LABEL_CLASS}>{t('node.imageGen.param.quality')}</div>
-              <div className={IMAGE_PARAM_ROW_CLASS}>
+              <div className={`${IMAGE_PARAM_ROW_CLASS} flex-wrap`}>
                 {qualityOptions.map((value) => {
-                  const label = t(`node.imageGen.quality.${value}`, { defaultValue: value });
                   const isActive = quality === value;
                   return (
                     <button
                       key={value}
                       type="button"
+                      title={value}
+                      aria-pressed={isActive}
                       onClick={() => onChange({ quality: value })}
-                      className={`${IMAGE_PARAM_BUTTON_BASE_CLASS} flex-1 ${
+                      className={`${IMAGE_PARAM_BUTTON_BASE_CLASS} max-w-full flex-none whitespace-nowrap px-2 ${
                         isActive
                           ? IMAGE_PARAM_ACTIVE_BUTTON_CLASS
                           : IMAGE_PARAM_IDLE_BUTTON_CLASS
                       }`}
                     >
-                      {label}
+                      <span className="truncate">{value}</span>
                     </button>
                   );
                 })}
@@ -546,6 +548,8 @@ export interface ImageGenerationFormProps {
    * 没有那个按钮，传 true 收掉这段留白，避免 chips 行凭空缺一块。
    */
   compact?: boolean;
+  /** Only the canvas has a floating, height-adaptive version of this editor. */
+  inline?: boolean;
 
   /**
    * 塞进**提示词输入框内部**、正文最前面的内联 chip（故事板的功能 chip）。它是
@@ -616,6 +620,7 @@ export const ImageGenerationForm = memo((props: ImageGenerationFormProps) => {
     submitDisabled,
     onSubmit,
     compact = false,
+    inline = false,
     promptLeadingChip = null,
     onPromptLeadingChipDelete,
     promptPlaceholder,
@@ -650,88 +655,138 @@ export const ImageGenerationForm = memo((props: ImageGenerationFormProps) => {
     return { left, top: Math.max(8, top), size: SIZE };
   }, [refHover]);
 
+  const primary = (
+    <>
+      <StyleChip
+        selectedId={styleTemplateId}
+        selectedLabel={selectedStyleLabel}
+        onChange={(nextId) => updateNodeData(nodeId, { styleTemplateId: nextId })}
+        onOpenChange={onStylePickerOpenChange}
+      />
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenAssetLibrary();
+        }}
+        className={`${NODE_TEXT_CONTROL_TRIGGER_CLASS} group/asset px-1.5`}
+        title={t('node.imageGen.assetLibraryTitle')}
+      >
+        <Library className={`${NODE_TEXT_CONTROL_ICON_CLASS} group-hover/asset:text-text-dark`} />
+        <span>{t('node.imageGen.assetLibrary')}</span>
+      </button>
+    </>
+  );
+  const camera = (
+    <CameraChip
+      selection={cameraSelection}
+      summary={cameraSummary}
+      onChange={(next) => updateNodeData(nodeId, { cameraSelection: next })}
+    />
+  );
+  const palette = (
+    <NodeContextPromptPaletteButton
+      nodeId={nodeId}
+      onInsert={insertContextPaletteEntry}
+    />
+  );
+  const translate = (
+    <button
+      type="button"
+      title={t('node.imageGen.translatePrompt')}
+      disabled={isTranslatingPrompt || isGenerating || prompt.trim().length === 0}
+      onClick={(event) => {
+        event.stopPropagation();
+        onTranslate();
+      }}
+      className={`${NODE_INLINE_ICON_BUTTON_CLASS} ${
+        isTranslatingPrompt
+          ? NODE_INLINE_ICON_BUTTON_ACTIVE_CLASS
+          : ''
+      }`}
+    >
+      {isTranslatingPrompt ? (
+        <Loader2 className="h-4 w-4 animate-spin" />
+      ) : (
+        <Languages className="h-4 w-4" />
+      )}
+    </button>
+  );
+  const references = (upstreamTextContents.length > 0 || upstreamImageContents.length > 0) && (
+    <div className={inline ? 'nowheel ui-scrollbar flex shrink-0 items-center gap-2 overflow-x-auto px-3 pt-2' : 'contents'}>
+      {upstreamTextContents.map((content) => (
+        <ReferenceTextChip
+          key={content.nodeId}
+          nodeId={content.nodeId}
+          text={content.text ?? ''}
+          sourceLabel={content.displayName ?? content.nodeType}
+          onDetach={onDetachUpstream}
+        />
+      ))}
+      {upstreamImageContents.length > 0 && (
+        <div className="flex shrink-0 items-center gap-1.5">
+          {upstreamImageContents.map((content) => {
+            const url = resolveImageDisplayUrl(content.imageUrl as string);
+            return (
+              <div
+                key={`upstream-image-${content.nodeId}`}
+                className={NODE_REFERENCE_MEDIA_CHIP_CLASS}
+                title={t('node.imageGen.fromUpstream', { name: content.displayName ?? content.nodeType })}
+                onMouseEnter={(event) => {
+                  setRefHover({
+                    imageUrl: url,
+                    rect: event.currentTarget.getBoundingClientRect(),
+                  });
+                }}
+                onMouseLeave={() => setRefHover(null)}
+              >
+                <img
+                  src={url}
+                  alt=""
+                  className="h-full w-full object-cover"
+                  draggable={false}
+                />
+                {/* 前端按产品要求不再显示「图片N」数字角标——引用统一呈现为
+                    「图片」，序号只存在于提交给后端的 prompt（@图片N）里。 */}
+                <button
+                  type="button"
+                  title={t('node.imageGen.dropReference')}
+                  className={NODE_REFERENCE_MEDIA_DETACH_CLASS}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setRefHover(null);
+                    onDetachUpstream(content.nodeId);
+                  }}
+                >
+                  <X className="h-3 w-3" strokeWidth={2.5} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <>
-      <div
-        className={`flex shrink-0 items-center gap-2 pl-3 pt-3 ${
-          compact ? 'pr-3' : 'pr-10'
-        }`}
-      >
-        <StyleChip
-          selectedId={styleTemplateId}
-          selectedLabel={selectedStyleLabel}
-          onChange={(nextId) => updateNodeData(nodeId, { styleTemplateId: nextId })}
-          onOpenChange={onStylePickerOpenChange}
-        />
-        <NodeContextPromptPaletteButton
-          nodeId={nodeId}
-          onInsert={insertContextPaletteEntry}
-        />
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpenAssetLibrary();
-          }}
-          className={`${NODE_TEXT_CONTROL_TRIGGER_CLASS} group/asset px-1.5`}
-          title={t('node.imageGen.assetLibraryTitle')}
-        >
-          <Library className={`${NODE_TEXT_CONTROL_ICON_CLASS} group-hover/asset:text-text-dark`} />
-          <span>{t('node.imageGen.assetLibrary')}</span>
-        </button>
-        {upstreamTextContents.map((content) => (
-          <ReferenceTextChip
-            key={content.nodeId}
-            nodeId={content.nodeId}
-            text={content.text ?? ''}
-            sourceLabel={content.displayName ?? content.nodeType}
-            onDetach={onDetachUpstream}
-          />
-        ))}
-        {upstreamImageContents.length > 0 && (
-          <div className="ml-3 flex shrink-0 items-center gap-1.5">
-            {upstreamImageContents.map((content) => {
-              const url = resolveImageDisplayUrl(content.imageUrl as string);
-              return (
-                <div
-                  key={`upstream-image-${content.nodeId}`}
-                  className={NODE_REFERENCE_MEDIA_CHIP_CLASS}
-                  title={t('node.imageGen.fromUpstream', { name: content.displayName ?? content.nodeType })}
-                  onMouseEnter={(event) => {
-                    setRefHover({
-                      imageUrl: url,
-                      rect: event.currentTarget.getBoundingClientRect(),
-                    });
-                  }}
-                  onMouseLeave={() => setRefHover(null)}
-                >
-                  <img
-                    src={url}
-                    alt=""
-                    className="h-full w-full object-cover"
-                    draggable={false}
-                  />
-                  {/* 前端按产品要求不再显示「图片N」数字角标——引用统一呈现为
-                      「图片」，序号只存在于提交给后端的 prompt（@图片N）里。 */}
-                  <button
-                    type="button"
-                    title={t('node.imageGen.dropReference')}
-                    className={NODE_REFERENCE_MEDIA_DETACH_CLASS}
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setRefHover(null);
-                      onDetachUpstream(content.nodeId);
-                    }}
-                  >
-                    <X className="h-3 w-3" strokeWidth={2.5} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      {inline ? (
+        <>
+          <GenerationTools primary={primary} configured={Boolean(cameraSummary)} expanded={false}>
+            {camera}
+            {palette}
+            {translate}
+          </GenerationTools>
+          {references}
+        </>
+      ) : (
+        <div className={`flex shrink-0 items-center gap-2 pl-3 pt-3 ${compact ? 'pr-3' : 'pr-10'}`}>
+          {primary}
+          {palette}
+          {references}
+        </div>
+      )}
 
       <PromptMentionEditor
         ref={promptEditorRef}
@@ -748,12 +803,13 @@ export const ImageGenerationForm = memo((props: ImageGenerationFormProps) => {
             ? t('node.imageGen.promptPlaceholderUpstream')
             : t('node.imageGen.promptPlaceholder'))
         }
-        className={`nodrag nowheel min-h-0 w-full flex-1 overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent px-3 py-2 text-sm leading-6 text-text-dark outline-none ${CANVAS_NODE_INPUT_PLACEHOLDER_CLASS}`}
+        className={`nodrag nowheel ${inline ? MEDIA_INLINE_PROMPT_CLASS : 'min-h-0 flex-1'} w-full overflow-y-auto whitespace-pre-wrap break-words border-none bg-transparent px-3 py-2 text-sm leading-6 text-text-dark outline-none ${CANVAS_NODE_INPUT_PLACEHOLDER_CLASS}`}
       />
 
       <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <ProviderModelPicker
+            className="min-w-0"
             selectedModelId={modelId}
             // 换模型必须清空 modelParams：参数表是按模型声明的，留着上一个模型的
             // 键会原样发给后端，轻则被忽略重则报参数不合法。
@@ -779,37 +835,14 @@ export const ImageGenerationForm = memo((props: ImageGenerationFormProps) => {
             mode={modelParamsMode}
             onChange={(next) => updateNodeData(nodeId, { modelParams: next })}
           />
-          <CameraChip
-            selection={cameraSelection}
-            summary={cameraSummary}
-            onChange={(next) => updateNodeData(nodeId, { cameraSelection: next })}
-          />
+          {!inline && camera}
           {showCountSelect && (
             <CountSelect
               value={count}
               onChange={(nextCount) => updateNodeData(nodeId, { count: nextCount })}
             />
           )}
-          <button
-            type="button"
-            title={t('node.imageGen.translatePrompt')}
-            disabled={isTranslatingPrompt || isGenerating || prompt.trim().length === 0}
-            onClick={(event) => {
-              event.stopPropagation();
-              onTranslate();
-            }}
-            className={`${NODE_INLINE_ICON_BUTTON_CLASS} ${
-              isTranslatingPrompt
-                ? NODE_INLINE_ICON_BUTTON_ACTIVE_CLASS
-                : ''
-            }`}
-          >
-            {isTranslatingPrompt ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Languages className="h-4 w-4" />
-            )}
-          </button>
+          {!inline && translate}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <CreditCostPill

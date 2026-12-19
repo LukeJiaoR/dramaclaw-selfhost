@@ -603,6 +603,7 @@ export function CharacterVoicePanel({
           project={project}
           surface="supertale"
           open={designOpen}
+          initialDescription={character.voice_prompt?.trim()}
           onOpenChange={(open) => {
             setDesignOpen(open);
             if (!open) requestAnimationFrame(() => designTrigger.current?.focus());

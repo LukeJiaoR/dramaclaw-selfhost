@@ -7,7 +7,61 @@ import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import type { ErrorResponse, OkResponse } from "@/types/api";
 
-export type GatewayMode = "official" | "custom" | "hybrid";
+export type GatewayMode = "builtin" | "official" | "custom" | "hybrid";
+export interface BuiltinProvider {
+  id: string;
+  name: string;
+  alternateNames?: string[];
+  protocol: string;
+  baseUrl: string;
+  models: string[];
+  excludedModels?: string[];
+  hasKey: boolean;
+  hasWorkflow: boolean;
+  voice?: string;
+}
+
+export interface ModelBinding {
+  providerId: string;
+  model: string;
+}
+
+export interface BuiltinConfig {
+  revision: string;
+  providers: BuiltinProvider[];
+  bindings: Record<string, ModelBinding>;
+  overrides: Record<string, ModelBinding>;
+  aliases?: Record<string, ModelBinding & { capability: "tts" | "video" }>;
+  embeddingDimensions: number;
+  protocols: Record<string, string[]>;
+}
+
+export type ProviderInput = Omit<BuiltinProvider, "hasKey" | "hasWorkflow"> & {
+  apiKey?: string;
+  workflow?: Record<string, unknown>;
+};
+
+// Keep credentials out of persisted query data and mutation caches.
+async function postBuiltin<T>(path: string, json: unknown) {
+  const response = await api.post("api/v1/model-gateway/builtin/" + path, {
+    json, retry: 0, throwHttpErrors: false, timeout: 50_000,
+  });
+  if (!response.ok) throw new Error(String(response.status));
+  return (await response.json<OkResponse<T>>()).data;
+}
+
+export function testBuiltinProvider(provider: ProviderInput, agentModel?: string) {
+  return postBuiltin<{ models?: string[]; agent?: boolean }>("test", { provider, agentModel });
+}
+
+export async function saveBuiltinConfig(
+  input: Omit<BuiltinConfig, "providers" | "protocols"> & { providers: ProviderInput[] },
+) {
+  const saved = await postBuiltin<BuiltinConfig>("config", input);
+  notifyCanvasCatalogChanged();
+  return saved;
+}
+
 export type CustomLlmMode = "relayclaw_brainclaw" | "advanced";
 export type AgentLlmMode = "inherit" | "third_party";
 
@@ -47,7 +101,7 @@ export interface EffectiveLlmConfig extends EffectiveGatewayConfig {
 }
 
 export interface AgentLlmConfig extends GatewayEndpointPreview {
-  mode: AgentLlmMode;
+  mode: "builtin" | AgentLlmMode;
   model: string;
 }
 
@@ -136,6 +190,7 @@ export interface MediaRelayConfig {
 }
 
 export interface ModelGatewayConfig {
+  builtin?: BuiltinConfig;
   mode: GatewayMode;
   effective: EffectiveGatewayConfig;
   llmEffective: EffectiveLlmConfig;
@@ -356,6 +411,10 @@ const officialMediaCatalogQueryKey = [
   ...queryKeys.modelGateway(),
   "official-media-catalog",
 ] as const;
+function notifyCanvasCatalogChanged() {
+  window.dispatchEvent(new Event("media-model-catalog-updated"));
+}
+
 const officialMediaCatalogStatusPollMs = 60_000;
 
 function fetchOfficialMediaCatalogStatus(signal?: AbortSignal) {
@@ -392,7 +451,7 @@ export function useOfficialMediaCatalogWatcher(enabled = true) {
     const previous = previousSha256.current;
     previousSha256.current = sha256;
     if (previous && previous !== sha256 && typeof window !== "undefined") {
-      window.dispatchEvent(new Event("media-model-catalog-updated"));
+      notifyCanvasCatalogChanged();
     }
   }, [sha256]);
 
@@ -461,7 +520,8 @@ export function useSaveOfficialConfig() {
       api
         .post("api/v1/model-gateway/official/config", { json: input })
         .json<OkResponse<ModelGatewayConfig> | ErrorResponse>(),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (response.ok) notifyCanvasCatalogChanged();
       qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
     },
   });
@@ -490,7 +550,8 @@ export function useEnableOfficial() {
       api
         .post("api/v1/model-gateway/official/enable")
         .json<OkResponse<ModelGatewayConfig> | ErrorResponse>(),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (response.ok) notifyCanvasCatalogChanged();
       qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
     },
   });
@@ -503,7 +564,8 @@ export function useEnableCustom() {
       api
         .post("api/v1/model-gateway/custom/enable", { throwHttpErrors: false })
         .json<OkResponse<ModelGatewayConfig> | ErrorResponse>(),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (response.ok) notifyCanvasCatalogChanged();
       qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
     },
   });
@@ -529,7 +591,8 @@ export function useEnableHybrid() {
       api
         .post("api/v1/model-gateway/hybrid/enable", { throwHttpErrors: false })
         .json<OkResponse<ModelGatewayConfig> | ErrorResponse>(),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (response.ok) notifyCanvasCatalogChanged();
       qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
     },
   });
@@ -575,6 +638,7 @@ export function useInitCustomNewApi() {
         .json<OkResponse<InitCustomNewApiResult> | ErrorResponse | FastApiErrorResponse>(),
     onSuccess: (data) => {
       if (data.ok === true) {
+        notifyCanvasCatalogChanged();
         qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
       }
     },
@@ -604,6 +668,7 @@ export function useSaveProviderChannels() {
         >(),
     onSuccess: async (response) => {
       if (response.ok === true) {
+        notifyCanvasCatalogChanged();
         await qc.resetQueries({ queryKey: CHANNEL_MODELS_QUERY_KEY });
         await qc.cancelQueries({ queryKey: queryKeys.modelGateway() });
         qc.setQueryData<OkResponse<ModelGatewayConfig>>(
@@ -649,7 +714,7 @@ export function useClearComfyUIConfig() {
     onSuccess: (response) => {
       if (response.ok !== true) return;
       qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
-      window.dispatchEvent(new Event("media-model-catalog-updated"));
+      notifyCanvasCatalogChanged();
     },
   });
 }
@@ -728,7 +793,8 @@ export function useSaveMediaModels() {
           timeout: 120_000,
         })
         .json<OkResponse<SaveMediaModelsResult> | ErrorResponse>(),
-    onSuccess: () => {
+    onSuccess: (response) => {
+      if (response.ok) notifyCanvasCatalogChanged();
       qc.invalidateQueries({ queryKey: queryKeys.modelGateway() });
     },
   });

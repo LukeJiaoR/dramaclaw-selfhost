@@ -3,9 +3,15 @@
 import {
   CANVAS_NODE_TYPES,
   DEFAULT_NODE_WIDTH,
+  EXPORT_RESULT_NODE_DEFAULT_WIDTH,
+  EXPORT_RESULT_NODE_LAYOUT_HEIGHT,
+  isGroupNode,
   type CanvasEdge,
   type CanvasNode,
 } from '@/features/canvas/domain/canvasNodes';
+
+import { BEAT_SUMMARY_SIZE, SKILL_SUMMARY_SIZE, PROMPT_SUMMARY_SIZE } from '../domain/summarySizes';
+import { isSystemManagedNodeData } from '../domain/mainlineNodeFlags';
 
 const DEFAULT_NODE_HEIGHT = 320;
 const COLUMN_GAP = 80;
@@ -28,33 +34,53 @@ interface NodeSize {
   height: number;
 }
 
+export const FIXED_CANVAS_NODE_SIZES: Partial<Record<CanvasNode['type'], NodeSize>> = {
+  [CANVAS_NODE_TYPES.htmlArtifact]: { width: 384, height: 226 },
+  [CANVAS_NODE_TYPES.previz]: { width: 360, height: 220 },
+  [CANVAS_NODE_TYPES.videoCompose]: { width: 360, height: 220 },
+  [CANVAS_NODE_TYPES.videoBreakdown]: { width: 300, height: 292 },
+  [CANVAS_NODE_TYPES.style]: { width: 220, height: 124 },
+};
+
 // Chat-created workflows are laid out before React Flow has measured the new
 // nodes. Use the component design sizes in that first pass so large media cards
 // do not overlap; a measured pass may refine these values afterward.
 const FALLBACK_NODE_SIZES: Partial<Record<string, NodeSize>> = {
   [CANVAS_NODE_TYPES.video]: { width: 580, height: 380 },
   [CANVAS_NODE_TYPES.imageGen]: { width: 580, height: 360 },
+  [CANVAS_NODE_TYPES.imageEdit]: { width: 640, height: 520 },
+  [CANVAS_NODE_TYPES.exportImage]: {
+    width: EXPORT_RESULT_NODE_DEFAULT_WIDTH,
+    height: EXPORT_RESULT_NODE_LAYOUT_HEIGHT,
+  },
   [CANVAS_NODE_TYPES.textAnnotation]: { width: 440, height: 320 },
   [CANVAS_NODE_TYPES.audio]: { width: 480, height: 210 },
   [CANVAS_NODE_TYPES.upload]: { width: 320, height: 350 },
+  [CANVAS_NODE_TYPES.pano360Viewer]: { width: 900, height: 540 },
+  [CANVAS_NODE_TYPES.threeDWorld]: { width: 340, height: 210 },
+  [CANVAS_NODE_TYPES.beatContext]: BEAT_SUMMARY_SIZE,
   [CANVAS_NODE_TYPES.script]: { width: 480, height: 320 },
-  [CANVAS_NODE_TYPES.skill]: { width: 380, height: 320 },
+  [CANVAS_NODE_TYPES.skill]: SKILL_SUMMARY_SIZE,
+  [CANVAS_NODE_TYPES.videoStory]: { width: 720, height: 360 },
+  [CANVAS_NODE_TYPES.storyboardSplit]: { width: 440, height: 320 },
 };
 
 export function getNodeSize(node: CanvasNode): NodeSize {
-  const fallback = node.type ? FALLBACK_NODE_SIZES[node.type] : undefined;
-  const styleWidth = typeof node.style?.width === 'number' ? node.style.width : undefined;
-  const styleHeight = typeof node.style?.height === 'number' ? node.style.height : undefined;
-  const width = node.measured?.width
-    ?? (typeof node.width === 'number' ? node.width : undefined)
-    ?? styleWidth
-    ?? fallback?.width
-    ?? DEFAULT_NODE_WIDTH;
-  const height = node.measured?.height
-    ?? (typeof node.height === 'number' ? node.height : undefined)
-    ?? styleHeight
-    ?? fallback?.height
-    ?? DEFAULT_NODE_HEIGHT;
+  const fallback = node.type === CANVAS_NODE_TYPES.textAnnotation && isSystemManagedNodeData(node.data)
+    ? PROMPT_SUMMARY_SIZE
+    : node.type === CANVAS_NODE_TYPES.script && node.data.result
+    ? { width: 800, height: 400 }
+    : FALLBACK_NODE_SIZES[node.type];
+  const positive = (size: unknown): number | undefined =>
+    typeof size === 'number' && Number.isFinite(size) && size > 0 ? size : undefined;
+  const fixed = FIXED_CANVAS_NODE_SIZES[node.type];
+  const explicitWidth = fixed?.width ?? positive(node.width) ?? positive(node.style?.width);
+  const explicitHeight = fixed?.height ?? positive(node.height) ?? positive(node.style?.height);
+  // Group frames are resized in the store before React Flow can remeasure them.
+  const width = (isGroupNode(node) ? explicitWidth : undefined)
+    ?? positive(node.measured?.width) ?? explicitWidth ?? fallback?.width ?? DEFAULT_NODE_WIDTH;
+  const height = (isGroupNode(node) ? explicitHeight : undefined)
+    ?? positive(node.measured?.height) ?? explicitHeight ?? fallback?.height ?? DEFAULT_NODE_HEIGHT;
   return { width, height };
 }
 

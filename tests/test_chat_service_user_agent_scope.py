@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import re
+import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -1868,7 +1869,7 @@ def test_codex_freezone_thread_advertises_exact_agent_skill_locator(
     }
 
 
-def test_codex_exact_node_action_thread_enables_native_tool_search(
+def test_codex_exact_node_action_thread_uses_the_shared_gateway_config(
     monkeypatch,
     tmp_path,
 ):
@@ -1933,7 +1934,9 @@ def test_codex_exact_node_action_thread_enables_native_tool_search(
     )
 
     assert thread == "new-thread"
-    assert gateway_options == [{"native_tool_search": True}]
+    # One node-level configuration serves every turn; exact node actions no
+    # longer switch the shared App Server to a different model catalog.
+    assert gateway_options == [{}]
     assert captured["thread_config_overrides"] == ()
 
 
@@ -3511,6 +3514,90 @@ def test_user_agent_workspace_is_not_project_workspace(monkeypatch, tmp_path):
     assert not (project_workspace / ".codex").exists()
 
 
+@pytest.mark.parametrize("layout", ["src", "env"])
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_builtin_skill_sync_supports_source_and_installed_layouts(
+    monkeypatch, tmp_path, layout, upgrade
+):
+    source = Path(chat_service.__file__).resolve().parents[1] / "agent_skills"
+    root = tmp_path / "runtime"
+    package = root / layout / "novelvideo"
+    shutil.copytree(source, package / "agent_skills")
+    monkeypatch.setattr(chat_service, "__file__", str(package / "chat/service.py"))
+    monkeypatch.delenv("CLAUDE_DRAMACLAW_SKILL_PATH", raising=False)
+    monkeypatch.delenv("CLAUDE_SUPERTALE_SKILL_PATH", raising=False)
+    if layout == "env":
+        assert not (root / "src").exists()
+    # Builtins retain precedence over optional source/deployment overlays.
+    overlay = root / ".codex/skills/dramaclaw-workflows"
+    overlay.mkdir(parents=True)
+    (overlay / "SKILL.md").write_text("# Overlay must not replace builtin\n")
+    workspace = tmp_path / "existing-user-workspace"
+    skills = workspace / ".agents/skills"
+    skills.mkdir(parents=True)
+    manifest = skills / ".dramaclaw-managed-skills.json"
+    if upgrade:
+        manifest.write_text('{"schema_version":1,"skills":{}}')
+    user_skill = skills / "my-private-skill"
+    user_skill.mkdir()
+    (user_skill / "SKILL.md").write_text("# User data\n")
+
+    chat_service._sync_project_skills(skills, agent_profile="freezone:main")
+
+    actual = skills / "dramaclaw-workflows"
+    expected = source / "dramaclaw-workflows"
+    assert (actual / "SKILL.md").read_bytes() == (expected / "SKILL.md").read_bytes()
+    references = list((expected / "references").glob("*.md"))
+    assert references
+    for reference in references:
+        assert (
+            actual / "references" / reference.name
+        ).read_bytes() == reference.read_bytes()
+    assert "dramaclaw-workflows" in json.loads(manifest.read_text())["skills"]
+    assert (user_skill / "SKILL.md").read_text() == "# User data\n"
+    assert actual.as_uri() in chat_service._codex_agent_skill_locator_instructions(
+        workspace
+    )
+
+
+@pytest.mark.parametrize("failure", ["missing", "unreadable", "empty"])
+def test_missing_builtin_skill_does_not_clean_existing_managed_resources(
+    monkeypatch, tmp_path, failure
+):
+    from novelvideo.chat.codex_app_server import CodexRuntimeError
+
+    package = tmp_path / "runtime/env/novelvideo"
+    required = package / "agent_skills/dramaclaw-workflows/SKILL.md"
+    required.parent.mkdir(parents=True)
+    if failure != "missing":
+        required.write_text("# Builtin\n" if failure == "unreadable" else "")
+    monkeypatch.setattr(chat_service, "__file__", str(package / "chat/service.py"))
+    if failure == "unreadable":
+        read = Path.read_text
+
+        def fail_required(path, *args, **kwargs):
+            if path == required:
+                raise PermissionError("resource is unreadable")
+            return read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fail_required)
+    skills = tmp_path / "workspace/.agents/skills"
+    existing = skills / "dramaclaw-workflows/SKILL.md"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("# Keep existing managed resource\n")
+    manifest = skills / ".dramaclaw-managed-skills.json"
+    previous = '{"schema_version":1,"skills":{"dramaclaw-workflows":"old"}}'
+    manifest.write_text(previous)
+
+    with pytest.raises(
+        CodexRuntimeError, match="Bundled Agent Skill resource is missing or unreadable"
+    ):
+        chat_service._sync_project_skills(skills, agent_profile="freezone:main")
+
+    assert existing.read_text() == "# Keep existing managed resource\n"
+    assert manifest.read_text() == previous
+
+
 def test_freezone_skill_sync_refreshes_managed_skills_and_preserves_user_skills(
     monkeypatch, tmp_path
 ):
@@ -3724,7 +3811,7 @@ def test_freezone_adds_independent_workflow_mcp_without_changing_default():
         "args": ["-m", "novelvideo.chat.interactive_story_mcp"],
         "env_vars": [
             "DRAMACLAW_API_URL", "DRAMACLAW_AGENT_TOKEN_FILE",
-            "DRAMACLAW_PROJECT_ID", "DRAMACLAW_CANVAS_ID", "PYTHONPATH",
+            "DRAMACLAW_PROJECT_ID", "DRAMACLAW_CANVAS_ID", "DRAMACLAW_SKILLS_DIR", "PYTHONPATH",
         ],
     }
     assert freezone_servers["dramaclaw_workflows"] == {
@@ -4841,7 +4928,7 @@ def test_codex_gateway_overrides_use_responses_without_embedding_secret(
         Path(chat_service.__file__).resolve().parents[3]
         / "deploy"
         / "codex"
-        / "dramaclaw-model-catalog-chat-compat.json"
+        / "dramaclaw-model-catalog.json"
     )
     monkeypatch.setenv("DRAMACLAW_CODEX_MODEL_CATALOG_FILE", str(catalog_path))
     overrides = chat_service._codex_gateway_config_overrides(
@@ -4876,7 +4963,7 @@ def test_codex_gateway_overrides_use_responses_without_embedding_secret(
     model = next(
         item for item in catalog["models"] if item["slug"] == "DC-codex-agent-LLM"
     )
-    assert model["supports_search_tool"] is False
+    assert model["supports_search_tool"] is True
     assert model["base_instructions"]
     assert model["truncation_policy"] == {"mode": "tokens", "limit": 10000}
     assert "secret-value" not in rendered
@@ -4903,7 +4990,7 @@ def test_codex_gateway_fails_closed_for_incomplete_model_catalog(monkeypatch, tm
         chat_service._codex_gateway_config_overrides("https://gateway.example/v1")
 
 
-def test_codex_gateway_accepts_disabled_tool_search_for_chat_compat(
+def test_codex_gateway_accepts_operator_catalog_with_tool_search_disabled(
     monkeypatch, tmp_path
 ):
     bundled = (
@@ -4928,7 +5015,7 @@ def test_codex_gateway_accepts_disabled_tool_search_for_chat_compat(
     assert Path(json.loads(catalog_override.split("=", 1)[1])) == catalog_path
 
 
-def test_default_codex_gateway_uses_concrete_mcp_tools(monkeypatch):
+def test_default_codex_gateway_enables_native_tool_search(monkeypatch):
     bundled = (
         Path(chat_service.__file__).resolve().parents[3]
         / "deploy"
@@ -4951,33 +5038,67 @@ def test_default_codex_gateway_uses_concrete_mcp_tools(monkeypatch):
     assert {
         model["slug"]: model["supports_search_tool"]
         for model in configured_catalog["models"]
-    } == {"DC-codex-agent-LLM": False, "brainclaw": False}
+    } == {"DC-codex-agent-LLM": True, "brainclaw": True}
 
 
-def test_exact_node_action_gateway_enables_native_tool_search(monkeypatch):
-    bundled = (
-        Path(chat_service.__file__).resolve().parents[3]
-        / "deploy"
-        / "codex"
-        / "dramaclaw-model-catalog.json"
-    )
-    monkeypatch.setenv("DRAMACLAW_CODEX_MODEL_CATALOG_FILE", str(bundled))
+def test_one_bundled_codex_catalog_serves_every_turn(monkeypatch):
+    catalog_dir = Path(chat_service.__file__).resolve().parents[3] / "deploy" / "codex"
+    monkeypatch.delenv("DRAMACLAW_CODEX_MODEL_CATALOG_FILE", raising=False)
 
     overrides = chat_service._codex_gateway_config_overrides(
-        "https://gateway.example/v1", native_tool_search=True
+        "https://gateway.example/v1"
     )
 
     catalog_override = next(
         item for item in overrides if item.startswith("model_catalog_json=")
     )
     configured_path = Path(json.loads(catalog_override.split("=", 1)[1]))
-    configured_catalog = json.loads(configured_path.read_text(encoding="utf-8"))
 
-    assert configured_path.name == "dramaclaw-model-catalog-tool-search.json"
-    assert {
-        model["slug"]: model["supports_search_tool"]
-        for model in configured_catalog["models"]
-    } == {"DC-codex-agent-LLM": True, "brainclaw": True}
+    # A second catalog would let turns disagree about the node-level App
+    # Server configuration, which the shared runtime rejects.
+    assert sorted(path.name for path in catalog_dir.glob("*catalog*.json")) == [
+        "dramaclaw-model-catalog.json"
+    ]
+    assert configured_path == catalog_dir / "dramaclaw-model-catalog.json"
+
+
+def test_third_party_agent_model_catalog_entry_keeps_tool_search_off(
+    monkeypatch, tmp_path
+):
+    from novelvideo import config as app_config
+    from novelvideo.model_gateway_settings import AGENT_LLM_MODE_THIRD_PARTY
+
+    monkeypatch.delenv("DRAMACLAW_CODEX_MODEL_CATALOG_FILE", raising=False)
+    monkeypatch.setattr("novelvideo.shared.runtime_env.is_ce_effective", lambda: True)
+    monkeypatch.setattr(
+        "novelvideo.model_gateway_settings.get_effective_agent_llm_config",
+        lambda: SimpleNamespace(
+            mode=AGENT_LLM_MODE_THIRD_PARTY, model="vendor-model", is_brainclaw=False
+        ),
+    )
+    monkeypatch.setattr(app_config, "STATE_DIR", str(tmp_path))
+
+    overrides = chat_service._codex_gateway_config_overrides(
+        "https://gateway.example/v1"
+    )
+
+    catalog_override = next(
+        item for item in overrides if item.startswith("model_catalog_json=")
+    )
+    catalog = json.loads(
+        Path(json.loads(catalog_override.split("=", 1)[1])).read_text(encoding="utf-8")
+    )
+    entry = next(item for item in catalog["models"] if item["slug"] == "vendor-model")
+    # The request goes straight to a relay the user configured. A relay that
+    # does not implement Responses tool_search rejects every turn, so the
+    # generated entry sends concrete MCP tools, which any relay accepts.
+    assert entry["supports_search_tool"] is False
+    bundled = {
+        item["slug"]: item["supports_search_tool"]
+        for item in catalog["models"]
+        if item["slug"] != "vendor-model"
+    }
+    assert bundled == {"DC-codex-agent-LLM": True, "brainclaw": True}
 
 
 def test_codex_gateway_reasoning_effort_is_configurable(monkeypatch):
@@ -5000,6 +5121,7 @@ def test_codex_gateway_rejects_invalid_reasoning_effort(monkeypatch):
 def test_codex_env_uses_effective_gateway_and_isolates_codex_home(
     monkeypatch, tmp_path
 ):
+    monkeypatch.delenv("DRAMACLAW_ROOT", raising=False)
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv(
         "DRAMACLAW_CODEX_HOME", str(tmp_path / "state" / ".codex-app-server")
@@ -5023,6 +5145,7 @@ def test_codex_env_uses_effective_gateway_and_isolates_codex_home(
     )
 
     assert env["NOVELVIDEO_OUTPUT_DIR"] == str(tmp_path / "authoritative-output")
+    assert env["DRAMACLAW_ROOT"] == str(chat_service._repo_root())
     for name, server in chat_service._dramaclaw_mcp_servers("freezone_canvas").items():
         if name == "dramaclaw_interactive_story":
             continue  # This HTTP-only MCP has no filesystem asset tools.
@@ -5044,6 +5167,7 @@ def test_codex_env_uses_effective_gateway_and_isolates_codex_home(
     assert "OPENAI_API_KEY" not in env
     assert env["DRAMACLAW_CODEX_GATEWAY_BASE_URL"] == ("https://gateway.example/v1")
 
+    monkeypatch.setenv("DRAMACLAW_ROOT", str(tmp_path / "reviewed-resource-root"))
     freezone_env = chat_service._build_codex_env(
         "admin",
         "project-a",
@@ -5054,6 +5178,7 @@ def test_codex_env_uses_effective_gateway_and_isolates_codex_home(
         project_state_dir=project_state,
     )
     assert freezone_env["DRAMACLAW_TOOL_MODE"] == "freezone_canvas"
+    assert freezone_env["DRAMACLAW_ROOT"] == str(tmp_path / "reviewed-resource-root")
     assert freezone_env["DRAMACLAW_CANVAS_ID"] == "canvas-a"
     assert freezone_env["DRAMACLAW_AGENT_PROFILE"] == "freezone:agent-2"
     assert Path(freezone_env["DRAMACLAW_CANVAS_COMMAND_BRIDGE_DIR"]).is_relative_to(project_state)
@@ -5061,6 +5186,29 @@ def test_codex_env_uses_effective_gateway_and_isolates_codex_home(
     assert freezone_env["DRAMACLAW_CANVAS_COMMAND_BRIDGE_DIR"].endswith(
         "supertale_canvas_command_bridge/freezone_agent-2"
     )
+
+
+def test_wheel_codex_env_preserves_mcp_runtime_plugin_fallback(monkeypatch, tmp_path):
+    from novelvideo.chat import dramaclaw_mcp
+
+    installed = tmp_path / "lib" / "python3.12" / "site-packages" / "novelvideo" / "chat"
+    monkeypatch.setattr(chat_service, "__file__", str(installed / "service.py"))
+    monkeypatch.setattr(dramaclaw_mcp, "__file__", str(installed / "dramaclaw_mcp.py"))
+    monkeypatch.delenv("DRAMACLAW_ROOT", raising=False)
+    runtime = tmp_path / "app"
+    monkeypatch.setattr(dramaclaw_mcp, "_FIXED_RUNTIME_ROOT", runtime)
+    monkeypatch.setattr(chat_service, "ensure_user_codex_workspace",
+                        lambda *a, **kw: (tmp_path / "workspace", tmp_path / "home"))
+    monkeypatch.setattr(chat_service, "_codex_turn_gateway_credentials",
+                        lambda *_: ("test-only", "https://gateway.example/v1"))
+
+    env = chat_service._build_codex_env("alice", "")
+    assert "DRAMACLAW_ROOT" not in env
+    for name in ("dramaclaw", "freezone"):
+        plugin = runtime / ".hermes" / "plugins" / name / "__init__.py"
+        plugin.parent.mkdir(parents=True)
+        plugin.touch()
+        assert dramaclaw_mcp._plugin_path(name) == plugin
 
 
 def test_codex_freezone_env_fails_closed_when_canvas_bridge_is_unavailable(
@@ -5209,19 +5357,15 @@ def test_ce_codex_model_keeps_dc_alias_in_sqlite_advanced_mode(monkeypatch):
     assert chat_service._codex_model() == "DC-codex-agent-LLM"
 
 
-@pytest.mark.parametrize(
-    "catalog_name",
-    ["dramaclaw-model-catalog.json", "dramaclaw-model-catalog-chat-compat.json"],
-)
 @pytest.mark.parametrize("model", ["DC-codex-agent-LLM", "brainclaw"])
-def test_bundled_catalogs_cover_every_ce_codex_model(monkeypatch, catalog_name, model):
+def test_bundled_catalog_covers_every_ce_codex_model(monkeypatch, model):
     """Every model _codex_model() can return must have a complete catalog entry,
     otherwise Codex refuses to start (the Official-mode failure behind #517)."""
     catalog_path = (
         Path(chat_service.__file__).resolve().parents[3]
         / "deploy"
         / "codex"
-        / catalog_name
+        / "dramaclaw-model-catalog.json"
     )
     monkeypatch.setenv("DRAMACLAW_CODEX_MODEL_CATALOG_FILE", str(catalog_path))
     monkeypatch.setattr(chat_service, "_codex_model", lambda: model)
@@ -5238,6 +5382,58 @@ def test_ee_codex_model_uses_environment(monkeypatch):
     monkeypatch.setenv("CODEX_MODEL", "DC-ee-codex-LLM")
 
     assert chat_service._codex_model() == "DC-ee-codex-LLM"
+
+
+@pytest.mark.parametrize(
+    "setting", ["DRAMACLAW_CHAT_BACKEND", "SUPERTALE_CHAT_BACKEND"]
+)
+def test_retired_hermes_is_rejected_without_probing_or_installing(monkeypatch, setting):
+    from novelvideo.chat.codex_app_server import CodexRuntimeError
+
+    monkeypatch.delenv("DRAMACLAW_CHAT_BACKEND", raising=False)
+    monkeypatch.delenv("SUPERTALE_CHAT_BACKEND", raising=False)
+    monkeypatch.setenv(setting, "hermes")
+    monkeypatch.setattr(
+        chat_service,
+        "is_hermes_backend_available",
+        lambda: pytest.fail("A retired runtime must not be probed"),
+    )
+    with pytest.raises(CodexRuntimeError, match="Hermes runtime has been retired"):
+        chat_service._chat_backend()
+    assert chat_service.is_chat_backend_available() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["hermes", " Hermes "])
+async def test_explicit_turn_override_cannot_revive_hermes(monkeypatch, backend):
+    from novelvideo.chat.codex_app_server import CodexRuntimeError
+
+    monkeypatch.setattr(
+        chat_service,
+        "_stream_assistant_reply_hermes",
+        lambda *args, **kwargs: pytest.fail("Retired adapter must not start"),
+    )
+    with pytest.raises(CodexRuntimeError, match="Hermes runtime has been retired"):
+        await chat_service.stream_assistant_reply(
+            "admin", "project-a", "hello", None, backend=backend
+        )
+
+
+@pytest.mark.asyncio
+async def test_home_chat_does_not_fall_back_to_hermes_for_another_backend(monkeypatch):
+    from novelvideo.chat.codex_app_server import CodexRuntimeError
+
+    monkeypatch.setattr(chat_service, "get_chat_backend_name", lambda: "claude")
+    with pytest.raises(CodexRuntimeError, match="Home chat requires"):
+        await chat_routes._stream_home_turn(
+            websocket=None,
+            user={},
+            username="admin",
+            scope=ChatScope(kind="home"),
+            text="hello",
+            attachments=[],
+            turn_id="turn-a",
+        )
 
 
 def test_explicit_codex_does_not_fallback_when_unavailable(monkeypatch):
@@ -5765,7 +5961,8 @@ def test_freezone_prompt_allows_creative_ideation_canvas_framework_without_mainl
     assert "matching single-operation write tool" in prompt
     assert "successful same-turn frontend write result" in prompt
     assert "Validate" in prompt
-    assert "batch only for several ordinary non-workflow" in prompt
+    assert "ordinary edits without a dedicated tool" in prompt
+    assert "Use a standalone canvas_control command for undo, redo, fit_view" in prompt
     assert "freezone_prepare_workflow_plan_draft once" in prompt
     assert "not a Workflow catalog `skill_id`" in prompt
     assert "Do not ask for a second “创建并运行” confirmation" in prompt
@@ -5800,6 +5997,25 @@ def test_freezone_prompt_defaults_canvas_execution_mode_to_manual_confirmation(
     assert "mode: manual_confirm" in prompt
     assert "Do not ask a preliminary image/video parameter clarification" in prompt
     assert "approval card is where the user reviews and adjusts" in prompt
+
+
+@pytest.mark.parametrize("locale", ["vi", "zh", "en", "pt", "ko"])
+def test_freezone_turn_includes_ui_locale_with_foreign_language_brief(locale):
+    prompt = chat_service._prompt_with_user_context(
+        "admin", "project-a", "Brief bilingue pour une publicité",
+        tool_mode="freezone_canvas", surface_context={"ui_locale": locale},
+    )
+    assert f"ui_locale: {locale}\n" in prompt
+
+
+@pytest.mark.parametrize("locale", ["zh\nextra-context", "zh" + "-abcdefgh" * 4])
+def test_freezone_turn_discards_invalid_ui_locale(locale):
+    prompt = chat_service._prompt_with_user_context(
+        "admin", "project-a", "Brief bilingue pour une publicité",
+        tool_mode="freezone_canvas", surface_context={"ui_locale": locale},
+    )
+    assert "\nui_locale:" not in prompt
+    assert locale not in prompt
 
 
 def test_freezone_prompt_injects_auto_execute_parameter_policy(monkeypatch, tmp_path):
@@ -6622,7 +6838,8 @@ def test_freezone_canvas_agent_summaries_tie_break_same_millisecond(
 async def test_freezone_hermes_assistant_message_keeps_turn_id(monkeypatch, tmp_path):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",
@@ -6684,7 +6901,8 @@ async def test_freezone_hermes_turn_cancels_undelivered_agent_product_admission(
 ):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
     state_dir = tmp_path / "project-state"
     operation_id = "agent_product_pending"
     scope = ChatScope(
@@ -6762,7 +6980,8 @@ async def test_freezone_hermes_retries_once_when_cached_session_is_unavailable(
 ):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",
@@ -6836,7 +7055,8 @@ async def test_freezone_hermes_retries_once_when_prompt_completion_reports_stale
 ):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",
@@ -6909,7 +7129,8 @@ async def test_freezone_hermes_retries_once_when_stream_ends_before_completion(
 ):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",
@@ -6980,7 +7201,8 @@ async def test_freezone_hermes_recovers_once_from_repeated_read(
 ):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",
@@ -7064,7 +7286,8 @@ async def test_freezone_hermes_does_not_replay_failed_workflow_draft_operation(
 ):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",
@@ -7124,7 +7347,8 @@ async def test_freezone_hermes_does_not_replay_failed_workflow_draft_operation(
 async def test_freezone_hermes_drops_mainline_media_ui_specs(monkeypatch, tmp_path):
     monkeypatch.setenv("NOVELVIDEO_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("NOVELVIDEO_OUTPUT_DIR", str(tmp_path / "output"))
-    monkeypatch.setenv("DRAMACLAW_CHAT_BACKEND", "hermes")
+    # Exercise the retained adapter internals, not the retired production selector.
+    monkeypatch.setattr(chat_service, "_chat_backend", lambda: "hermes")
 
     scope = ChatScope(
         kind="project",

@@ -789,8 +789,13 @@
 
 /* 拖动中（React Flow 给被拖节点挂 .dragging）改成握拳。用 .react-flow 祖先选择器
    抬高优先级，避免被 .selection 等同特异性规则盖掉，与上面平移的处理一致。 */
-.react-flow .react-flow__node.dragging {
+.react-flow .react-flow__node.dragging,
+.react-flow .react-flow__node[data-canvas-drag-preview] {
   cursor: grabbing;
+}
+
+.react-flow__node[data-canvas-drag-preview] {
+  will-change: transform;
 }
 
 /* 虾导专注模式：临时隐藏节点面板，保留布局、挂载与输入草稿。 */
@@ -1195,66 +1200,19 @@ body.canvas-node-drag-focus .canvas-node-transient-ui {
   animation: canvas-edge-flow 1.35s linear infinite;
 }
 
-@keyframes projection-stale-frame-pulse {
-  0%,
-  100% {
-    border-color: rgba(251, 191, 36, 0.58);
-    box-shadow:
-      0 0 0 1px rgba(251, 191, 36, 0.16),
-      0 0 18px rgba(251, 191, 36, 0.16);
-  }
-
-  50% {
-    border-color: rgba(251, 191, 36, 0.92);
-    box-shadow:
-      0 0 0 2px rgba(251, 191, 36, 0.26),
-      0 0 30px rgba(251, 191, 36, 0.28);
-  }
-}
-
+/* A quiet boundary keeps the projection group visible. The badge carries updates. */
+.projection-frame,
 .projection-stale-frame {
-  animation: projection-stale-frame-pulse 1.8s ease-in-out infinite;
+  background-color: rgb(var(--text-rgb) / 0.025);
 }
 
-/* 主线投影组的常驻身份标识：黄色呼吸边框。有更新时换成上面那档更亮更快的
-   projection-stale-frame（外加「有新更新」角标），两者互斥——同时挂会抢
-   border-color。 */
-@keyframes projection-frame-pulse {
-  0%,
-  100% {
-    border-color: rgba(251, 191, 36, 0.3);
-    box-shadow:
-      0 0 0 1px rgba(251, 191, 36, 0.08),
-      0 0 12px rgba(251, 191, 36, 0.08);
-  }
-
-  50% {
-    border-color: rgba(251, 191, 36, 0.58);
-    box-shadow:
-      0 0 0 1px rgba(251, 191, 36, 0.16),
-      0 0 20px rgba(251, 191, 36, 0.16);
-  }
-}
-
-.projection-frame {
-  animation: projection-frame-pulse 2.6s ease-in-out infinite;
+.react-flow__node:not(.selected) > .projection-stale-frame {
+  border-color: color-mix(in srgb, var(--warning) 36%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .canvas-data-edge__packet {
     display: none;
-  }
-
-  .projection-stale-frame {
-    animation: none;
-    border-color: rgba(251, 191, 36, 0.76);
-    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.2);
-  }
-
-  .projection-frame {
-    animation: none;
-    border-color: rgba(251, 191, 36, 0.46);
-    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.12);
   }
 }
 

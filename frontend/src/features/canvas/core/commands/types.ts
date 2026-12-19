@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import type { FreezonePresetCanvasRequest } from "@/api/canvas";
+import type { CanvasLayoutMode, CanvasLayoutOptions } from "@/features/canvas/application/canvasLayout";
 import type { CanvasNodeData, CanvasNodeType } from "@/features/canvas/domain/canvasNodes";
 import type { CanvasEdgeSemanticKind } from "@/features/freezone/canvasEdgeSemantics";
 import type { HtmlArtifactCommand } from "@/features/html-artifacts/commandSchema";
@@ -8,6 +9,7 @@ import type { HtmlArtifactCommand } from "@/features/html-artifacts/commandSchem
 export const CANVAS_CHAT_COMMANDS_SCHEMA_VERSION = "canvas_chat_commands.v1";
 
 export type JsonRecord = Record<string, unknown>;
+export type CanvasViewportAction = "fit_view" | "zoom_in" | "zoom_out";
 type MainlineProjectionScope = "episode" | "beat" | "asset";
 export type MainlineProjectionRequest = Omit<
   FreezonePresetCanvasRequest,
@@ -58,15 +60,33 @@ export type CanvasChatCommand =
       expected_source_image_url?: string;
       expected_source_video_url?: string;
     }
-  | {
+  | (CanvasLayoutOptions & {
       type: "layout_nodes";
       node_ids?: string[];
-      mode: "horizontal" | "vertical" | "grid";
-    }
+      mode: CanvasLayoutMode;
+      focus?: boolean;
+    })
   | {
       type: "group_nodes";
       node_ids: string[];
       label?: string;
+      group_kind?: "plain" | "storyboard" | "story";
+      client_id?: string;
+    }
+  | {
+      type: "duplicate_nodes" | "ungroup_nodes";
+      node_ids: string[];
+    }
+  | {
+      type: "reparent_nodes";
+      node_ids: string[];
+      group_id?: string;
+    }
+  | {
+      type: "resize_node";
+      node_id: string;
+      width: number;
+      height: number;
     }
   | {
       type: "move_nodes";
@@ -77,6 +97,10 @@ export type CanvasChatCommand =
       type: "select_nodes";
       node_ids: string[];
       focus?: boolean;
+    }
+  | {
+      type: "canvas_control";
+      action: CanvasViewportAction | "undo" | "redo";
     }
   | {
       type: "run_node_action";

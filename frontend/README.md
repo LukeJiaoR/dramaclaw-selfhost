@@ -16,37 +16,38 @@ This is the "traditional web UI" generation of SuperTale. The next-gen chat-driv
 - **Native EventSource** — long-running task progress streams
 - **Vitest** + **MSW** — tests
 
-## Prerequisites
-
-- Node 20+
-- Backend running locally: from the repo root `uv run novelvideo api --port 8780` (FastAPI on `:8780`)
-
 ## Quick start
 
+From the repository root, run `./scripts/start-ce.sh` to start the CE API and Vite together.
+Open `http://127.0.0.1:5173` once the launcher reports ready. See the [installation guide](../docs/en/getting-started/installation.md).
+
+To run Vite against an already running API, use Node.js 22.13 or newer and the pnpm version
+declared in `package.json`. Run the following from `frontend/`.
+
 ```bash
-npm install
-cp .env.example .env        # default VITE_API_URL already points at :8780
-npm run dev                 # Vite dev server on :5173 (proxies /api/v1 + /static to :8780)
+pnpm install --frozen-lockfile
+pnpm dev --host 127.0.0.1 --strictPort
 ```
 
-Log in at <http://localhost:5173/login> with a backend-provisioned account.
+Vite proxies to `http://127.0.0.1:8780` by default. Set `VITE_API_URL` to target a different API.
 
 ## Commands
 
 | Command                 | What it does                                                    |
 | ----------------------- | --------------------------------------------------------------- |
-| `npm run dev`           | Vite dev server on :5173 with `/api/v1` + `/static` proxy       |
-| `npm run build`         | `tsc -b && vite build` — production bundle in `dist/`           |
-| `npm run build:ce`      | Source-available CE production bundle with CE fallback env           |
-| `npm run preview`       | Serve the production build locally                              |
-| `npm test`              | Vitest single run                                               |
-| `npm run test:watch`    | Vitest watch mode                                               |
-| `npx tsc --noEmit`      | Type check only                                                 |
+| `pnpm dev`             | Vite dev server on :5173 with `/api/v1` and `/static` proxies    |
+| `pnpm build`           | Type check and build the production bundle in `dist/`          |
+| `pnpm build:ce`        | Build the production bundle with the CE fallback edition        |
+| `pnpm build:canvas-server` | Build the server canvas worker in `dist-canvas-server/`     |
+| `pnpm preview`         | Serve the production build locally                              |
+| `pnpm test`            | Run the Vitest suite once                                       |
+| `pnpm test:watch`      | Run Vitest in watch mode                                        |
+| `pnpm exec tsc --noEmit` | Type check only                                               |
 
 ## Environment
 
 ```bash
-VITE_API_URL=http://localhost:8780   # dev proxy + production API origin
+VITE_API_URL=http://127.0.0.1:8780   # Vite dev proxy target
 ```
 
 Default and EE builds use the existing `build` command. Source-available CE release builds use
@@ -90,7 +91,7 @@ Long-running operations (ingest, script, sketch, video, compose) follow this pat
 
 ## Testing
 
-- Unit: `npm test` (auth store, media-url, api client) — Vitest + MSW
+- Unit tests use Vitest and MSW. Run `pnpm test`.
 - E2E: ad-hoc via [`gstack browse`](https://github.com/simonren/skills) (`$B`), no automated framework yet
 - **Cost guard**: smoke walks must never click Generate / Plan / Build / Analyze / Preview / Optimize / Regenerate — those trigger paid LLM / image-gen / TTS / video endpoints
 
@@ -156,7 +157,7 @@ To exercise the `multi-region` cluster mode end-to-end locally:
    VITE_CLUSTER_REGIONS_URL=/cluster-config.json
    ```
 
-4. `pnpm dev` (or `npm run dev`) and visit `http://tale.lingshan.localhost`. You should see the region picker on `/login`.
+4. Run `pnpm dev` and visit `http://tale.lingshan.localhost`. You should see the region picker on `/login`.
 
 ### Smoke-test checklist
 

@@ -2,6 +2,7 @@ import { hasGeneratedResult } from '@/features/canvas/core/workflowInvalidation'
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, LoaderCircle, Pencil, RotateCcw, SkipForward, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 
 import {
   listFreezoneWorkflowRuns,
@@ -18,9 +19,15 @@ import {
 } from "@/features/freezone/canvasChatCommands";
 import { useCanvasStore } from "@/stores/canvasStore";
 import { selectNodeExclusively } from "@/features/canvas/application/nodeSelection";
+import { canvasNodesById } from "@/features/canvas/core/graphLookup";
 import { useTaskCenterStore } from "@/task-center/store";
 
 const RESUMABLE_ACTION_STATUSES = new Set(["pending", "running", "failed", "blocked"]);
+const NO_RECOVERY_NODE_DATA: readonly never[] = [];
+
+function isRecoveryCandidate(run: FreezoneWorkflowRun): boolean {
+  return run.resumable && (run.status === "failed" || run.status === "interrupted");
+}
 
 function isSafetyReviewError(error: string | null | undefined): boolean {
   const normalized = String(error || "").toLowerCase();
@@ -47,13 +54,12 @@ export function staleResumableWorkflowRunIds(
 ): string[] {
   return runs
     .filter((run) =>
-      run.resumable &&
       // A running record is owned by its active runner. Canvas results can land
       // before the runner's final durable action update, so treating it as stale
       // here races successful completion and turns the whole run into cancelled.
       // Lease expiry is reconciled to interrupted by the backend first; only
       // terminal/resumable recovery records are safe for this UI cleanup.
-      ["failed", "interrupted"].includes(run.status) &&
+      isRecoveryCandidate(run) &&
       resumableWorkflowNodeIds(run).length > 0 &&
       unresolvedWorkflowActions(run, existingNodeIds).length === 0
     )
@@ -107,8 +113,7 @@ function latestResumableRun(
   existingNodeIds: ReadonlySet<string>,
 ): FreezoneWorkflowRun | null {
   return runs.find((run) =>
-    run.resumable &&
-    ["failed", "interrupted"].includes(run.status) &&
+    isRecoveryCandidate(run) &&
     recoverableWorkflowActions(run, existingNodeIds).length > 0
   ) ?? null;
 }
@@ -121,12 +126,21 @@ export function WorkflowRunRecoveryBar({
   canvasId: string;
 }) {
   const { t } = useTranslation();
-  const canvasNodes = useCanvasStore((state) => state.nodes);
-  const existingNodeIds = useMemo(
-    () => new Set(canvasNodes.map((node) => node.id)),
-    [canvasNodes],
-  );
   const [runs, setRuns] = useState<FreezoneWorkflowRun[]>([]);
+  const recoveryNodeIds = useMemo(
+    () => [...new Set(runs.filter(isRecoveryCandidate).flatMap(resumableWorkflowNodeIds))],
+    [runs],
+  );
+  // Recovery depends on a run's node data and existence, not canvas geometry.
+  const recoveryNodeData = useCanvasStore(useShallow((state) => {
+    if (recoveryNodeIds.length === 0) return NO_RECOVERY_NODE_DATA;
+    const byId = canvasNodesById(state.nodes);
+    return recoveryNodeIds.map((id) => byId.get(id)?.data);
+  }));
+  const existingNodeIds = useMemo(
+    () => new Set(recoveryNodeIds.filter((_, index) => recoveryNodeData[index] !== undefined)),
+    [recoveryNodeData, recoveryNodeIds],
+  );
   const [dismissedRunId, setDismissedRunId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -217,7 +231,7 @@ export function WorkflowRunRecoveryBar({
     () => run
       ? recoverableWorkflowNodeIds(run, existingNodeIds)
       : [],
-    [canvasNodes, existingNodeIds, run],
+    [existingNodeIds, run],
   );
   const failedNodeIds = useMemo(
     () => run
@@ -231,7 +245,7 @@ export function WorkflowRunRecoveryBar({
           .map((action) => action.node_id),
       )]
       : [],
-    [canvasNodes, existingNodeIds, run],
+    [existingNodeIds, run],
   );
   const safetyNodeIds = useMemo(
     () => run
@@ -245,7 +259,7 @@ export function WorkflowRunRecoveryBar({
           .map((action) => action.node_id),
       )]
       : [],
-    [canvasNodes, existingNodeIds, run],
+    [existingNodeIds, run],
   );
   if (!run || run.run_id === dismissedRunId || nodeIds.length === 0) return null;
 

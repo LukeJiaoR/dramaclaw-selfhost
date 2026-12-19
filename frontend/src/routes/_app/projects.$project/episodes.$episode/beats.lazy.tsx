@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
@@ -199,6 +200,22 @@ export function BeatsTabContent() {
       });
     },
     [],
+  );
+  const handleSplitKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      let next: number | null = null;
+      if (event.key === "ArrowLeft") next = leftSplitPct - 5;
+      if (event.key === "ArrowRight") next = leftSplitPct + 5;
+      if (event.key === "Home") next = 25;
+      if (event.key === "End") next = 70;
+      if (next === null) return;
+
+      event.preventDefault();
+      const clamped = Math.min(70, Math.max(25, next));
+      setLeftSplitPct(clamped);
+      localStorage.setItem("st.beats.split-ratio", String(Math.round(clamped)));
+    },
+    [leftSplitPct],
   );
 
   // 画幅 (aspect ratio) — single global per-project source of truth. Drives
@@ -701,9 +718,15 @@ export function BeatsTabContent() {
           <div
             role="separator"
             aria-orientation="vertical"
+            aria-label={t("episode.workbench.view.dragToResize")}
+            aria-valuemin={25}
+            aria-valuemax={70}
+            aria-valuenow={Math.round(leftSplitPct)}
+            tabIndex={0}
             onPointerDown={handleSplitPointerDown}
             onPointerMove={handleSplitPointerMove}
             onPointerUp={handleSplitPointerUp}
+            onKeyDown={handleSplitKeyDown}
             className="group relative z-10 w-1.5 shrink-0 cursor-col-resize touch-none select-none"
             title={t("episode.workbench.view.dragToResize")}
           >

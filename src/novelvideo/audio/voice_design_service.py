@@ -236,15 +236,18 @@ def resolve_voice_design_catalog(
     raise VoiceDesignError("voice_design_unavailable")
 
 
-async def list_voice_design_configs(
+async def project_audio_catalog(
     *, user_id: str, project_id: str
-) -> list[VoiceDesignConfig]:
+) -> tuple[list[dict], bool]:
+    """Return visible entries and whether the local gateway routes by mapping ID."""
     if not user_id or not project_id:
         raise VoiceDesignError("voice_design_forbidden")
     try:
         catalog = get_port("media_model_catalog")
     except PortNotRegistered:
         from novelvideo.model_gateway_settings import (
+            MODE_BUILTIN,
+            get_builtin_media_model_catalog,
             get_ce_media_model_catalog,
             get_effective_newapi_config,
             get_official_media_model_catalog,
@@ -254,11 +257,13 @@ async def list_voice_design_configs(
         if not uses_local_ce_runtime():
             raise VoiceDesignError("voice_design_unavailable") from None
         config = get_effective_newapi_config()
-        entries = (
+        if config.mode == MODE_BUILTIN:
+            return get_builtin_media_model_catalog("audio"), False
+        return (
             get_ce_media_model_catalog("audio")
             if config.mode == "custom"
             else get_official_media_model_catalog("audio")
-        )
+        ), config.mode == "custom"
     else:
         try:
             entries = await catalog.list_models_for_project(
@@ -271,6 +276,13 @@ async def list_voice_design_configs(
                 else "voice_design_unavailable"
             )
             raise VoiceDesignError(code) from None
+    return entries, False
+
+
+async def list_voice_design_configs(
+    *, user_id: str, project_id: str
+) -> list[VoiceDesignConfig]:
+    entries, _ = await project_audio_catalog(user_id=user_id, project_id=project_id)
     return list_voice_design_catalog(entries)
 
 
@@ -636,18 +648,33 @@ async def generate_voice_design(
         if lease.replay_error:
             raise VoiceDesignError("generation_unknown", unknown=True)
     try:
-        credential = (
-            await resolve_audio_gateway_credential(egress_context)
-            if egress_context.is_organization
-            else await get_model_credentials().resolve(
-                _trusted_admission(egress_context)
+        from novelvideo.model_providers import resolve
+        from novelvideo.model_providers.audio import mimo_audio, speech_request
+
+        direct = resolve("tts", requested=model_config.model_id) if not egress_context.is_organization else None
+        if direct:
+            admission = _trusted_admission(egress_context)
+            if (
+                admission.credential.source != "local"
+                or model_config.model != direct.model
+                or not isinstance(model_config, PromptedSpeechConfig)
+            ):
+                raise VoiceDesignError("voice_design_unavailable")
+            url, body = speech_request(direct, body)
+            headers = direct.provider.headers
+        else:
+            credential = (
+                await resolve_audio_gateway_credential(egress_context)
+                if egress_context.is_organization
+                else await get_model_credentials().resolve(
+                    _trusted_admission(egress_context)
+                )
             )
-        )
-        if credential.reference != egress_context.credential:
-            raise VoiceDesignError("voice_design_forbidden")
-        if execution_mode == "test_replay" and not _is_loopback_gateway(
-            credential.base_url
-        ):
+            if credential.reference != egress_context.credential:
+                raise VoiceDesignError("voice_design_forbidden")
+            url = credential.base_url.rstrip("/") + "/" + endpoint
+            headers = {"Authorization": f"Bearer {credential.api_key}"}
+        if execution_mode == "test_replay" and not _is_loopback_gateway(url):
             raise VoiceDesignError("voice_design_forbidden")
     except Exception:
         if lease is not None:
@@ -673,9 +700,9 @@ async def generate_voice_design(
                 timeout=aiohttp.ClientTimeout(total=timeout)
             ) as session:
                 async with session.post(
-                    credential.base_url.rstrip("/") + "/" + endpoint,
+                    url,
                     json=body,
-                    headers={"Authorization": f"Bearer {credential.api_key}"},
+                    headers=headers,
                     allow_redirects=False,
                 ) as response:
                     if response.status != 200:
@@ -693,6 +720,12 @@ async def generate_voice_design(
                             raise VoiceDesignError("provider_bad_audio")
                     is_json = "json" in response.headers.get("Content-Type", "").lower()
             if isinstance(model_config, PromptedSpeechConfig):
+                if direct and direct.provider.protocol == "mimo_chat_audio":
+                    try:
+                        raw = bytearray(mimo_audio(bytes(raw)))
+                    except ValueError:
+                        raise VoiceDesignError("provider_bad_audio") from None
+                    is_json = False
                 audio = await _persist_speech_preview(
                     bytes(raw), is_json=is_json, output_path=output_path
                 )

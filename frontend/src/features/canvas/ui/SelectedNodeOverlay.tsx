@@ -2,14 +2,11 @@ import { ImageDerivedOverlay } from "./ImageDerivedActions";
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  NodeToolbar as ReactFlowNodeToolbar,
-  Position,
-  useReactFlow,
-} from '@xyflow/react';
+import { useReactFlow } from '@xyflow/react';
 import { useTranslation } from 'react-i18next';
 
 import { useCanvasStore } from '@/stores/canvasStore';
+import { canvasNodesById } from '../core/graphLookup';
 import {
   fetchFreezoneJobResult,
   sendGenerationWireRequest,
@@ -47,7 +44,6 @@ import {
   discardRotateResultNode,
 } from '@/features/canvas/application/imageRotate';
 import { NodeActionToolbar } from './NodeActionToolbar';
-import { NodeIdBadge } from './NodeIdBadge';
 import { AssetCommitHandle } from './AssetCommitHandle';
 import { MultiAngleEditorOverlay } from './MultiAngleEditorOverlay';
 import { RedrawOverlay } from './RedrawOverlay';
@@ -67,11 +63,6 @@ import {
 import type { GridActionRequest } from './NodeActionToolbar';
 import { spawnAssetBoardImageOpNode } from '@/features/canvas/application/assetBoardImageOps';
 import { readUrl } from '@/lib/url-params';
-import { NODE_TOOLBAR_OFFSET } from './nodeToolbarConfig';
-import {
-  NODE_FLOATING_TOOLBAR_GAP,
-  NODE_FLOATING_TOOLBAR_HEIGHT,
-} from './nodeToolbarStyles';
 
 // 这些类型的卡片**有可能**在右上角自带「替换」按钮（NodeMediaReplaceButton），
 // 拖到素材库的手势由那颗一并承接，因此不再挂外侧的 AssetCommitHandle。
@@ -125,9 +116,7 @@ function nodeHasResourceForToolbar(node: CanvasNode): boolean {
 }
 
 // These nodes expose their main action inside the card (or in a dedicated
-// editor) and otherwise only inherited the generic delete chip. Keeping them
-// out of the floating toolbar also lets the Node ID badge sit close to the node
-// when there is no second toolbar row.
+// editor) and otherwise only inherited the generic delete chip.
 const NODE_TYPES_WITHOUT_ACTION_TOOLBAR = new Set<string>([
   CANVAS_NODE_TYPES.beatContext,
   CANVAS_NODE_TYPES.script,
@@ -151,9 +140,6 @@ function nodeHasActionToolbar(node: CanvasNode): boolean {
 const SCENE_360_FOCUS_ZOOM = 1.2;
 const SCENE_360_FOCUS_DURATION = 320;
 const SCENE_360_DEFAULT_NODE_HEIGHT = 320;
-const NODE_ID_BADGE_OFFSET_WITH_ACTIONS =
-  NODE_TOOLBAR_OFFSET + NODE_FLOATING_TOOLBAR_HEIGHT + NODE_FLOATING_TOOLBAR_GAP;
-const NODE_ID_BADGE_OFFSET = NODE_TOOLBAR_OFFSET;
 
 const NODE_TOOL_DIALOG_ACTIONS: Record<string, NodeToolType> = {
   open_crop_tool: NODE_TOOL_TYPES.crop,
@@ -161,10 +147,16 @@ const NODE_TOOL_DIALOG_ACTIONS: Record<string, NodeToolType> = {
   open_split_storyboard_tool: NODE_TOOL_TYPES.splitStoryboard,
 };
 
+function useOverlayNode(nodeId: string | null | undefined): CanvasNode | null {
+  return useCanvasStore((state) =>
+    nodeId ? canvasNodesById(state.nodes).get(nodeId) ?? null : null
+  );
+}
+
 export const SelectedNodeOverlay = memo(() => {
   const { t } = useTranslation();
-  const nodes = useCanvasStore((state) => state.nodes);
   const selectedNodeId = useCanvasStore((state) => state.selectedNodeId);
+  const selectedNode = useOverlayNode(selectedNodeId);
   const setSelectedNode = useCanvasStore((state) => state.setSelectedNode);
   const setActiveOverlayNodeId = useCanvasStore((state) => state.setActiveOverlayNodeId);
   const onNodesChange = useCanvasStore((state) => state.onNodesChange);
@@ -180,12 +172,12 @@ export const SelectedNodeOverlay = memo(() => {
   // Canvas.tsx 的同步 effect 会立刻根据 `node.selected === true` 把它
   // 再写回去，所以必须走 onNodesChange 触发真正的 select=false。
   const clearFlowSelection = useCallback(() => {
-    const ids = nodes.filter((n) => n.selected).map((n) => n.id);
+    const ids = useCanvasStore.getState().nodes.filter((n) => n.selected).map((n) => n.id);
     if (ids.length === 0) return;
     onNodesChange(
       ids.map((id) => ({ id, type: 'select' as const, selected: false })),
     );
-  }, [nodes, onNodesChange]);
+  }, [onNodesChange]);
 
   const selectAndFocusCanvasNode = useCallback((nodeId: string) => {
     selectNodeExclusively(nodeId);
@@ -195,14 +187,14 @@ export const SelectedNodeOverlay = memo(() => {
   const activeLightEditorNodeId = useCanvasStore((state) => state.activeLightEditorNodeId);
   const setLightEditorNodeId = useCanvasStore((state) => state.setActiveLightEditorNodeId);
   const [derivedMedia, setDerivedMedia] = useState<{ nodeId: string; kind: "svg" | "gif" } | null>(null);
-  const derivedMediaNode = derivedMedia ? nodes.find(node => node.id === derivedMedia.nodeId) : null;
+  const derivedMediaNode = useOverlayNode(derivedMedia?.nodeId);
   const [scene360NodeId, setScene360NodeId] = useState<string | null>(null);
   const [redrawNodeId, setRedrawNodeId] = useState<string | null>(null);
   const [eraseNodeId, setEraseNodeId] = useState<string | null>(null);
   const [outpaintNodeId, setOutpaintNodeId] = useState<string | null>(null);
   const [rotateNodeId, setRotateNodeId] = useState<string | null>(null);
   const [resizeNodeId, setResizeNodeId] = useState<string | null>(null);
-  const resizeNode = nodes.find((node) => node.id === resizeNodeId) ?? null;
+  const resizeNode = useOverlayNode(resizeNodeId);
   const resizeImageSource = resolveNodeSourceImageUrl(resizeNode);
   const handleOpenResize = useCallback((nodeId: string) => {
     setResizeNodeId(nodeId);
@@ -215,44 +207,21 @@ export const SelectedNodeOverlay = memo(() => {
   }, [resizeNodeId, resizeNode]);
 
 
-  const selectedNode = useMemo(() => {
-    if (!selectedNodeId) {
-      return null;
-    }
-
-    return nodes.find((node) => node.id === selectedNodeId) ?? null;
-  }, [nodes, selectedNodeId]);
-
-  const multiAngleNode = useMemo(() => {
-    if (!multiAngleNodeId) {
-      return null;
-    }
-    return nodes.find((node) => node.id === multiAngleNodeId) ?? null;
-  }, [nodes, multiAngleNodeId]);
+  const multiAngleNode = useOverlayNode(multiAngleNodeId);
 
   const multiAngleImageSource = useMemo(
     () => resolveNodeSourceImageUrl(multiAngleNode),
     [multiAngleNode]
   );
 
-  const redrawNode = useMemo(() => {
-    if (!redrawNodeId) {
-      return null;
-    }
-    return nodes.find((node) => node.id === redrawNodeId) ?? null;
-  }, [nodes, redrawNodeId]);
+  const redrawNode = useOverlayNode(redrawNodeId);
 
   const redrawImageSource = useMemo(
     () => resolveNodeSourceImageUrl(redrawNode),
     [redrawNode]
   );
 
-  const scene360Node = useMemo(() => {
-    if (!scene360NodeId) {
-      return null;
-    }
-    return nodes.find((node) => node.id === scene360NodeId) ?? null;
-  }, [nodes, scene360NodeId]);
+  const scene360Node = useOverlayNode(scene360NodeId);
 
   const scene360ImageSource = useMemo(
     () => resolveNodeSourceImageUrl(scene360Node),
@@ -295,12 +264,7 @@ export const SelectedNodeOverlay = memo(() => {
     setRedrawNodeId(null);
   }, []);
 
-  const eraseNode = useMemo(() => {
-    if (!eraseNodeId) {
-      return null;
-    }
-    return nodes.find((node) => node.id === eraseNodeId) ?? null;
-  }, [nodes, eraseNodeId]);
+  const eraseNode = useOverlayNode(eraseNodeId);
 
   const eraseImageSource = useMemo(
     () => resolveNodeSourceImageUrl(eraseNode),
@@ -322,7 +286,7 @@ export const SelectedNodeOverlay = memo(() => {
 
   const handleOpenScene360 = useCallback(
     (nodeId: string) => {
-      const targetNode = nodes.find((node) => node.id === nodeId);
+      const targetNode = canvasNodesById(useCanvasStore.getState().nodes).get(nodeId);
       if (targetNode) {
         const width =
           typeof targetNode.measured?.width === 'number'
@@ -351,19 +315,14 @@ export const SelectedNodeOverlay = memo(() => {
       clearFlowSelection();
       setSelectedNode(null);
     },
-    [clearFlowSelection, nodes, reactFlow, setSelectedNode]
+    [clearFlowSelection, reactFlow, setSelectedNode]
   );
 
   const handleCloseScene360 = useCallback(() => {
     setScene360NodeId(null);
   }, []);
 
-  const outpaintNode = useMemo(() => {
-    if (!outpaintNodeId) {
-      return null;
-    }
-    return nodes.find((node) => node.id === outpaintNodeId) ?? null;
-  }, [nodes, outpaintNodeId]);
+  const outpaintNode = useOverlayNode(outpaintNodeId);
 
   const outpaintImageSource = useMemo(
     () => resolveNodeSourceImageUrl(outpaintNode),
@@ -383,12 +342,7 @@ export const SelectedNodeOverlay = memo(() => {
     setOutpaintNodeId(null);
   }, []);
 
-  const rotateNode = useMemo(() => {
-    if (!rotateNodeId) {
-      return null;
-    }
-    return nodes.find((node) => node.id === rotateNodeId) ?? null;
-  }, [nodes, rotateNodeId]);
+  const rotateNode = useOverlayNode(rotateNodeId);
 
   const rotateImageSource = useMemo(() => {
     if (!rotateNode) {
@@ -483,7 +437,7 @@ export const SelectedNodeOverlay = memo(() => {
    */
   const handleSpawnGridActionNode = useCallback(
     (request: GridActionRequest) => {
-      const sourceNode = nodes.find((node) => node.id === request.nodeId) ?? null;
+      const sourceNode = canvasNodesById(useCanvasStore.getState().nodes).get(request.nodeId) ?? null;
       const imageSource = resolveNodeSourceImageUrl(sourceNode);
       if (!sourceNode || !imageSource) {
         return;
@@ -494,7 +448,7 @@ export const SelectedNodeOverlay = memo(() => {
       }
       selectAndFocusCanvasNode(nextNodeId);
     },
-    [nodes, selectAndFocusCanvasNode]
+    [selectAndFocusCanvasNode]
   );
 
   useEffect(() => {
@@ -573,7 +527,7 @@ export const SelectedNodeOverlay = memo(() => {
       const project = readUrl().project;
       const decision = buildImageToolRequest({
         action: action as ImageToolAction,
-        nodes, nodeId, projectId: project,
+        nodes: useCanvasStore.getState().nodes, nodeId, projectId: project,
         imageModels: project && (action === 'run_outpaint_tool' || action === 'run_upscale_tool')
           ? getFreezoneImageModelsSnapshot(project).models : [],
         translate: t, nowMs: Date.now(),
@@ -640,7 +594,7 @@ export const SelectedNodeOverlay = memo(() => {
         }
       })();
     });
-  }, [addEdge, addNode, findNodePosition, nodes, selectAndFocusCanvasNode, t]);
+  }, [addEdge, addNode, findNodePosition, selectAndFocusCanvasNode, t]);
 
   // 任意二级功能浮层（全景 / 多角度 / 打光 / 重绘 / 扩图 / 旋转 / 九宫格）打开时，
   // 记录它的目标节点 id。节点自身的 `selected` 操作面板会据此让位，避免和浮层
@@ -679,33 +633,13 @@ export const SelectedNodeOverlay = memo(() => {
 
   // 故事片段「播放器形态」(故事组内视频节点且未进入编辑态):抑制顶部视频工具条
   // (剪辑/高清/去字幕/...) 与智能素材把手 —— 这些是画布创作能力,故事语境下收起。
-  const storyEditNodeId = useCanvasStore((state) => state.storyEditNodeId);
-  const selectedIsStoryPlayer =
-    selectedNode != null &&
-    isNodeStoryClip(nodes, selectedNodeId) &&
-    storyEditNodeId !== selectedNodeId;
+  const selectedIsStoryPlayer = useCanvasStore((state) =>
+    state.storyEditNodeId !== state.selectedNodeId &&
+    isNodeStoryClip(state.nodes, state.selectedNodeId),
+  );
 
   return (
     <>
-      {selectedNode
-        && !rotateNodeId
-        && !effectiveOverlayNodeId && (
-        <ReactFlowNodeToolbar
-          nodeId={selectedNode.id}
-          isVisible
-          position={Position.Top}
-          align={
-            nodeHasActionToolbar(selectedNode) ? "center" : "start"
-          }
-          offset={
-            nodeHasActionToolbar(selectedNode)
-              ? NODE_ID_BADGE_OFFSET_WITH_ACTIONS
-              : NODE_ID_BADGE_OFFSET
-          }
-        >
-          <NodeIdBadge nodeId={selectedNode.id} />
-        </ReactFlowNodeToolbar>
-      )}
       {selectedNode
         && !rotateNodeId
         && !effectiveOverlayNodeId

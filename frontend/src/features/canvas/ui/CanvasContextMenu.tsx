@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { NodeIdBadge } from './NodeIdBadge';
 
 export interface CanvasContextMenuItem {
   key: string;
@@ -13,6 +14,7 @@ export interface CanvasContextMenuItem {
 interface CanvasContextMenuProps {
   /** Position relative to the canvas wrapper (its `offsetParent`). */
   position: { x: number; y: number };
+  nodeId?: string;
   /** Item groups; a divider is drawn between groups. */
   sections: CanvasContextMenuItem[][];
   onClose: () => void;
@@ -26,7 +28,7 @@ const MENU_VIEWPORT_MARGIN = 12;
  * to the viewport, and dismissed on outside-click or Escape — mirrors how
  * {@link NodeSelectionMenu} anchors and closes.
  */
-export function CanvasContextMenu({ position, sections, onClose }: CanvasContextMenuProps) {
+export function CanvasContextMenu({ position, nodeId, sections, onClose }: CanvasContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [panelPosition, setPanelPosition] = useState(position);
   const [isVisible, setIsVisible] = useState(false);
@@ -56,7 +58,8 @@ export function CanvasContextMenu({ position, sections, onClose }: CanvasContext
       current.x === nextX && current.y === nextY ? current : { x: nextX, y: nextY },
     );
     setIsPositioned(true);
-  }, [position.x, position.y]);
+    if (nodeId) element.querySelector('button')?.focus({ preventScroll: true });
+  }, [position.x, position.y, nodeId]);
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
@@ -84,14 +87,13 @@ export function CanvasContextMenu({ position, sections, onClose }: CanvasContext
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
-      className={`absolute z-50 min-w-[212px] overflow-hidden rounded-[14px] border border-white/[0.10] bg-[#101217]/80 py-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.45)] backdrop-blur-2xl transition-opacity duration-150 ${
-        isVisible && isPositioned ? 'opacity-100' : 'opacity-0'
-      }`}
+      className={`absolute z-50 min-w-[212px] overflow-hidden rounded-[var(--ui-radius-xl)] border border-[var(--ui-border-strong)] bg-[var(--ui-surface-modal)] py-1.5 text-text-dark shadow-[var(--ui-shadow-panel)] transition-opacity duration-[var(--duration-fast)] motion-reduce:transition-none ${isVisible && isPositioned ? 'opacity-100' : 'opacity-0'}`}
       style={{ left: panelPosition.x, top: panelPosition.y }}
     >
+      {nodeId && <NodeIdBadge nodeId={nodeId} onClose={onClose} />}
       {sections.map((section, sectionIndex) => (
         <div key={sectionIndex}>
-          {sectionIndex > 0 && <div className="my-1.5 h-px bg-white/[0.08]" />}
+          {(sectionIndex > 0 || nodeId) && <div className="my-1.5 h-px bg-[var(--ui-border-soft)]" />}
           {section.map((item) => (
             <button
               key={item.key}
@@ -106,13 +108,13 @@ export function CanvasContextMenu({ position, sections, onClose }: CanvasContext
               }}
               className={`flex w-full items-center justify-between gap-8 px-4 py-1.5 text-left text-[13px] transition-colors ${
                 item.disabled
-                  ? 'cursor-not-allowed text-white/28'
-                  : 'text-white/85 hover:bg-white/[0.07]'
+                  ? 'cursor-not-allowed text-text-dark/40'
+                  : 'text-text-dark/90 hover:bg-text-dark/[0.07]'
               }`}
             >
               <span>{item.label}</span>
               {item.shortcut ? (
-                <span className={item.disabled ? 'text-white/20' : 'text-white/35'}>
+                <span className={item.disabled ? 'text-text-dark/35' : 'text-text-dark/70'}>
                   {item.shortcut}
                 </span>
               ) : null}

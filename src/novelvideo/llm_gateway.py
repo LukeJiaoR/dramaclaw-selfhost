@@ -17,7 +17,12 @@ def get_llm_gateway_credentials(
 ) -> tuple[str, str]:
     """Resolve credentials for the currently selected OpenAI-compatible gateway."""
     from novelvideo.config import get_newapi_runtime_credentials
+    from novelvideo.model_providers import resolve
 
+    if not api_key_override and not base_url_override:
+        target = resolve("text")
+        if target:
+            return target.credentials
     api_key, base_url = get_newapi_runtime_credentials(
         api_key_override=api_key_override,
         base_url_override=base_url_override,
@@ -63,12 +68,20 @@ async def call_llm_gateway(
     timeout_seconds: float = 120.0,
 ) -> str:
     """Call the active gateway through ``/chat/completions``."""
-    api_key, base_url = get_llm_gateway_credentials(
-        api_key_override=api_key_override,
-        base_url_override=base_url_override,
-    )
+    from novelvideo.model_providers import resolve
+
     paths = [Path(path) for path in image_paths]
     inputs = list(image_inputs)
+    target = None if api_key_override or base_url_override else resolve(
+        "vision" if paths or inputs else "text", requested=model
+    )
+    if target:
+        api_key, base_url = target.credentials
+        model = target.model
+    else:
+        api_key, base_url = get_llm_gateway_credentials(
+            api_key_override=api_key_override, base_url_override=base_url_override,
+        )
     user_content: str | list[dict[str, Any]]
     if paths or inputs:
         user_content = [{"type": "text", "text": prompt}]

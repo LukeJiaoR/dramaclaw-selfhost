@@ -41,6 +41,39 @@ def test_runtime_rejects_sdk_bundled_binary():
         codex_app_server._resolve_codex_bin(SimpleNamespace(codex_bin=None))
 
 
+@pytest.mark.asyncio
+async def test_codex_worker_preserves_local_runtime_error_type(monkeypatch, tmp_path):
+    pytest.importorskip("openai_codex")
+    from novelvideo.api.routes.chat import _user_facing_chat_error
+
+    error = codex_app_server.CodexRuntimeError(
+        "connection error starting local runtime"
+    )
+
+    def fail_runtime(_config):
+        raise error
+
+    monkeypatch.setattr(codex_app_server, "shared_codex", fail_runtime)
+    thread = CodexThread(
+        codex_bin=None,
+        cwd=tmp_path,
+        env={},
+        model="DC-codex-agent-LLM",
+        model_provider="dramaclaw_gateway",
+        developer_instructions="",
+        config_overrides=(),
+        thread_config={},
+        turn_metadata={},
+        thread_id=None,
+    )
+    with pytest.raises(codex_app_server.CodexRuntimeError) as caught:
+        async for _event in thread.stream("hello"):
+            pass
+    assert caught.value is error
+    assert "本地助手运行时不可用" in _user_facing_chat_error(caught.value)
+    assert "上游模型" not in _user_facing_chat_error(caught.value)
+
+
 def test_windows_websocket_uses_preconnected_socket_and_closes_on_failure(
     monkeypatch, tmp_path
 ):
@@ -1063,10 +1096,10 @@ async def test_app_server_native_tool_search_preserves_gateway_event_chain(
 
 
 @pytest.mark.asyncio
-async def test_app_server_default_catalog_exposes_freezone_execution_tools(
+async def test_app_server_default_catalog_defers_freezone_execution_tools(
     monkeypatch, tmp_path
 ):
-    """Freezone write turns can call their execution entry without a search round."""
+    """Freezone write turns discover their execution entry through Tool Search."""
     default_catalog = (
         Path(service.__file__).resolve().parents[3]
         / "deploy"
@@ -1138,34 +1171,11 @@ async def test_app_server_default_catalog_exposes_freezone_execution_tools(
 
     assert len(requests) == 1
     tools = requests[0]["body"]["tools"]
-    assert not any(tool.get("type") == "tool_search" for tool in tools)
-    namespace_names = {
-        str(member.get("name") or "")
-        for tool in tools
-        if tool.get("type") == "namespace"
-        for member in tool.get("tools") or []
-    }
-    expected_execution_tools = {
-        "freezone_cancel_canvas_action",
-        "freezone_cancel_workflow_run",
-        "freezone_confirm_canvas_action",
-        "freezone_confirm_workflow_draft",
-        "freezone_get_canvas_ontology",
-        "freezone_get_node_action_catalog",
-        "freezone_get_node_detail",
-        "freezone_get_workflow",
-        "freezone_observe_workflow_run",
-        "freezone_request_user_clarification",
-        "freezone_run_node_action",
-        "freezone_run_workflow",
-        "freezone_update_node_data",
-    }
-    assert namespace_names == expected_execution_tools
-    assert not any(
-        tool.get("name") == "mcp__dramaclaw_workflows"
-        for tool in tools
-        if tool.get("type") == "namespace"
-    )
+    assert any(tool.get("type") == "tool_search" for tool in tools)
+    # Deferred MCP tools are not described in the request; the model receives
+    # them only as a tool_search_output.
+    assert not any(tool.get("type") == "namespace" for tool in tools)
+    assert "freezone_run_node_action" not in json.dumps(tools)
     assert any(
         event.type == "complete" and event.text == "兼容模式正常。" for event in events
     )
@@ -1247,9 +1257,7 @@ async def test_app_server_exact_node_action_searches_only_batch_write_tool(
             developer_instructions=service._codex_developer_instructions(
                 "freezone_canvas"
             ),
-            config_overrides=service._codex_gateway_config_overrides(
-                gateway_url, native_tool_search=True
-            ),
+            config_overrides=service._codex_gateway_config_overrides(gateway_url),
             thread_config_overrides=service._codex_mcp_config_overrides(mcp_servers),
             turn_metadata={"dramaclaw_gateway_api_key": "per-turn-contract-key"},
         )
