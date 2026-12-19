@@ -835,6 +835,7 @@ def test_m06_freezone_task_backend_responses_are_ce_ee_isomorphic(
         if media_type == "image":
             return [{
                 "id": "provider_hub_image",
+                "catalogId": "provider_hub_image",
                 "providerId": "provider_hub",
                 "apiModel": PROVIDER_HUB_IMAGE_MODEL,
             }]
