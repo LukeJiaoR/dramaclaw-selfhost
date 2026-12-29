@@ -27,6 +27,8 @@
 |---|---|
 | [功能总览](concepts/features.md) | DramaClaw 能做什么 |
 | [架构](concepts/architecture.md) | 系统怎么运作 |
+| [代码关系图（UML）](concepts/code-uml.md) | 类继承、模块依赖、端到端调用与任务分发表 |
+| [架构评审与优化顺序](concepts/architecture-review.md) | 六项修复的前后对比、数据库升级、精简项和回归用例 |
 
 ## 参考
 

@@ -3,7 +3,7 @@
 
 # 架构
 
-DramaClaw 社区版（CE）是一条**单机运行**的「小说 → 成片」流水线：一个 FastAPI 服务承载全部创作能力，任务在进程内执行，数据落本地，模型经一个 OpenAI 兼容网关接入。**无需 PostgreSQL / Redis。**
+DramaClaw 社区版（CE）是一条**单机运行**的「小说 → 成片」流水线。FastAPI 承载创作接口，任务在进程内执行，数据落本地。模型可通过内置供应商配置直连，也可使用兼容网关。**无需 PostgreSQL / Redis。**
 
 ## 系统架构
 
@@ -20,6 +20,10 @@ DramaClaw 社区版（CE）是一条**单机运行**的「小说 → 成片」�
 每一阶段都有独立接口，可顺序跑、跳步跑、从任意检查点续跑。
 
 ## 代码结构
+
+从源码追踪请求时，可查阅[代码关系图（UML）](code-uml.md)。其中包含端口实现、视频生成器继承、项目任务时序和任务类型到处理函数的映射。
+
+[架构评审与优化顺序](architecture-review.md)记录了六项修复的前后行为、项目库升级、兼容边界和回归用例。
 
 `src/novelvideo/` 主要子包：
 
@@ -55,7 +59,7 @@ DramaClaw 用 **Ports & Adapters（六边形架构）** 把「引擎」与「运
 | CancellationStore | 进程内 | Redis |
 | UsageMeter | no-op | 计量计费 |
 | Lifecycle | no-op | PG 池 / Redis |
-| AuditSink | 本地 NDJSON | 审计表 |
+| AuditSink | [NoOpAuditSink](../../../src/novelvideo/ports/local/audit.py) | 审计表 |
 | CreditQuote | cost = 0 | 价格表 |
 
 > 端口定义、注册表与 CE 默认实现都住在核心侧；EE 只提供实现 + 启动时注册。这让「同一套代码、社区与商业不分叉」得以成立。
@@ -75,7 +79,7 @@ CE 固定**单本地用户**，项目数据全部在本地：
 
 ## 模型接入
 
-所有文本 / 图片 / 视频 / 音频模型经一个 **OpenAI 兼容网关**接入（自带网关或官方 key），详见[配置模型供应商](../getting-started/configuring-models.md)。
+内置模式按能力、功能和模型别名选择供应商。当前自托管版也支持兼容网关，独立 Provider Hub 是可选服务。参见[模型请求时序](code-uml.md#16-模型请求)和[配置模型供应商](../getting-started/configuring-models.md)。
 
 ## 技术栈
 
