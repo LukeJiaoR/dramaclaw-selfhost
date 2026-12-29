@@ -49,13 +49,19 @@ def _patch_character_project(
     module,
     project_dir: Path,
     store: _CharacterStore,
+    *,
+    expected_role: str = "editor",
 ) -> None:
-    async def fake_resolve_character_project(
-        project: str, user: dict, *, required_role: str = "editor"
-    ):
-        return _ctx(project_dir), "admin", "demo", project_dir, str(project_dir), store
+    from novelvideo.api import deps
 
-    monkeypatch.setattr(module, "_resolve_character_project", fake_resolve_character_project)
+    async def resolve(project, user, *, required_role):
+        assert required_role == expected_role
+        return SimpleNamespace(
+            ctx=_ctx(project_dir), username="admin", project_name="demo", project_dir=project_dir
+        )
+
+    monkeypatch.setattr(module, "resolve_project_scope", resolve)
+    monkeypatch.setattr(deps, "make_sqlite_store_for_context", AsyncMock(return_value=store))
 
 
 def _ctx(project_dir: Path):
@@ -262,12 +268,7 @@ async def test_upload_identity_costume_returns_project_context_url(tmp_path, mon
     character.identities = [identity]
     store = _CharacterStore(character)
 
-    async def fake_resolve_character_project(
-        project: str, user: dict, *, required_role: str = "editor"
-    ):
-        return _ctx(tmp_path), "admin", "demo", tmp_path, str(tmp_path), store
-
-    monkeypatch.setattr(characters, "_resolve_character_project", fake_resolve_character_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     monkeypatch.setattr(
         characters,
         "make_static_url_for_context",
@@ -308,12 +309,7 @@ async def test_upload_identity_portrait_returns_project_context_url(tmp_path, mo
     character.identities = [identity]
     store = _CharacterStore(character)
 
-    async def fake_resolve_character_project(
-        project: str, user: dict, *, required_role: str = "editor"
-    ):
-        return _ctx(tmp_path), "admin", "demo", tmp_path, str(tmp_path), store
-
-    monkeypatch.setattr(characters, "_resolve_character_project", fake_resolve_character_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     monkeypatch.setattr(
         characters,
         "make_static_url_for_context",
@@ -389,7 +385,7 @@ async def test_character_asset_history_lists_backups(tmp_path, monkeypatch):
     character = NovelCharacter(name="秦")
     character.identities = [identity]
     store = _CharacterStore(character)
-    _patch_character_project(monkeypatch, characters, tmp_path, store)
+    _patch_character_project(monkeypatch, characters, tmp_path, store, expected_role="viewer")
 
     target = tmp_path / "assets" / "characters" / "秦" / "identities" / "少年.png"
     _write_png(target, (10, 20, 30))

@@ -68,8 +68,19 @@ class _M03Store:
     def get_all_episodes(self):
         return [self.episode]
 
+    async def list_episodes(self):
+        return self.get_all_episodes()
+
     def get_episode(self, episode_num: int):
         return self.episode if episode_num == self.episode.number else None
+
+    async def get_episode_from_graph(self, episode_num: int):
+        return self.get_episode(episode_num)
+
+    async def get_script_for_prompt(self, episode_num: int, beat_num: int):
+        script = await self.get_script_as_dict(episode_num)
+        found = any(beat["beat_number"] == beat_num for beat in (script or {}).get("beats", []))
+        return script, "m03-beat-version" if found else None
 
     async def update_episode(self, episode_number: int, **updates):
         if episode_number != self.episode.number:
@@ -227,7 +238,7 @@ def m03_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def make_store_for_context(_ctx, **_kwargs):
         return store
 
-    async def make_store(username: str, project: str):
+    async def make_store(username: str, project: str, **_kwargs):
         return store
 
     queued = SimpleNamespace(
@@ -237,6 +248,8 @@ def m03_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
 
     async def enqueue_project_task(_ctx, **kwargs):
+        if kwargs["task_type"] == "beat_video_prompt":
+            assert kwargs["payload"]["expected_version"] == "m03-beat-version"
         queued.task_state = SimpleNamespace(task_id=f"task-{kwargs['task_type']}")
         queued.backend = "inline"
         queued.queue = "inline"
@@ -244,20 +257,14 @@ def m03_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     for module in (episodes, scripts):
         monkeypatch.setattr(module, "resolve_project_scope", resolve_project_scope)
-        monkeypatch.setattr(module, "make_sqlite_store_for_context", make_store_for_context)
-        monkeypatch.setattr(module, "make_cognee_store_for_context", make_store_for_context)
-        monkeypatch.setattr(module, "make_sqlite_store", make_store)
-        monkeypatch.setattr(module, "make_cognee_store", make_store)
         monkeypatch.setattr(
             module,
             "get_task_backend",
             lambda: SimpleNamespace(enqueue_project_task=enqueue_project_task),
         )
 
-    # ``/beats`` opens its store through ``sqlite_store_for_context_scope`` /
-    # ``sqlite_store_scope``, and those wrappers resolve the factory as a ``deps``
-    # global when they run — so the per-module patches above never reach that one
-    # route, and it would fall through to the real factory.
+    monkeypatch.setattr(deps, "make_cognee_store_for_context", make_store_for_context)
+    monkeypatch.setattr(deps, "make_cognee_store", make_store)
     monkeypatch.setattr(deps, "make_sqlite_store_for_context", make_store_for_context)
     monkeypatch.setattr(deps, "make_sqlite_store", make_store)
 
@@ -268,6 +275,7 @@ def m03_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return "改写第一行\n改写第二行"
 
     async def fake_seedance2_prompt_for_panel(**kwargs):
+        assert kwargs["expected_version"] == "m03-beat-version"
         from novelvideo.seedance2_i2v.models import dump_seedance2_config
 
         return dump_seedance2_config(

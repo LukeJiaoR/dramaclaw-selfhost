@@ -305,7 +305,7 @@ def m09_client_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def make_store_for_context(_ctx, **_kwargs):
         return store
 
-    async def make_store(username: str, project: str):
+    async def make_store(username: str, project: str, **_kwargs):
         assert username == _USER
         assert project == _PROJECT
         return store
@@ -332,8 +332,7 @@ def m09_client_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return project_dir / "seedance2_uploads" / "ep001" / "beat_01" / "audios" / "trim.wav"
 
     monkeypatch.setattr(generation, "_resolve_generation_project", resolve_generation_project)
-    monkeypatch.setattr(generation, "make_sqlite_store_for_context", make_store_for_context)
-    monkeypatch.setattr(generation, "make_sqlite_store", make_store)
+    monkeypatch.setattr(deps, "make_sqlite_store", make_store)
     monkeypatch.setattr(generation, "_build_character_map", character_map)
     monkeypatch.setattr(generation, "_api_audio_duration_seconds", audio_duration)
     monkeypatch.setattr(generation, "load_project_config", lambda *_: {})

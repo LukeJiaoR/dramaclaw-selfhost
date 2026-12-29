@@ -47,10 +47,11 @@ def _client(monkeypatch, tmp_path):
                 "sketch_colors": {},
             }
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state: bool):
+        assert not load_graph_state
         return FakeStore()
 
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     app = FastAPI()
     app.include_router(generation.router, prefix="/api/v1")

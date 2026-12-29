@@ -54,6 +54,10 @@ class _SceneStore:
 class _PropStore:
     def __init__(self, props: list[NovelProp]):
         self.props = {prop.name: prop for prop in props}
+        self.close_calls = 0
+
+    async def close(self):
+        self.close_calls += 1
 
     async def list_props(self):
         return list(self.props.values())
@@ -181,6 +185,15 @@ def _patch_project(
             return resolved
 
         monkeypatch.setattr(module, "resolve_project_scope", fake_resolve_project_scope)
+
+    if hasattr(module, "sqlite_store_for_resolution_scope"):
+        from novelvideo.api import deps
+
+        async def make_store(*_args, **kwargs):
+            assert kwargs.get("load_graph_state") is False
+            return store
+
+        monkeypatch.setattr(deps, "make_sqlite_store", make_store)
 
     if hasattr(module, "make_sqlite_store_for_context"):
 
@@ -1774,7 +1787,7 @@ async def test_list_props_skips_unrelated_graph_state_hydration(tmp_path, monkey
         return store
 
     monkeypatch.setattr(props, "resolve_project_scope", fake_resolve_project_scope)
-    monkeypatch.setattr(props, "make_sqlite_store_for_context", fake_make_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store_for_context", fake_make_store)
     monkeypatch.setattr(props, "may_run_asset_repair", lambda _ctx: False)
 
     response = await props.list_props(
@@ -1784,6 +1797,7 @@ async def test_list_props_skips_unrelated_graph_state_hydration(tmp_path, monkey
 
     assert response["data"] == []
     assert calls == [False]
+    assert store.close_calls == 1
 
 
 @pytest.mark.asyncio
@@ -2149,6 +2163,22 @@ async def test_project_asset_references_skips_graph_state_hydration(monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_delete_prop_closes_store_on_lookup_error(tmp_path, monkeypatch):
+    from novelvideo.api.routes import props
+
+    store = _PropStore([])
+    _patch_project(monkeypatch, props, tmp_path, store)
+
+    async def lookup_error(name):
+        raise RuntimeError("prop lookup failed")
+
+    monkeypatch.setattr(store, "get_prop", lookup_error)
+    with pytest.raises(RuntimeError, match="prop lookup failed"):
+        await props.delete_prop("demo", "Sword", {"username": "admin"})
+    assert store.close_calls == 1
+
+
+@pytest.mark.asyncio
 async def test_update_prop_renames_record_and_asset_directory(tmp_path, monkeypatch):
     from novelvideo.api.routes import props
 
@@ -2168,6 +2198,7 @@ async def test_update_prop_renames_record_and_asset_directory(tmp_path, monkeypa
 
     assert res["ok"] is True
     assert res["data"]["name"] == "MoonSword"
+    assert store.close_calls == 1
     assert await store.get_prop("Sword") is None
     assert (await store.get_prop("MoonSword")).visual_prompt == "moonlit sword"
     assert not (tmp_path / "assets" / "props" / "Sword").exists()

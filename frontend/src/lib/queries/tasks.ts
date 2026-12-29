@@ -34,7 +34,9 @@ export function useTasks(filter?: UseTasksFilter) {
   const taskCenterOwnsProject =
     !!project &&
     taskCenterProjectId === project &&
-    (streamHealth === "connected" || streamHealth === "polling");
+    // The cold-start failure budget also leaves the shared poller running.
+    // Confirmed auth loss stops all retries until the session changes.
+    (streamHealth === "connected" || streamHealth === "polling" || streamHealth === "failed");
 
   return useQuery({
     queryKey: queryKeys.tasks(project),

@@ -112,7 +112,7 @@ def _patch_generation_celery(
         generation, "_resolve_generation_project", fake_resolve_generation_project
     )
     monkeypatch.setattr(
-        generation, "make_sqlite_store_for_context", fake_make_sqlite_store_for_context
+        "novelvideo.api.deps.make_sqlite_store_for_context", fake_make_sqlite_store_for_context
     )
     return ctx
 
@@ -184,7 +184,7 @@ async def test_mainline_rejects_retired_video_models_before_loading_beats(
         pytest.fail("A retired backend should be rejected before loading beats")
 
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", unexpected_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", unexpected_store)
 
     response = await generation.generate_single_video(
         project="demo",
@@ -372,7 +372,7 @@ async def test_audio_billing_quote_uses_server_planned_quantity(monkeypatch, tmp
             )
 
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(generation, "_audio_generation_plan", fake_plan)
     monkeypatch.setattr(generation, "get_credit_quote", lambda: FakeCreditQuote())
 
@@ -455,7 +455,7 @@ async def test_audio_generate_without_celery_backend_errors_and_does_not_enqueue
 
     # ctx=None drives the legacy / non-celery branch.
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(
         generation,
         "get_task_backend",
@@ -489,7 +489,7 @@ async def test_single_beat_audio_without_celery_backend_errors_and_does_not_enqu
         enqueue_calls.append((args, kwargs))
 
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(
         generation,
         "get_task_backend",
@@ -936,7 +936,7 @@ async def test_single_video_rejects_empty_legacy_video_prompt(monkeypatch, tmp_p
         return store
 
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     response = await generation.generate_single_video(
         project="demo",
@@ -976,7 +976,7 @@ async def test_single_video_rejects_empty_legacy_keyframe_prompt(monkeypatch, tm
         return store
 
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     response = await generation.generate_single_video(
         project="demo",
@@ -1030,7 +1030,7 @@ async def test_seedance2_single_video_rejects_empty_final_prompt(monkeypatch, tm
         return None
 
     _patch_generation_project(monkeypatch, generation, tmp_path)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(generation, "prepare_seedance2_generation_inputs", fake_prepare)
     monkeypatch.setattr(generation, "_api_audio_duration_seconds", fake_audio_duration)
 

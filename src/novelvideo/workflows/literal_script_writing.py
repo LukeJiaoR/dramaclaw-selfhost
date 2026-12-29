@@ -1513,7 +1513,7 @@ def create_literal_script_writing_workflow(
     del genre, story_setting
     return LiteralScriptWritingWorkflow(
         cognee_store=cognee_store,
-        sqlite_store=sqlite_store or cognee_store,
+        sqlite_store=sqlite_store,
         output_dir=output_dir,
         audio_type_mode=audio_type_mode,
     )

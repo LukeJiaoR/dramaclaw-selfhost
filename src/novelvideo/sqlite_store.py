@@ -247,6 +247,7 @@ CREATE TABLE IF NOT EXISTS beats (
     shot_order             INTEGER,
     duration_seconds       REAL,
     is_manual_shot         INTEGER DEFAULT 0,
+    write_version          TEXT NOT NULL DEFAULT '',
     created_at             TEXT DEFAULT (datetime('now')),
     updated_at             TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (episode_number, beat_number)
@@ -409,7 +410,7 @@ _PROJECT_STORE_SCHEMA_COMPONENT = "project_store"
 # MIGRATION CONTRACT: increment this whenever SQLITE_SCHEMA_SQL or any
 # _ensure_*_columns migration above changes. Existing databases skip the
 # initializer after this version has been recorded.
-_PROJECT_STORE_SCHEMA_VERSION = 6
+_PROJECT_STORE_SCHEMA_VERSION = 7
 
 
 def _table_columns(db: sqlite3.Connection, table: str) -> set[str]:
@@ -645,9 +646,27 @@ class SQLiteStore:
             "shot_order": "INTEGER",
             "duration_seconds": "REAL",
             "is_manual_shot": "INTEGER DEFAULT 0",
+            "write_version": "TEXT NOT NULL DEFAULT ''",
         }
         for name, definition in columns.items():
             _add_column_if_missing(db, "beats", name, definition)
+
+        # A beat number can be reused during script replacement, and updated_at
+        # has second precision. Version every write, including older clients and
+        # raw SQL, so a delayed model response can only update its own snapshot.
+        db.execute("UPDATE beats SET write_version = hex(randomblob(16)) WHERE write_version = ''")
+        for event, guard in (
+            ("INSERT", ""),
+            ("UPDATE", "WHEN NEW.write_version = OLD.write_version"),
+        ):
+            db.execute(
+                f"""CREATE TRIGGER IF NOT EXISTS beats_version_on_{event.lower()}
+                    AFTER {event} ON beats {guard}
+                    BEGIN
+                        UPDATE beats SET write_version = hex(randomblob(16))
+                        WHERE episode_number = NEW.episode_number AND beat_number = NEW.beat_number;
+                    END"""
+            )
 
     async def initialize(self) -> None:
         await self._ensure_db()
@@ -2428,7 +2447,10 @@ class SQLiteStore:
             )
 
     def get_sketch_colors(self, episode_number: int) -> dict:
-        episode = self.get_episode(episode_number)
+        return self._episode_sketch_colors(self.get_episode(episode_number))
+
+    @staticmethod
+    def _episode_sketch_colors(episode: NovelEpisode | None) -> dict:
         if not episode:
             return {}
         try:
@@ -2530,17 +2552,22 @@ class SQLiteStore:
             rows = await cursor.fetchall()
         return {int(row["episode_number"]): int(row["n"]) for row in rows}
 
-    async def get_beats_for_episode(self, number: int) -> List[NovelVisualBeat]:
+    async def _episode_beat_rows(self, number: int) -> list[sqlite3.Row]:
         db = await self._ensure_db()
         async with db.execute(
             "SELECT * FROM beats WHERE episode_number = ? ORDER BY beat_number",
             (number,),
         ) as cursor:
-            rows = await cursor.fetchall()
-        return [self._row_to_visual_beat(row) for row in rows]
+            return await cursor.fetchall()
+
+    async def get_beats_for_episode(self, number: int) -> List[NovelVisualBeat]:
+        return [self._row_to_visual_beat(row) for row in await self._episode_beat_rows(number)]
 
     async def get_beats_as_dicts(self, episode_number: int) -> List[Dict[str, Any]]:
-        beats = await self.get_beats_for_episode(episode_number)
+        return self._beat_dicts(await self._episode_beat_rows(episode_number))
+
+    def _beat_dicts(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        beats = [self._row_to_visual_beat(row) for row in rows]
         result = []
 
         def _order_key(b):
@@ -2581,24 +2608,87 @@ class SQLiteStore:
         return result
 
     async def get_script_as_dict(self, episode_number: int) -> Optional[Dict]:
+        script, _ = await self._read_script(episode_number)
+        return script
+
+    async def get_script_for_prompt(
+        self, episode_number: int, beat_number: int
+    ) -> tuple[dict | None, str | None]:
+        """Get the generation input and the target's private version from the same SELECT."""
+        return await self._read_script(episode_number, beat_number)
+
+    async def _read_script(
+        self, episode_number: int, beat_number: int | None = None
+    ) -> tuple[dict | None, str | None]:
         episode = self.get_episode(episode_number)
         if not episode:
             episode = await self.get_episode_from_graph(episode_number)
         if not episode:
-            return None
+            return None, None
 
-        beats = await self.get_beats_as_dicts(episode_number)
-        if not beats:
-            return None
+        rows = await self._episode_beat_rows(episode_number)
+        if not rows:
+            return None, None
 
-        return {
+        version = None
+        if beat_number is not None:
+            version = next(
+                (row["write_version"] for row in rows if row["beat_number"] == beat_number),
+                None,
+            )
+        script = {
             "episode_number": episode_number,
             "title": episode.title,
-            "beats": beats,
+            "beats": self._beat_dicts(rows),
             "scene_menu": [item.model_dump() for item in (episode.scene_menu or [])],
             "prop_menu": [item.model_dump() for item in (episode.prop_menu or [])],
-            "sketch_colors": self.get_sketch_colors(episode_number),
+            "sketch_colors": self._episode_sketch_colors(episode),
         }
+        return script, version
+
+    async def save_generated_beat_prompt(
+        self,
+        episode_number: int,
+        beat_number: int,
+        *,
+        field: str,
+        prompt: str,
+        expected_version: str,
+    ) -> bool:
+        """Return False if the beat changed or disappeared while generation ran."""
+        if field not in {"video_prompt", "keyframe_prompt", "seedance2_config_json"}:
+            raise ValueError(f"Unknown generated prompt field: {field}")
+        if not expected_version:
+            return False
+        return await self._update_beat_fields(
+            episode_number, beat_number, {field: prompt}, expected_version=expected_version
+        )
+
+    async def _update_beat_fields(
+        self,
+        episode_number: int,
+        beat_number: int,
+        properties: dict[str, Any],
+        *,
+        expected_version: str | None = None,
+    ) -> bool:
+        db = await self._ensure_db()
+        assignments = ", ".join(f"{key} = ?" for key in properties)
+        sql = (
+            f"UPDATE beats SET {assignments}, updated_at = datetime('now') "
+            "WHERE episode_number = ? AND beat_number = ?"
+        )
+        values = [*properties.values(), episode_number, beat_number]
+        if expected_version is not None:
+            sql += " AND write_version = ?"
+            values.append(expected_version)
+        try:
+            cursor = await db.execute(sql, values)
+            await db.commit()
+            return cursor.rowcount == 1
+        except BaseException:
+            await asyncio.shield(db.rollback())
+            raise
 
     async def update_beat_asset(
         self,
@@ -2675,48 +2765,41 @@ class SQLiteStore:
             return False
 
         try:
-            db = await self._ensure_db()
-            set_parts = [f"{key} = ?" for key in properties]
-            set_parts.append("updated_at = datetime('now')")
-            values = list(properties.values()) + [episode_number, bn]
-            await db.execute(
-                f"UPDATE beats SET {', '.join(set_parts)} "
-                f"WHERE episode_number = ? AND beat_number = ?",
-                values,
-            )
-            await db.commit()
-            return True
+            return await self._update_beat_fields(episode_number, bn, properties)
         except Exception as e:
             console.print(f"[red]更新 Beat 资源字段失败: {e}[/red]")
             return False
 
-    async def add_visual_beats(self, beats: List[NovelVisualBeat]) -> None:
-        """添加视觉节拍到 SQLite。"""
-        db = await self._ensure_db()
-        for b in beats:
-            await db.execute(
-                """INSERT INTO beats (episode_number, beat_number, narration, visual_description,
-                   detected_identities_json, detected_props_json, scene_ref_json,
-                   audio_type, speaker, speaker_kind, time_of_day,
-                   video_mode, video_prompt, keyframe_prompt,
-                   shot_order, duration_seconds, is_manual_shot, source_text_sha256)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(episode_number, beat_number) DO UPDATE SET
-                   narration=excluded.narration, visual_description=excluded.visual_description,
-                   detected_identities_json=excluded.detected_identities_json,
-                   detected_props_json=excluded.detected_props_json,
-                   scene_ref_json=excluded.scene_ref_json,
-                   audio_type=excluded.audio_type, speaker=excluded.speaker,
-                   speaker_kind=excluded.speaker_kind,
-                   time_of_day=excluded.time_of_day,
-                   video_mode=excluded.video_mode,
-                   video_prompt=excluded.video_prompt,
-                   keyframe_prompt=excluded.keyframe_prompt,
-                   shot_order=excluded.shot_order,
-                   duration_seconds=excluded.duration_seconds,
-                   is_manual_shot=excluded.is_manual_shot,
-                   source_text_sha256=excluded.source_text_sha256,
-                   updated_at=datetime('now')""",
+    async def _upsert_visual_beats(
+        self, db: aiosqlite.Connection, beats: list[NovelVisualBeat]
+    ) -> None:
+        """Write the batch on the caller's connection, leaving commit to the caller."""
+        if not beats:
+            return
+        await db.executemany(
+            """INSERT INTO beats (episode_number, beat_number, narration, visual_description,
+               detected_identities_json, detected_props_json, scene_ref_json,
+               audio_type, speaker, speaker_kind, time_of_day,
+               video_mode, video_prompt, keyframe_prompt,
+               shot_order, duration_seconds, is_manual_shot, source_text_sha256)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(episode_number, beat_number) DO UPDATE SET
+               narration=excluded.narration, visual_description=excluded.visual_description,
+               detected_identities_json=excluded.detected_identities_json,
+               detected_props_json=excluded.detected_props_json,
+               scene_ref_json=excluded.scene_ref_json,
+               audio_type=excluded.audio_type, speaker=excluded.speaker,
+               speaker_kind=excluded.speaker_kind,
+               time_of_day=excluded.time_of_day,
+               video_mode=excluded.video_mode,
+               video_prompt=excluded.video_prompt,
+               keyframe_prompt=excluded.keyframe_prompt,
+               shot_order=excluded.shot_order,
+               duration_seconds=excluded.duration_seconds,
+               is_manual_shot=excluded.is_manual_shot,
+               source_text_sha256=excluded.source_text_sha256,
+               updated_at=datetime('now')""",
+            [
                 (
                     b.episode_number,
                     b.beat_number,
@@ -2736,9 +2819,55 @@ class SQLiteStore:
                     getattr(b, "duration_seconds", None),
                     1 if getattr(b, "is_manual_shot", False) else 0,
                     getattr(b, "source_text_sha256", "") or "",
-                ),
-            )
-        await db.commit()
+                )
+                for b in beats
+            ],
+        )
+
+    async def add_visual_beats(self, beats: List[NovelVisualBeat]) -> None:
+        """添加视觉节拍到 SQLite。"""
+        db = await self._ensure_db()
+        try:
+            await self._upsert_visual_beats(db, beats)
+            await db.commit()
+        except BaseException:
+            await asyncio.shield(db.rollback())
+            raise
+
+    async def replace_visual_beats(
+        self,
+        episode_number: int,
+        beats: list[NovelVisualBeat],
+        *,
+        preserve_manual_shots: bool,
+    ) -> None:
+        """Publish an entire generated script or an edited shot list atomically."""
+        if any(beat.episode_number != episode_number for beat in beats):
+            raise ValueError("All replacement beats must belong to the target episode")
+        sql = "DELETE FROM beats WHERE episode_number = ?"
+        args = [episode_number]
+        if preserve_manual_shots:
+            # Keep all manual shots, even if created after the editor's read.
+            # Upsert retained numbers in place to preserve fields outside the
+            # script payload (e.g. the Seedance configuration).
+            sql += " AND COALESCE(is_manual_shot, 0) = 0"
+            if beats:
+                sql += " AND beat_number NOT IN (" + ", ".join("?" for _ in beats) + ")"
+                args.extend(beat.beat_number for beat in beats)
+
+        await self._ensure_db()
+        # The request store can be shared by coroutines. A private connection
+        # prevents another coroutine's commit from publishing a partial script.
+        async with aiosqlite.connect(self.db_path, timeout=10) as db:
+            await configure_sqlite_connection_async(db, set_journal_mode=False)
+            try:
+                await db.execute("BEGIN IMMEDIATE")
+                await db.execute(sql, args)
+                await self._upsert_visual_beats(db, beats)
+                await db.commit()
+            except BaseException:
+                await asyncio.shield(db.rollback())
+                raise
 
     async def delete_manual_beat(self, episode_number: int, beat_number: int) -> bool:
         """删除单个手工分镜 beat（仅当 is_manual_shot=1）。"""

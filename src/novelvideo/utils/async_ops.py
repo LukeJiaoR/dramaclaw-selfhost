@@ -24,7 +24,7 @@ def metadata_io_limiter() -> anyio.CapacityLimiter:
 
 
 async def wait_for_task_completion(
-    task: asyncio.Task,
+    task: asyncio.Future,
     cancellation: asyncio.CancelledError | None = None,
 ) -> tuple[Any, asyncio.CancelledError | None]:
     """Wait through repeated cancellation, preserving the first cancellation."""

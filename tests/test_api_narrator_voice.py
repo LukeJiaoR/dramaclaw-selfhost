@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -431,7 +432,14 @@ async def test_narrator_voice_same_project_updates_are_serialized_and_consistent
     state_dir = tmp_path / "state/demo"
     project_dir.mkdir(parents=True)
     ctx = SimpleNamespace(output_dir=project_dir, state_dir=state_dir)
-    store = DummyStore(str(project_dir))
+    stores = []
+
+    async def open_store(_ctx):
+        store = SimpleNamespace(close=AsyncMock())
+        stores.append(store)
+        return store
+
+    monkeypatch.setattr(projects, "make_sqlite_store_for_context", open_store)
     first_started = threading.Event()
     first_payload_started = threading.Event()
     release_first_payload = threading.Event()
@@ -458,20 +466,24 @@ async def test_narrator_voice_same_project_updates_are_serialized_and_consistent
     monkeypatch.setattr(projects, "_narrator_voice_payload", controlled_payload)
     first = asyncio.create_task(
         projects._run_narrator_voice_update(
-            ctx, store, controlled_upload, ctx=ctx, filename="first.wav", content=b"first"
+            ctx, controlled_upload, ctx=ctx, filename="first.wav", content=b"first"
         )
     )
     assert await asyncio.to_thread(first_started.wait, 1)
     assert await asyncio.to_thread(first_payload_started.wait, 1)
     second = asyncio.create_task(
         projects._run_narrator_voice_update(
-            ctx, store, controlled_upload, ctx=ctx, filename="second.wav", content=b"second"
+            ctx, controlled_upload, ctx=ctx, filename="second.wav", content=b"second"
         )
     )
     await asyncio.sleep(0)
     assert not second_started.is_set()
+    assert len(stores) == 1
     release_first_payload.set()
     await asyncio.gather(first, second)
+    assert len(stores) == 2
+    for store in stores:
+        store.close.assert_awaited_once_with()
 
     target = project_dir / "assets/narrator/voice.wav"
     stored = project_config.load_narrator_reference_audio_from_state_dir(state_dir)

@@ -12,7 +12,6 @@ resolution actually consults travel with the task, never the whole table.
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +20,7 @@ import pytest
 
 from novelvideo.api.schemas import FreezoneAudioSpeechRequest, FreezoneAudioVoiceRef
 from novelvideo.models import NovelCharacter
+from novelvideo.project_context import ProjectContext
 
 TASK_TYPE = "freezone_audio_speech"
 
@@ -43,13 +43,14 @@ class _FakeCharacterStore:
         self.project_dir = "/output/alice/demo"
         self._characters = list(characters)
         self.list_characters_calls = 0
+        self.close_calls = 0
 
     async def list_characters(self):
         self.list_characters_calls += 1
         return list(self._characters)
 
     async def close(self) -> None:
-        return None
+        self.close_calls += 1
 
 
 class _RealProjector:
@@ -80,13 +81,21 @@ def speech_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     voice_path = project_dir / "assets" / "voices" / "小明.wav"
     voice_path.parent.mkdir(parents=True, exist_ok=True)
     voice_path.write_bytes(b"voice")
-    ctx = SimpleNamespace(
+    ctx = ProjectContext(
         project_id="proj",
         project_name="demo",
         owner_username="alice",
+        owner_id="user-alice",
+        owner_type="user",
         requester_username="bob",
         requester_user_id="user-bob",
-        output_dir=str(project_dir),
+        requester_principals=(("user", "user-bob"),),
+        effective_role="editor",
+        home_node_id="home",
+        is_home_node=True,
+        output_dir=project_dir,
+        state_dir=Path(store.state_dir),
+        runtime_dir=tmp_path / "runtime",
     )
 
     async def fake_resolve(project, user, **kwargs):
@@ -136,7 +145,7 @@ def speech_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     )
 
     return SimpleNamespace(
-        module=freezone, payloads=payloads, store=store, project_dir=project_dir
+        module=freezone, ctx=ctx, payloads=payloads, store=store, project_dir=project_dir
     )
 
 
@@ -311,26 +320,27 @@ async def test_oversized_speech_projection_raises_on_the_enqueue_side(
         await _enqueue_speech(speech_harness)
 
     assert speech_harness.payloads == []
+    # Both the voice prerequisites and projection builder own their store.
+    assert speech_harness.store.close_calls == 2
 
 
-@pytest.mark.asyncio
-async def test_inline_speech_path_builds_the_same_projection(
-    speech_harness, projector_installed, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The same-process path gets the projection too, not just the enqueue path."""
-    freezone = speech_harness.module
-    seen: dict = {}
+async def _run_enqueued_speech(harness, monkeypatch: pytest.MonkeyPatch) -> dict:
+    from novelvideo.freezone.audio_node import FreezoneAudioSpeechResult
+    from novelvideo.task_backend.runners import freezone as runner
 
-    async def fake_store(username, project):
-        return speech_harness.store
+    payload = await _enqueue_speech(harness)
+    seen = {}
+
+    async def fake_store(ctx):
+        assert ctx is harness.ctx
+        assert "projection" not in payload
+        return harness.store
 
     async def fake_generate(**kwargs):
         seen.update(kwargs)
-        audio = speech_harness.project_dir / "outputs" / "job-inline.mp3"
+        audio = harness.project_dir / "outputs" / "speech.mp3"
         audio.parent.mkdir(parents=True, exist_ok=True)
         audio.write_bytes(b"audio")
-        from novelvideo.freezone.audio_node import FreezoneAudioSpeechResult
-
         return FreezoneAudioSpeechResult(
             audio_path=audio,
             duration_ms=1000,
@@ -340,105 +350,39 @@ async def test_inline_speech_path_builds_the_same_projection(
             voice_sha256="sha-小明",
         )
 
-    failures: list[str] = []
-
-    class _FakeTaskManager:
-        def create_task(self, *_a, **_k):
-            return None
-
-        def update_progress(self, *_a, **_k):
-            return None
-
-        def complete_task(self, *_a, **_k):
-            return None
-
-        def fail_task(self, *_a, **kwargs):
-            failures.append(str(kwargs.get("error")))
-
-    monkeypatch.setattr(freezone, "get_task_manager", lambda: _FakeTaskManager())
-    monkeypatch.setattr(freezone, "make_sqlite_store", fake_store)
-    monkeypatch.setattr(freezone, "generate_freezone_audio_speech", fake_generate)
-    monkeypatch.setattr(freezone, "project_static_url", lambda *a, **k: "/static/x.mp3")
-
-    freezone._start_freezone_audio_speech_task(
-        username="alice",
-        project="demo",
-        account_voice_username="bob",
-        project_id="proj",
-        project_dir=speech_harness.project_dir,
-        job_id="job-inline",
-        body=_speech_body(),
+    monkeypatch.setattr(runner, "_update", lambda *_a, **_k: None)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store_for_context", fake_store)
+    monkeypatch.setattr(
+        "novelvideo.freezone.audio_node.generate_freezone_audio_speech", fake_generate
     )
-    for _ in range(200):
-        await asyncio.sleep(0)
-        if seen or failures:
-            break
-
-    assert failures == []
-    projection = seen["projection"]
-    assert projection is not None
-    assert projection.task_type == TASK_TYPE
-    assert projection.require("voice_character")["name"] == "小明"
-    assert projection.require("narration_style") == "first_person"
+    monkeypatch.setattr(
+        "novelvideo.api.deps.make_static_url_for_context", lambda *_a, **_k: "/static/x.mp3"
+    )
+    result = await runner._run_freezone_audio_speech_async({"payload": payload}, harness.ctx)
+    assert result["job_id"] == payload["job_id"]
+    assert seen["account_voice_username"] == "bob"
+    assert seen["username"] == "alice"
+    return seen
 
 
 @pytest.mark.asyncio
-async def test_inline_speech_path_passes_no_projection_when_none_is_installed(
+async def test_speech_runner_consumes_enqueued_projection_without_reopening_store(
+    speech_harness, projector_installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = await _run_enqueued_speech(speech_harness, monkeypatch)
+    assert seen["store"] is None
+    projection = seen["projection"]
+    assert projection.task_type == TASK_TYPE
+    assert projection.require("voice_character")["name"] == "小明"
+    assert projection.require("narration_style") == "first_person"
+    assert speech_harness.store.close_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_speech_runner_loads_project_when_no_projection_is_installed(
     speech_harness, projector_absent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    freezone = speech_harness.module
-    seen: dict = {}
-
-    async def fake_store(username, project):
-        return speech_harness.store
-
-    async def fake_generate(**kwargs):
-        seen.update(kwargs)
-        audio = speech_harness.project_dir / "outputs" / "job-inline2.mp3"
-        audio.parent.mkdir(parents=True, exist_ok=True)
-        audio.write_bytes(b"audio")
-        from novelvideo.freezone.audio_node import FreezoneAudioSpeechResult
-
-        return FreezoneAudioSpeechResult(
-            audio_path=audio,
-            duration_ms=1000,
-            mime_type="audio/mpeg",
-            model="indextts2",
-            voice_source="character_default",
-            voice_sha256="sha",
-        )
-
-    class _FakeTaskManager:
-        def create_task(self, *_a, **_k):
-            return None
-
-        def update_progress(self, *_a, **_k):
-            return None
-
-        def complete_task(self, *_a, **_k):
-            return None
-
-        def fail_task(self, *_a, **_k):
-            return None
-
-    monkeypatch.setattr(freezone, "get_task_manager", lambda: _FakeTaskManager())
-    monkeypatch.setattr(freezone, "make_sqlite_store", fake_store)
-    monkeypatch.setattr(freezone, "generate_freezone_audio_speech", fake_generate)
-    monkeypatch.setattr(freezone, "project_static_url", lambda *a, **k: "/static/x.mp3")
-
-    freezone._start_freezone_audio_speech_task(
-        username="alice",
-        project="demo",
-        account_voice_username="bob",
-        project_id="proj",
-        project_dir=speech_harness.project_dir,
-        job_id="job-inline2",
-        body=_speech_body(),
-    )
-    for _ in range(200):
-        await asyncio.sleep(0)
-        if seen:
-            break
-
+    seen = await _run_enqueued_speech(speech_harness, monkeypatch)
     assert seen["projection"] is None
     assert seen["store"] is speech_harness.store
+    assert speech_harness.store.close_calls == 2

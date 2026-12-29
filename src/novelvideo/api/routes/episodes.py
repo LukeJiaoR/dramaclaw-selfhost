@@ -13,14 +13,11 @@ from novelvideo.knowledge_pipeline import LegacyProjectReimportRequired, is_cogn
 from novelvideo.api.auth import get_api_user
 from novelvideo.api.chapter_preview import build_chapter_preview
 from novelvideo.api.deps import (
-    make_cognee_store,
-    make_cognee_store_for_context,
-    make_sqlite_store,
-    make_sqlite_store_for_context,
+    ProjectResolution,
+    cognee_store_for_resolution_scope,
     make_static_url_for_context,
     resolve_project_scope,
-    sqlite_store_for_context_scope,
-    sqlite_store_scope,
+    sqlite_store_for_resolution_scope,
 )
 from novelvideo.api.schemas import EpisodePlanRequest, EpisodeUpdate, InsertManualShotRequest
 from novelvideo.novel_source import (
@@ -115,83 +112,77 @@ def _find_episode(episodes, episode_num: int):
 
 
 async def _plan_episode_assets(
-    project: str,
+    resolved: ProjectResolution,
     episode_num: int,
     asset_kind: str,
-    user: dict,
 ):
-    resolved = await resolve_project_scope(project, user, required_role="editor")
     await get_usage_meter().set_project_llm_usage_context(
         username=resolved.username,
         project_name=resolved.project_name,
         resource_kind="script",
     )
 
-    store = (
-        await make_cognee_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_cognee_store(resolved.username, resolved.project_name)
-    )
-    if store is None:
-        return {"ok": False, "error": "CogneeStore initialization failed"}
+    async with cognee_store_for_resolution_scope(resolved) as store:
+        if store is None:
+            return {"ok": False, "error": "CogneeStore initialization failed"}
 
-    await store.load_graph_state()
-    episode = _find_episode(store.get_all_episodes(), episode_num)
-    if episode is None:
-        return {"ok": False, "error": f"Episode {episode_num} not found"}
+        await store.load_graph_state()
+        episode = _find_episode(store.get_all_episodes(), episode_num)
+        if episode is None:
+            return {"ok": False, "error": f"Episode {episode_num} not found"}
 
-    logs: list[str] = []
+        logs: list[str] = []
 
-    def log_fn(message: str) -> None:
-        logs.append(message)
+        def log_fn(message: str) -> None:
+            logs.append(message)
 
-    compiler = _asset_compiler_cls()(store)
-    state_dir = str(getattr(store, "state_dir", "") or "")
-    project_config = (
-        load_project_config_file_from_state_dir(state_dir)
-        if state_dir
-        else {}
-    )
-    compiler.spine_template = str(project_config.get("spine_template") or "drama")
-    try:
-        if asset_kind == "scene":
-            scene_menu, new_count = await compiler.compile_episode_scenes(episode, on_log=log_fn)
-            episode = _find_episode(store.get_all_episodes(), episode_num) or episode
-            scene_menu_data = _dump_episode_items(scene_menu)
-            return {
-                "ok": True,
-                "data": {
-                    "kind": "scene",
-                    "total_count": len(scene_menu_data),
-                    "new_count": new_count,
-                    "scene_menu": scene_menu_data,
-                    "episode": _episode_detail_payload(episode, episode_num),
-                    "logs": logs,
-                },
-            }
+        compiler = _asset_compiler_cls()(store)
+        state_dir = str(getattr(store, "state_dir", "") or "")
+        project_config = (
+            load_project_config_file_from_state_dir(state_dir)
+            if state_dir
+            else {}
+        )
+        compiler.spine_template = str(project_config.get("spine_template") or "drama")
+        try:
+            if asset_kind == "scene":
+                scene_menu, new_count = await compiler.compile_episode_scenes(episode, on_log=log_fn)
+                episode = _find_episode(store.get_all_episodes(), episode_num) or episode
+                scene_menu_data = _dump_episode_items(scene_menu)
+                return {
+                    "ok": True,
+                    "data": {
+                        "kind": "scene",
+                        "total_count": len(scene_menu_data),
+                        "new_count": new_count,
+                        "scene_menu": scene_menu_data,
+                        "episode": _episode_detail_payload(episode, episode_num),
+                        "logs": logs,
+                    },
+                }
 
-        if asset_kind == "prop":
-            from novelvideo.services.prop_promotion_service import (
-                promote_episode_props_to_global,
-            )
+            if asset_kind == "prop":
+                from novelvideo.services.prop_promotion_service import (
+                    promote_episode_props_to_global,
+                )
 
-            prop_menu = await compiler.compile_episode_props(episode, on_log=log_fn)
-            promoted_props = await promote_episode_props_to_global(store, prop_menu)
-            episode = _find_episode(store.get_all_episodes(), episode_num) or episode
-            prop_menu_data = _dump_episode_items(prop_menu)
-            return {
-                "ok": True,
-                "data": {
-                    "kind": "prop",
-                    "total_count": len(prop_menu_data),
-                    "auto_promoted_props": promoted_props,
-                    "prop_menu": prop_menu_data,
-                    "episode": _episode_detail_payload(episode, episode_num),
-                    "logs": logs,
-                },
-            }
-    except ValueError as e:
-        return {"ok": False, "error": str(e)}
+                prop_menu = await compiler.compile_episode_props(episode, on_log=log_fn)
+                promoted_props = await promote_episode_props_to_global(store, prop_menu)
+                episode = _find_episode(store.get_all_episodes(), episode_num) or episode
+                prop_menu_data = _dump_episode_items(prop_menu)
+                return {
+                    "ok": True,
+                    "data": {
+                        "kind": "prop",
+                        "total_count": len(prop_menu_data),
+                        "auto_promoted_props": promoted_props,
+                        "prop_menu": prop_menu_data,
+                        "episode": _episode_detail_payload(episode, episode_num),
+                        "logs": logs,
+                    },
+                }
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
 
     return {"ok": False, "error": f"Unknown asset planning kind: {asset_kind}"}
 
@@ -208,12 +199,7 @@ async def _enqueue_episode_asset_planner(
     task_type, label = task_info
     resolved = await resolve_project_scope(project, user, required_role="editor")
     if resolved.ctx is None:
-        return await _plan_episode_assets(
-            project=project,
-            episode_num=episode_num,
-            asset_kind=asset_kind,
-            user=user,
-        )
+        return await _plan_episode_assets(resolved, episode_num, asset_kind)
     if asset_kind == "scene":
         build_task = await run_in_threadpool(
             get_task_manager().get_task_for_project,
@@ -256,38 +242,29 @@ async def list_episodes(project: str, user: dict = Depends(get_api_user)):
     """获取项目分集列表。"""
     resolved = await resolve_project_scope(project, user, required_role="viewer")
 
-    # 裸 factory 把关闭责任丢给调用点，而这里正常返回和抛错两条路都没有 close()——
-    # 每个 SQLiteStore 背后是一条 aiosqlite 连接加一个后台线程，按请求数累积。
-    # 本 PR 给这个路由加了 beat_count 之后它是分集列表的唯一数据源，进一次虾镜就走
-    # 一次，泄漏更明显。
-    store_scope = (
-        sqlite_store_for_context_scope(resolved.ctx)
-        if resolved.ctx
-        else sqlite_store_scope(resolved.username, resolved.project_name)
-    )
-    async with store_scope as store:
-        episodes = store.get_all_episodes()
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        episodes = await store.list_episodes()
         # 每张分集卡片都要显示镜头数。一次分组查询带上，前端就不必逐集去拉完整
         # beats 载荷再数长度——那是「有几集发几个请求」，且每个请求都远比这个整数贵。
         beat_counts = await store.count_beats_by_episode()
 
-        data = []
-        for ep in episodes:
-            number = ep.number if hasattr(ep, "number") else 0
-            data.append(
-                {
-                    "number": number,
-                    "title": ep.title if hasattr(ep, "title") else "",
-                    "summary": (
-                        getattr(ep, "content_summary", "") or getattr(ep, "summary", "") or ""
-                    ),
-                    "identity_ids": list(getattr(ep, "identity_ids", []) or []),
-                    "key_events": list(getattr(ep, "key_events", []) or []),
-                    "scene_menu": _dump_episode_items(getattr(ep, "scene_menu", []) or []),
-                    "prop_menu": _dump_episode_items(getattr(ep, "prop_menu", []) or []),
-                    "beat_count": beat_counts.get(number, 0),
-                }
-            )
+    data = []
+    for ep in episodes:
+        number = ep.number if hasattr(ep, "number") else 0
+        data.append(
+            {
+                "number": number,
+                "title": ep.title if hasattr(ep, "title") else "",
+                "summary": (
+                    getattr(ep, "content_summary", "") or getattr(ep, "summary", "") or ""
+                ),
+                "identity_ids": list(getattr(ep, "identity_ids", []) or []),
+                "key_events": list(getattr(ep, "key_events", []) or []),
+                "scene_menu": _dump_episode_items(getattr(ep, "scene_menu", []) or []),
+                "prop_menu": _dump_episode_items(getattr(ep, "prop_menu", []) or []),
+                "beat_count": beat_counts.get(number, 0),
+            }
+        )
 
     return {"ok": True, "data": data}
 
@@ -351,12 +328,8 @@ async def get_episode_detail(project: str, episode_num: int, user: dict = Depend
     """获取指定集的完整详情。"""
     resolved = await resolve_project_scope(project, user, required_role="viewer")
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    episode = store.get_episode(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        episode = await store.get_episode_from_graph(episode_num)
     if episode is None:
         return {"ok": False, "error": f"Episode {episode_num} not found"}
 
@@ -369,15 +342,7 @@ async def get_beats(project: str, episode_num: int, user: dict = Depends(get_api
     resolved = await resolve_project_scope(project, user, required_role="viewer")
     project_dir = resolved.project_dir
 
-    # 从图谱读取 beats（统一数据源）。
-    # get_beats_as_dicts 只读 beats 表，不碰 store 的角色/集/道具内存缓存，
-    # 所以跳过 load_graph_state()——那是三次全表读，比这里的查询本身还贵。
-    store_scope = (
-        sqlite_store_for_context_scope(resolved.ctx, load_graph_state=False)
-        if resolved.ctx
-        else sqlite_store_scope(resolved.username, resolved.project_name)
-    )
-    async with store_scope as store:
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
         beats = await store.get_beats_as_dicts(episode_num)
 
     # 为每个 beat 附加 sketch_url / frame_url / video_url / audio_url.
@@ -487,20 +452,16 @@ async def delete_manual_shot_route(
 
     from novelvideo.manual_shots import delete_manual_shot
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
     logger.info("[%s] EP%d delete_manual_shot beat=%d", project, episode_num, beat_number)
-    try:
-        beats = await delete_manual_shot(
-            store,
-            episode_number=episode_num,
-            beat_number=beat_number,
-        )
-    except ValueError as e:
-        return {"ok": False, "error": str(e)}
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        try:
+            beats = await delete_manual_shot(
+                store,
+                episode_number=episode_num,
+                beat_number=beat_number,
+            )
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
 
     return {"ok": True, "data": {"beats": beats}}
 
@@ -521,11 +482,6 @@ async def insert_manual_shot_route(
 
     from novelvideo.manual_shots import insert_manual_shot
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
     scene_ref = body.scene_ref.model_dump(exclude_none=True) if body.scene_ref else None
     logger.info(
         "[%s] EP%d insert_manual_shot: after=%s, has_scene_ref=%s",
@@ -534,23 +490,24 @@ async def insert_manual_shot_route(
         body.after_beat_number,
         bool(scene_ref),
     )
-    try:
-        new_beat = await insert_manual_shot(
-            store,
-            episode_number=episode_num,
-            after_beat_number=body.after_beat_number,
-            visual_description=visual_description,
-            duration_seconds=body.duration_seconds,
-            scene_ref=scene_ref,
-            time_of_day=body.time_of_day,
-            detected_identities=body.detected_identities,
-            detected_props=body.detected_props,
-            audio_type=body.audio_type,
-            speaker=body.speaker,
-            narration_segment=body.narration_segment,
-        )
-    except ValueError as e:
-        return {"ok": False, "error": str(e)}
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        try:
+            new_beat = await insert_manual_shot(
+                store,
+                episode_number=episode_num,
+                after_beat_number=body.after_beat_number,
+                visual_description=visual_description,
+                duration_seconds=body.duration_seconds,
+                scene_ref=scene_ref,
+                time_of_day=body.time_of_day,
+                detected_identities=body.detected_identities,
+                detected_props=body.detected_props,
+                audio_type=body.audio_type,
+                speaker=body.speaker,
+                narration_segment=body.narration_segment,
+            )
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
 
     return {"ok": True, "data": new_beat}
 
@@ -578,11 +535,8 @@ async def plan_episode_identities(
             ):
                 raise IdentityCharactersBuildingError()
 
-            store = await make_sqlite_store_for_context(resolved.ctx)
-            try:
+            async with sqlite_store_for_resolution_scope(resolved) as store:
                 require_identity_characters(store.get_all_characters())
-            finally:
-                await store.close()
         except IdentityPlanningPrerequisiteError as exc:
             return identity_prerequisite_response(exc)
 
@@ -613,60 +567,19 @@ async def plan_episode_identities(
         resource_kind="portrait",
     )
 
-    store = (
-        await make_cognee_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_cognee_store(resolved.username, resolved.project_name)
-    )
-    await store.load_graph_state()
-    try:
-        require_identity_characters(store.get_all_characters())
-    except IdentityPlanningPrerequisiteError as exc:
-        return identity_prerequisite_response(exc)
-    episodes = store.get_all_episodes()
+    async with cognee_store_for_resolution_scope(resolved) as store:
+        await store.load_graph_state()
+        try:
+            require_identity_characters(store.get_all_characters())
+        except IdentityPlanningPrerequisiteError as exc:
+            return identity_prerequisite_response(exc)
+        episode = _find_episode(store.get_all_episodes(), episode_num)
+        if episode is None:
+            return {"ok": False, "error": f"Episode {episode_num} not found"}
 
-    episode = None
-    for ep in episodes:
-        if ep.number == episode_num:
-            episode = ep
-            break
+        from novelvideo.agents.identity_planner import IdentityPlanner
 
-    if episode is None:
-        return {"ok": False, "error": f"Episode {episode_num} not found"}
-
-    from novelvideo.agents.identity_planner import IdentityPlanner
-
-    planner = IdentityPlanner(store)
-    logs = []
-    new_count, resolved_count = await planner.plan_single_episode(
-        episode, on_log=lambda msg: logs.append(msg)
-    )
-    episode = _find_episode(store.get_all_episodes(), episode_num) or episode
-
-    # 收集身份信息
-    characters = store.get_all_characters()
-    identities = []
-    for c in characters:
-        if not hasattr(c, "identities"):
-            continue
-        for ident in c.identities:
-            if hasattr(ident, "identity_id") and ident.identity_id in (episode.identity_ids or []):
-                identity_name = (
-                    ident.identity_id.split("_", 1)[-1]
-                    if "_" in ident.identity_id
-                    else ident.identity_id
-                )
-                appearance_details = (
-                    ident.appearance_details if hasattr(ident, "appearance_details") else ""
-                )
-                identities.append(
-                    {
-                        "character_name": c.name,
-                        "identity_id": ident.identity_id,
-                        "identity_name": identity_name,
-                        "appearance_details": appearance_details,
-                    }
-                )
+        await IdentityPlanner(store).plan_single_episode(episode)
 
     return {
         "ok": True,
@@ -718,27 +631,22 @@ async def update_episode(
     """编辑指定集的元数据。"""
     resolved = await resolve_project_scope(project, user, required_role="editor")
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        # 确认集数存在
+        episode = await store.get_episode_from_graph(episode_num)
+        if episode is None:
+            return {"ok": False, "error": f"Episode {episode_num} not found"}
 
-    # 确认集数存在
-    episode = store.get_episode(episode_num)
-    if episode is None:
-        return {"ok": False, "error": f"Episode {episode_num} not found"}
+        updates = body.model_dump(exclude_none=True)
+        if not updates:
+            return {"ok": True, "data": {"message": "No fields to update"}}
 
-    updates = body.model_dump(exclude_none=True)
-    if not updates:
-        return {"ok": True, "data": {"message": "No fields to update"}}
+        # Column-level: a user editing a title while planning runs must not roll
+        # back the menus that planning just wrote.
+        await store.patch_episode(episode_num, **updates)
 
-    # Column-level: a user editing a title while planning runs must not roll
-    # back the menus that planning just wrote.
-    await store.patch_episode(episode_num, **updates)
-
-    # 返回更新后的集信息
-    ep = store.get_episode(episode_num)
+        # patch_episode 会刷新这一集的缓存，无需加载全量图谱。
+        ep = store.get_episode(episode_num)
     return {"ok": True, "data": _episode_detail_payload(ep, episode_num)}
 
 
@@ -751,12 +659,8 @@ async def detect_chapters(
     """检测已上传小说的章节结构。"""
     resolved = await resolve_project_scope(project, user, required_role="viewer")
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    novel_text = store.load_novel_content()
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        novel_text = store.load_novel_content()
     if not novel_text:
         return {"ok": False, "error": "No novel file found. Upload a novel first."}
 

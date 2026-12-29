@@ -27,13 +27,15 @@ class _FakeStore:
 
 @pytest.mark.asyncio
 async def test_update_beat_accepts_seedance2_config_json(monkeypatch, tmp_path):
+    from novelvideo.api import deps
     from novelvideo.api.routes import scripts
     from novelvideo.api.deps import ProjectResolution
     from novelvideo.api.schemas import BeatUpdate
 
     store = _FakeStore()
 
-    async def fake_make_sqlite_store(username, project):
+    async def fake_make_sqlite_store(username, project, *, load_graph_state):
+        assert load_graph_state is False
         assert username == "alice"
         assert project == "demo"
         return store
@@ -50,7 +52,7 @@ async def test_update_beat_accepts_seedance2_config_json(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(scripts, "resolve_project_scope", fake_resolve_project_scope)
-    monkeypatch.setattr(scripts, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr(deps, "make_sqlite_store", fake_make_sqlite_store)
 
     response = await scripts.update_beat(
         project="demo",

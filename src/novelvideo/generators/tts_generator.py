@@ -5,6 +5,7 @@
 
 import asyncio
 import os
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -202,7 +203,54 @@ RECOMMENDED_VOICES = {
 }
 
 
-class EdgeTTSGenerator:
+class _BaseTTSGenerator(ABC):
+    """各语音提供方共用的批量输出约定与时长探测。"""
+
+    @abstractmethod
+    async def generate(self, text: str, output_path: str) -> TTSResult:
+        """生成单条语音。"""
+
+    async def generate_batch(
+        self,
+        texts: list[str],
+        output_dir: str,
+        filename_prefix: str = "audio",
+    ) -> list[TTSResult]:
+        """按输入顺序生成语音，每条文本保留一个结果。"""
+        os.makedirs(output_dir, exist_ok=True)
+        results = []
+        for i, text in enumerate(texts, start=1):
+            output_path = os.path.join(output_dir, f"{filename_prefix}_{i:03d}.mp3")
+            results.append(await self.generate(text, output_path))
+        return results
+
+    async def _get_audio_duration(self, audio_path: str) -> float:
+        """获取音频时长。"""
+        try:
+            result = await asyncio.to_thread(
+                run_project_subprocess,
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    audio_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            return float(result.stdout.strip())
+        except (TaskCancelled, TaskTimedOut):
+            raise
+        except Exception:
+            return 0.0
+
+
+class EdgeTTSGenerator(_BaseTTSGenerator):
     """Edge TTS 语音生成器。
 
     使用微软 Edge TTS 服务生成高质量中文语音。
@@ -366,57 +414,6 @@ class EdgeTTSGenerator:
                 upstream_status=upstream_status_of(exc),
             )
 
-    async def _get_audio_duration(self, audio_path: str) -> float:
-        """获取音频时长。"""
-        try:
-            result = run_project_subprocess(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    audio_path,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            return float(result.stdout.strip())
-        except (TaskCancelled, TaskTimedOut):
-            raise
-        except Exception:
-            # 估算：中文约 3 字/秒
-            return 0.0
-
-    async def generate_batch(
-        self,
-        texts: list[str],
-        output_dir: str,
-        filename_prefix: str = "audio",
-    ) -> list[TTSResult]:
-        """批量生成语音。
-
-        Args:
-            texts: 文本列表
-            output_dir: 输出目录
-            filename_prefix: 文件名前缀
-
-        Returns:
-            生成结果列表
-        """
-        os.makedirs(output_dir, exist_ok=True)
-        results = []
-
-        for i, text in enumerate(texts):
-            output_path = os.path.join(output_dir, f"{filename_prefix}_{i + 1:03d}.mp3")
-            result = await self.generate(text, output_path)
-            results.append(result)
-
-        return results
-
     async def list_voices(self, locale: str = "zh-CN") -> list[VoiceInfo]:
         """列出可用语音。
 
@@ -448,7 +445,7 @@ class EdgeTTSGenerator:
             return []
 
 
-class CosyVoiceTTSGenerator:
+class CosyVoiceTTSGenerator(_BaseTTSGenerator):
     """阿里云 CosyVoice TTS 生成器。
 
     使用 DashScope SDK 调用 CosyVoice 模型生成高质量中文语音。
@@ -640,58 +637,8 @@ class CosyVoiceTTSGenerator:
                 error="CosyVoice generation failed",
             )
 
-    async def _get_audio_duration(self, audio_path: str) -> float:
-        """获取音频时长。"""
-        try:
-            result = run_project_subprocess(
-                [
-                    "ffprobe",
-                    "-v",
-                    "error",
-                    "-show_entries",
-                    "format=duration",
-                    "-of",
-                    "default=noprint_wrappers=1:nokey=1",
-                    audio_path,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            return float(result.stdout.strip())
-        except (TaskCancelled, TaskTimedOut):
-            raise
-        except Exception:
-            return 0.0
 
-    async def generate_batch(
-        self,
-        texts: list[str],
-        output_dir: str,
-        filename_prefix: str = "audio",
-    ) -> list[TTSResult]:
-        """批量生成语音。
-
-        Args:
-            texts: 文本列表
-            output_dir: 输出目录
-            filename_prefix: 文件名前缀
-
-        Returns:
-            生成结果列表
-        """
-        os.makedirs(output_dir, exist_ok=True)
-        results = []
-
-        for i, text in enumerate(texts):
-            output_path = os.path.join(output_dir, f"{filename_prefix}_{i + 1:03d}.mp3")
-            result = await self.generate(text, output_path)
-            results.append(result)
-
-        return results
-
-
-class MockTTSGenerator:
+class MockTTSGenerator(_BaseTTSGenerator):
     """模拟 TTS 生成器（用于测试）。
 
     不调用真实 API，生成空音频文件。
@@ -761,23 +708,6 @@ class MockTTSGenerator:
                 success=False,
                 error=str(e),
             )
-
-    async def generate_batch(
-        self,
-        texts: list[str],
-        output_dir: str,
-        filename_prefix: str = "audio",
-    ) -> list[TTSResult]:
-        """批量生成模拟语音。"""
-        os.makedirs(output_dir, exist_ok=True)
-        results = []
-
-        for i, text in enumerate(texts):
-            output_path = os.path.join(output_dir, f"{filename_prefix}_{i + 1:03d}.mp3")
-            result = await self.generate(text, output_path)
-            results.append(result)
-
-        return results
 
 
 def create_tts_generator(

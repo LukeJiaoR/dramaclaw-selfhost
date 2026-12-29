@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -44,8 +45,9 @@ async def test_seedance2_route_reads_in_memory_upload_in_asset_worker(
     store = RecordingStore()
     beat = {"beat_number": 2, "seedance2_config_json": "{}"}
 
+    @asynccontextmanager
     async def panel_context(**_kwargs):
-        return {"store": store, "beat": beat, "output_dir": tmp_path}
+        yield {"store": store, "beat": beat, "output_dir": tmp_path}
 
     monkeypatch.setattr(generation, "_seedance2_panel_context", panel_context)
     monkeypatch.setattr(

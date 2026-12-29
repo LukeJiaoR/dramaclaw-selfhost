@@ -13,17 +13,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from novelvideo.workflows.literal_script_writing import LiteralScriptWritingWorkflow
+from novelvideo.workflows.literal_script_writing import (
+    LiteralScriptWritingWorkflow,
+    create_literal_script_writing_workflow,
+)
 
 if TYPE_CHECKING:
     from novelvideo.cognee import CogneeStore
 
 
-class ScriptWritingWorkflow(LiteralScriptWritingWorkflow):
-    """向后兼容的脚本工作流名称。
-
-    现在等价于 LiteralScriptWritingWorkflow。
-    """
+# 旧调用方仍从本模块导入该名称。
+ScriptWritingWorkflow = LiteralScriptWritingWorkflow
 
 
 def create_script_writing_workflow(
@@ -33,18 +33,14 @@ def create_script_writing_workflow(
     story_setting: str = "",
     spine_template: str = "drama",
 ) -> ScriptWritingWorkflow:
-    """创建脚本生成 workflow。
-
-    兼容旧入口名，内部直接返回逐行剧本模式实例。
-    """
-    del visual_style, genre, story_setting
-    audio_type_mode = "narrated" if spine_template == "narrated" else "literal"
-    return ScriptWritingWorkflow(
+    """将旧脚本入口的模板参数映射到逐行工作流的音频模式。"""
+    del visual_style
+    return create_literal_script_writing_workflow(
         cognee_store=cognee_store,
-        # 逐行模式最终要调用 persist_narration_script()，该接口在 CogneeStore 上。
-        sqlite_store=cognee_store,
         output_dir=getattr(cognee_store, "output_dir", ""),
-        audio_type_mode=audio_type_mode,
+        genre=genre,
+        story_setting=story_setting,
+        audio_type_mode="narrated" if spine_template == "narrated" else "literal",
     )
 
 

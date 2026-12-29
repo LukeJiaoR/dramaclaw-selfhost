@@ -368,7 +368,7 @@ async def test_pool_read_remains_responsive_while_upload_holds_lock(
     monkeypatch.setattr(generation, "_resolve_generation_project", resolve)
     store = SimpleNamespace(get_script_as_dict=AsyncMock(return_value={}))
     monkeypatch.setattr(
-        generation, "make_sqlite_store_for_context", AsyncMock(return_value=store)
+        "novelvideo.api.deps.make_sqlite_store_for_context", AsyncMock(return_value=store)
     )
     app = FastAPI()
     app.include_router(generation.router)

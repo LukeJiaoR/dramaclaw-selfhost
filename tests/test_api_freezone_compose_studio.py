@@ -484,7 +484,8 @@ def test_film_route_reports_latest_export(
     monkeypatch.setattr(freezone, "get_task_manager", lambda: manager)
     if task_status is not None:
         manager.create_task_for_project(
-            seen["ctx"], "freezone_video_compose", 0, scope="export-1", status=task_status
+            seen["ctx"], "freezone_video_compose", 0, scope="export-1",
+            status="running" if task_error is not None else task_status,
         )
         if task_error is not None:
             manager.fail_task_for_project(
@@ -656,7 +657,7 @@ def test_export_route_claims_the_node_and_enqueues_a_studio_render(agent_client,
         seen["enqueue"] = kwargs
         return {"ok": True, "data": {"task_type": kwargs["task_type"], "job_id": kwargs["job_id"], "task_key": "tk"}}
 
-    monkeypatch.setattr(freezone, "_enqueue_or_start_freezone_media_job", fake_enqueue)
+    monkeypatch.setattr(freezone, "_enqueue_freezone_media_job", fake_enqueue)
     response = client.post(
         "/api/v1/projects/demo/freezone/canvases/canvas-1/compose/node-1/studio/export",
         json={"fps": 24, "title": "Final"},
@@ -700,7 +701,7 @@ def test_export_route_needs_a_film_and_a_compose_node(agent_client, monkeypatch)
     async def never(**_kwargs):
         raise AssertionError("must not enqueue for a non-compose node")
 
-    monkeypatch.setattr(freezone, "_enqueue_or_start_freezone_media_job", never)
+    monkeypatch.setattr(freezone, "_enqueue_freezone_media_job", never)
     response = client.post(
         "/api/v1/projects/demo/freezone/canvases/canvas-1/compose/video-a/studio/export",
         json={},
@@ -728,7 +729,7 @@ def test_compose_export_only_switches_to_studio_for_a_hand_cut_film(agent_client
             },
         }
 
-    monkeypatch.setattr(freezone, "_enqueue_or_start_freezone_media_job", fake_enqueue)
+    monkeypatch.setattr(freezone, "_enqueue_freezone_media_job", fake_enqueue)
     body = {
         "canvas_id": "canvas-1",
         "node_id": "node-1",
@@ -770,7 +771,7 @@ def test_compose_export_skips_studio_film_when_feature_is_disabled(agent_client,
     def unexpected_studio_film(*_args):
         raise AssertionError("disabled Studio film must not be inspected")
 
-    monkeypatch.setattr(freezone, "_enqueue_or_start_freezone_media_job", fake_enqueue)
+    monkeypatch.setattr(freezone, "_enqueue_freezone_media_job", fake_enqueue)
     monkeypatch.setattr(freezone, "studio_export_film_dir", unexpected_studio_film)
     monkeypatch.delenv("SUPERTALE_OPENFILM_STUDIO_ENABLED", raising=False)
     response = client.post(

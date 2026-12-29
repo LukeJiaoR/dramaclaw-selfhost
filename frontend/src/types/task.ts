@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import type { TaskLogEntry } from "@/task-center/types";
-
-export type TaskStatus =
-  | "submitting"
-  | "queued"
-  | "pending"
-  | "starting"
-  | "running"
-  | "completed"
-  | "failed"
-  | "cancelled";
+import type { TaskLogEntry, TaskStatus } from "@/task-center/types";
 
 export interface Task {
   task_id?: string;
@@ -54,4 +44,4 @@ export interface TaskStreamEvent {
 
 // Re-export the task-center canonical types so new code can import from either
 // `@/types/task` or `@/task-center/types` and get the same truth.
-export type { TaskLogEntry, TaskState } from "@/task-center/types";
+export type { TaskLogEntry, TaskState, TaskStatus } from "@/task-center/types";

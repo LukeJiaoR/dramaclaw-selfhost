@@ -240,9 +240,13 @@ def ensure_default_canvas(
         return CanvasEnsureResult(payload=payload, created=True)
 
 
+def _encode_json(payload: dict) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
 def atomic_write_json(
     path: Path,
-    payload: dict,
+    payload: dict | bytes,
     *,
     fence: Callable[[], None] | None = None,
 ) -> None:
@@ -258,9 +262,9 @@ def atomic_write_json(
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    data = json.dumps(payload, ensure_ascii=False, indent=2)
+    data = payload if isinstance(payload, bytes) else _encode_json(payload)
     try:
-        with tmp.open("w", encoding="utf-8") as fh:
+        with tmp.open("wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
@@ -282,8 +286,7 @@ def atomic_write_json(
 
 
 def serialized_canvas_size_bytes(payload: dict) -> int:
-    data = json.dumps(payload, ensure_ascii=False, indent=2)
-    return len(data.encode("utf-8"))
+    return len(_encode_json(payload))
 
 
 def canvas_request_hash(payload: dict) -> str:
@@ -337,11 +340,11 @@ def oversized_canvas_diagnostics(payload: dict, *, limit: int) -> list[dict]:
     return result
 
 
-def canvas_payload_size_warning(payload: dict) -> dict | None:
+def canvas_payload_size_warning(payload: dict, *, actual_bytes: int | None = None) -> dict | None:
     limit = CANVAS_PAYLOAD_SIZE_LIMIT_BYTES
     if limit <= 0:
         return None
-    actual = serialized_canvas_size_bytes(payload)
+    actual = serialized_canvas_size_bytes(payload) if actual_bytes is None else actual_bytes
     if actual <= limit:
         return None
     top_fields = oversized_canvas_diagnostics(
@@ -782,9 +785,11 @@ def save_canvas(
             save_source=save_source,
             allow_empty_overwrite=allow_empty_overwrite,
         )
-        size_warning = canvas_payload_size_warning(payload)
+        # Measure the exact bytes that will be persisted, without encoding the canvas twice.
+        encoded = _encode_json(payload)
+        size_warning = canvas_payload_size_warning(payload, actual_bytes=len(encoded))
         backup_path = backup_canvas_snapshot(path, existing)
-        atomic_write_json(path, payload, fence=guard.reassert)
+        atomic_write_json(path, encoded, fence=guard.reassert)
         prune_canvas_history(project_dir, canvas_id)
         publish_canvas_change(
             project_dir,

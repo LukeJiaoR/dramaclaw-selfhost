@@ -97,6 +97,10 @@ class _CharacterStore:
         ]
         self.touched: list[str] = []
         self.identity_updates: list[tuple[str, str, dict]] = []
+        self.close_calls = 0
+
+    async def close(self):
+        self.close_calls += 1
 
     def get_character(self, name: str):
         return self.character if name == self.character.name else None
@@ -123,23 +127,26 @@ class _SceneStore:
         return True
 
 
+def _patch_character_project(monkeypatch, characters, tmp_path, store):
+    from novelvideo.api import deps
+
+    async def resolve(*_args, **_kwargs):
+        return SimpleNamespace(ctx=SimpleNamespace(project_id="proj_demo"), project_dir=tmp_path)
+
+    async def make_store(ctx):
+        return store
+
+    monkeypatch.setattr(characters, "resolve_project_scope", resolve)
+    monkeypatch.setattr(deps, "make_sqlite_store_for_context", make_store)
+
+
 @pytest.mark.asyncio
 async def test_identity_attempts_ignore_hidden_staging_files(tmp_path, monkeypatch):
     from novelvideo.api.routes import characters
 
     store = _CharacterStore()
 
-    async def resolve_project(*_args, **_kwargs):
-        return (
-            SimpleNamespace(project_id="proj_demo"),
-            "admin",
-            "demo",
-            tmp_path,
-            str(tmp_path),
-            store,
-        )
-
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     identities_dir = tmp_path / "assets" / "characters" / "秦" / "identities"
     identities_dir.mkdir(parents=True)
     for filename in (
@@ -166,12 +173,8 @@ async def test_character_image_upload_encodes_off_event_loop(tmp_path, monkeypat
     from novelvideo.api.routes import characters
 
     store = _CharacterStore()
-    ctx = SimpleNamespace(project_id="proj_demo")
 
-    async def resolve_project(*_args, **_kwargs):
-        return ctx, "admin", "demo", tmp_path, str(tmp_path), store
-
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     monkeypatch.setattr(
         characters,
         "make_static_url_for_context",
@@ -225,12 +228,8 @@ async def test_cancelled_character_image_upload_finishes_required_metadata(
     from novelvideo.api.routes import characters
 
     store = _CharacterStore()
-    ctx = SimpleNamespace(project_id="proj_demo")
 
-    async def resolve_project(*_args, **_kwargs):
-        return ctx, "admin", "demo", tmp_path, str(tmp_path), store
-
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     monkeypatch.setattr(
         characters,
         "make_static_url_for_context",
@@ -291,12 +290,8 @@ async def test_identity_costume_delete_waits_for_upload_transaction(
     from novelvideo.api.routes import characters
 
     store = _CharacterStore()
-    ctx = SimpleNamespace(project_id="proj_demo")
 
-    async def resolve_project(*_args, **_kwargs):
-        return ctx, "admin", "demo", tmp_path, str(tmp_path), store
-
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     monkeypatch.setattr(
         characters,
         "make_static_url_for_context",
@@ -1592,12 +1587,8 @@ async def test_repeated_cancellation_waits_for_worker_then_finishes_route_metada
     from novelvideo.api.upload_workers import asset_upload_limiter
 
     store = _CharacterStore()
-    ctx = SimpleNamespace(project_id="proj_demo")
 
-    async def resolve_project(*_args, **_kwargs):
-        return ctx, "admin", "demo", tmp_path, str(tmp_path), store
-
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     loop = asyncio.get_running_loop()
     published = asyncio.Event()
     release = threading.Event()
@@ -1626,6 +1617,7 @@ async def test_repeated_cancellation_waits_for_worker_then_finishes_route_metada
         assert not task.done()
         assert asset_upload_limiter().borrowed_tokens == 1
         assert store.touched == []
+        assert store.close_calls == 0
     finally:
         release.set()
 
@@ -1634,6 +1626,7 @@ async def test_repeated_cancellation_waits_for_worker_then_finishes_route_metada
 
     assert raised.value.args == ("first-worker-cancel",)
     assert store.touched == ["秦"]
+    assert store.close_calls == 1
     assert asset_upload_limiter().borrowed_tokens == 0
 
 
@@ -1644,7 +1637,6 @@ async def test_repeated_cancellation_waits_for_route_metadata_finalize(
     from novelvideo.api.routes import characters
 
     store = _CharacterStore()
-    ctx = SimpleNamespace(project_id="proj_demo")
     finalize_started = asyncio.Event()
     finalize_release = asyncio.Event()
 
@@ -1654,15 +1646,12 @@ async def test_repeated_cancellation_waits_for_route_metadata_finalize(
         store.touched.append(name)
         return True
 
-    async def resolve_project(*_args, **_kwargs):
-        return ctx, "admin", "demo", tmp_path, str(tmp_path), store
-
     def publish(_file: UploadFile, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"image")
 
     monkeypatch.setattr(store, "touch_character_asset", touch_character_asset)
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_project)
+    _patch_character_project(monkeypatch, characters, tmp_path, store)
     monkeypatch.setattr(characters, "_persist_uploaded_character_image", publish)
     task = asyncio.create_task(
         characters.upload_portrait(
@@ -1680,6 +1669,7 @@ async def test_repeated_cancellation_waits_for_route_metadata_finalize(
         await asyncio.sleep(0)
         assert not task.done()
         assert store.touched == []
+        assert store.close_calls == 0
     finally:
         finalize_release.set()
 
@@ -1688,6 +1678,7 @@ async def test_repeated_cancellation_waits_for_route_metadata_finalize(
 
     assert raised.value.args == ("first-finalize-cancel",)
     assert store.touched == ["秦"]
+    assert store.close_calls == 1
 
 
 @pytest.mark.asyncio

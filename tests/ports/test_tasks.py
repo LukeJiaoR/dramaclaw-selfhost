@@ -1,8 +1,11 @@
 import asyncio
 import base64
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import logging
+import sqlite3
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -28,7 +31,11 @@ from novelvideo.task_backend.envelope import (
     TaskAuthorityUnavailable,
 )
 from novelvideo.task_backend.registry import register_project_task_runner
-from novelvideo.task_state import get_task_manager
+from novelvideo.task_state import (
+    get_current_project_task_id,
+    get_task_manager,
+    project_task_run_context,
+)
 
 SIGNING_KEY = b"t" * 32
 NOW = datetime(2026, 8, 3, 4, 5, 7, tzinfo=timezone.utc)
@@ -421,6 +428,151 @@ async def test_inline_duplicate_reservation_has_zero_second_admission_and_delive
     assert first.task_state.task_id == second.task_state.task_id
     assert len(producer.calls) == 1
     assert len(submitted) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["duplicate", "cancel"])
+async def test_inline_sqlite_write_lock_does_not_block_home_loop(
+    operation, tmp_path, monkeypatch
+):
+    """Only the home loop can release the other connection's write lock."""
+    manager = get_task_manager()
+    ctx = _ctx(tmp_path)
+    backend = _inline_backend()
+    state = manager.create_task_for_project(ctx, "single_video", 1)
+    loop = asyncio.get_running_loop()
+    home_thread = threading.get_ident()
+    writer_waiting = asyncio.Event()
+    connect = manager._connect_context
+
+    def trace(statement):
+        if statement.startswith("BEGIN"):
+            loop.call_soon_threadsafe(writer_waiting.set)
+
+    @contextmanager
+    def observe_connection(*args, **kwargs):
+        assert threading.get_ident() != home_thread
+        assert get_current_project_task_id() == "parent"
+        with connect(*args, **kwargs) as conn:
+            conn.set_trace_callback(trace)
+            yield conn
+
+    monkeypatch.setattr(manager, "_connect_context", observe_connection)
+    with closing(sqlite3.connect(ctx.state_dir / "data.db")) as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        with project_task_run_context("parent"):
+            if operation == "duplicate":
+                request = backend.enqueue_project_task(
+                    ctx, task_type="single_video", product_surface="mainline", episode=1
+                )
+            else:
+                request = backend.cancel_project_task(ctx, state)
+            pending = asyncio.create_task(request)
+        try:
+            await asyncio.wait_for(writer_waiting.wait(), timeout=3)
+            assert not pending.done()
+        finally:
+            blocker.rollback()
+            result = await pending
+    if operation == "duplicate":
+        assert result.task_state.task_id == state.task_id
+    else:
+        assert result["status"] == "cancelled"
+
+
+def _hold_inline_write_result(monkeypatch, manager, method):
+    write = getattr(manager, method)
+    loop = asyncio.get_running_loop()
+    committed = asyncio.Event()
+    release = threading.Event()
+
+    def pause(*args, **kwargs):
+        result = write(*args, **kwargs)
+        loop.call_soon_threadsafe(committed.set)
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(manager, method, pause)
+    return committed, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_interrupted_inline_reservation_only_releases_its_own_slot(
+    duplicate, tmp_path, monkeypatch
+):
+    manager = get_task_manager()
+    backend = _inline_backend()
+    ctx = _ctx(tmp_path)
+    if duplicate:
+        existing = manager.create_task_for_project(ctx, "single_video", 1)
+    submitted = []
+    monkeypatch.setattr(backend, "_submit_lane_job", submitted.append)
+    committed, release = _hold_inline_write_result(
+        monkeypatch, manager, "reserve_task_for_project"
+    )
+    pending = asyncio.create_task(
+        backend.enqueue_project_task(
+            ctx, task_type="single_video", product_surface="mainline", episode=1
+        )
+    )
+    try:
+        await asyncio.wait_for(committed.wait(), timeout=3)
+        pending.cancel()
+        await asyncio.sleep(0)
+        pending.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    current = manager.get_task_for_project(ctx, "single_video", 1)
+    if duplicate:
+        assert current.task_id == existing.task_id
+        assert current.status == "queued"
+    else:
+        assert current.status == "cancelled"
+    assert backend._producer.calls == []
+    assert submitted == []
+
+
+@pytest.mark.asyncio
+async def test_inline_cancel_between_enqueue_commit_and_dispatch(tmp_path, monkeypatch):
+    manager = get_task_manager()
+    backend = _inline_backend()
+    ctx = _ctx(tmp_path)
+    submitted = []
+    monkeypatch.setattr(backend, "_submit_lane_job", submitted.append)
+    committed, release = _hold_inline_write_result(
+        monkeypatch, manager, "mark_task_enqueued_for_project"
+    )
+    pending = asyncio.create_task(
+        backend.enqueue_project_task(
+            ctx, task_type="single_video", product_surface="mainline", episode=1
+        )
+    )
+    try:
+        await asyncio.wait_for(committed.wait(), timeout=3)
+        current = manager.get_task_for_project(ctx, "single_video", 1)
+        assert current.status == "queued"
+        await backend.cancel_project_task(ctx, current)
+    finally:
+        release.set()
+    await pending
+    assert manager.get_task_for_project(ctx, "single_video", 1).status == "cancelled"
+    assert submitted == []
+
+
+@pytest.mark.asyncio
+async def test_inline_cancel_while_signing_does_not_leave_submitting(tmp_path):
+    backend = _inline_backend(producer=FakeProducer(failure=asyncio.CancelledError()))
+    ctx = _ctx(tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        await backend.enqueue_project_task(
+            ctx, task_type="single_video", product_surface="mainline", episode=1
+        )
+    current = get_task_manager().get_task_for_project(ctx, "single_video", 1)
+    assert current.status == "cancelled"
+    assert not backend._background_tasks
 
 
 @pytest.mark.asyncio

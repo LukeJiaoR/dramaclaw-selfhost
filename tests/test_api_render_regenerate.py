@@ -95,9 +95,9 @@ def _client(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(generation, "get_state_dir", lambda username, project: str(tmp_path / "state"))
     monkeypatch.setattr(generation, "load_project_config", lambda username, project: {})
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(
-        generation, "make_sqlite_store_for_context", fake_make_sqlite_store_for_context
+        "novelvideo.api.deps.make_sqlite_store_for_context", fake_make_sqlite_store_for_context
     )
     monkeypatch.setattr(generation, "_build_character_map", fake_character_map)
     monkeypatch.setattr(generation, "_runtime_prop_menu_with_global_props", fake_prop_menu)
@@ -166,9 +166,9 @@ def _client_with_real_detection_guard(monkeypatch, tmp_path, beats: list[dict]):
         )
 
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_generation_project)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(
-        generation, "make_sqlite_store_for_context", fake_make_sqlite_store_for_context
+        "novelvideo.api.deps.make_sqlite_store_for_context", fake_make_sqlite_store_for_context
     )
     monkeypatch.setattr(generation, "_build_character_map", fake_character_map)
     monkeypatch.setattr(generation, "_runtime_prop_menu_with_global_props", fake_prop_menu)

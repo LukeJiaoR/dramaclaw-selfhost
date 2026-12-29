@@ -33,13 +33,11 @@ from novelvideo.api.upload_workers import (
     run_asset_upload_operation,
 )
 from novelvideo.api.deps import (
-    may_run_asset_repair,
-    make_sqlite_store,
-    make_sqlite_store_for_context,
+    ProjectResolution,
     make_static_url_for_context,
+    may_run_asset_repair,
     resolve_project_scope,
-    sqlite_store_for_context_scope,
-    sqlite_store_scope,
+    sqlite_store_for_resolution_scope,
 )
 from novelvideo.project_context import ProjectContext
 from novelvideo.novel_source import has_imported_novel, novel_import_required_response
@@ -134,28 +132,6 @@ VOICE_SLOT_LABELS = {
 }
 
 
-async def _resolve_character_project(
-    project: str,
-    user: dict,
-    *,
-    required_role: str = "editor",
-) -> tuple[ProjectContext | None, str, str, Path, str, SQLiteStore]:
-    resolved = await resolve_project_scope(project, user, required_role=required_role)
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    return (
-        resolved.ctx,
-        resolved.username,
-        resolved.project_name,
-        resolved.project_dir,
-        resolved.output_dir,
-        store,
-    )
-
-
 @asynccontextmanager
 async def _character_project_scope(
     project: str,
@@ -163,39 +139,13 @@ async def _character_project_scope(
     *,
     required_role: str = "editor",
     load_graph_state: bool = True,
-) -> "AsyncIterator[tuple[ProjectContext | None, str, str, Path, str, SQLiteStore]]":
-    """``_resolve_character_project`` 的作用域版：出了 ``async with`` 一定关连接。
-
-    裸版本把 store 直接返回给路由，而路由从头到尾没有一处 ``close()``——正常返回、
-    "角色不存在" 这类提前返回、以及中途抛错，三条路都不关。每个 SQLiteStore 背后是
-    一条 aiosqlite 连接加一个后台线程，指望 GC 回收既不及时也不保证。角色页一进去
-    就打列表、选中角色再打 identities，这两条正是资产页的常规加载路径，泄漏是按请
-    求数累积的。
-
-    元组形状与裸版本一致，改造路由只需要把赋值换成 ``async with``。
-    """
+) -> AsyncIterator[tuple[ProjectResolution, SQLiteStore]]:
+    """Resolve once and keep the store open through the last database operation."""
     resolved = await resolve_project_scope(project, user, required_role=required_role)
-    store_scope = (
-        sqlite_store_for_context_scope(
-            resolved.ctx,
-            load_graph_state=load_graph_state,
-        )
-        if resolved.ctx
-        else sqlite_store_scope(
-            resolved.username,
-            resolved.project_name,
-            load_graph_state=load_graph_state,
-        )
-    )
-    async with store_scope as store:
-        yield (
-            resolved.ctx,
-            resolved.username,
-            resolved.project_name,
-            resolved.project_dir,
-            resolved.output_dir,
-            store,
-        )
+    async with sqlite_store_for_resolution_scope(
+        resolved, load_graph_state=load_graph_state
+    ) as store:
+        yield resolved, store
 
 
 def _character_image_selection_payload(username: str, project: str) -> dict:
@@ -765,7 +715,8 @@ async def list_characters(
         user,
         required_role="viewer",
         load_graph_state=False,
-    ) as (ctx, _username, _project_name, project_dir, _output_dir, store):
+    ) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
         if may_run_asset_repair(ctx):
             await _heal_path_unsafe_character_names(store, project_dir)
         characters = await store.list_characters()
@@ -861,36 +812,33 @@ async def add_character(
 ):
     """手动添加单个角色（当自动提取失败时使用）。"""
     logger.info("[%s] add_character: %s (main=%s)", project, body.name, body.is_main)
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (_, store):
+        from novelvideo.models import NovelCharacter
 
-    from novelvideo.models import NovelCharacter
+        # 在查重之前消毒，否则两个只差斜杠的名字会双双通过查重、后写的静默覆盖先写的。
+        name = path_safe_asset_name(str(body.name or "").strip(), kind="character")
+        if not name:
+            return {"ok": False, "error": "Character name is required"}
 
-    # 在查重之前消毒，否则两个只差斜杠的名字会双双通过查重、后写的静默覆盖先写的。
-    name = path_safe_asset_name(str(body.name or "").strip(), kind="character")
-    if not name:
-        return {"ok": False, "error": "Character name is required"}
+        # 检查角色是否已存在
+        existing = store.get_character(name)
+        if existing is not None:
+            return {"ok": False, "error": f"Character '{name}' already exists"}
 
-    # 检查角色是否已存在
-    existing = store.get_character(name)
-    if existing is not None:
-        return {"ok": False, "error": f"Character '{name}' already exists"}
+        if body.is_main:
+            await _unset_other_main_characters(store, name)
 
-    if body.is_main:
-        await _unset_other_main_characters(store, name)
-
-    char = NovelCharacter(
-        name=name,
-        role=body.role,
-        is_main=body.is_main,
-        gender=body.gender,
-        age_group=body.age_group,
-        description=body.description,
-        face_prompt=body.face_prompt,
-        voice_prompt=body.voice_prompt,
-    )
-    await store.add_character(char)
+        char = NovelCharacter(
+            name=name,
+            role=body.role,
+            is_main=body.is_main,
+            gender=body.gender,
+            age_group=body.age_group,
+            description=body.description,
+            face_prompt=body.face_prompt,
+            voice_prompt=body.voice_prompt,
+        )
+        await store.add_character(char)
 
     return {
         "ok": True,
@@ -948,9 +896,8 @@ async def get_project_character_image_selection(
     user: dict = Depends(get_api_user),
 ):
     """获取项目级角色/身份图生成源选择。"""
-    _ctx, username, project_name, _project_dir, _output_dir, _store = (
-        await _resolve_character_project(project, user, required_role="viewer")
-    )
+    resolved = await resolve_project_scope(project, user, required_role="viewer")
+    username, project_name = resolved.username, resolved.project_name
     return {
         "ok": True,
         "data": _character_image_selection_payload(username, project_name),
@@ -964,9 +911,8 @@ async def update_project_character_image_selection(
     user: dict = Depends(get_api_user),
 ):
     """保存项目级角色/身份图生成源选择。"""
-    _ctx, username, project_name, _project_dir, _output_dir, _store = (
-        await _resolve_character_project(project, user)
-    )
+    resolved = await resolve_project_scope(project, user, required_role="editor")
+    username, project_name = resolved.username, resolved.project_name
     selection = str(body.character_image_selection or "").strip()
     options = character_image_selection_options()
     if selection not in options:
@@ -1001,9 +947,8 @@ async def get_project_asset_image_source_selection(
             status_code=404,
             content={"ok": False, "error": f"Unsupported image source kind: {asset_kind}"},
         )
-    _ctx, username, project_name, _project_dir, _output_dir, _store = (
-        await _resolve_character_project(project, user, required_role="viewer")
-    )
+    resolved = await resolve_project_scope(project, user, required_role="viewer")
+    username, project_name = resolved.username, resolved.project_name
     return {
         "ok": True,
         "data": _asset_image_source_selection_payload(username, project_name, normalized_kind),
@@ -1024,9 +969,8 @@ async def update_project_asset_image_source_selection(
             status_code=404,
             content={"ok": False, "error": f"Unsupported image source kind: {asset_kind}"},
         )
-    _ctx, username, project_name, _project_dir, _output_dir, _store = (
-        await _resolve_character_project(project, user)
-    )
+    resolved = await resolve_project_scope(project, user, required_role="editor")
+    username, project_name = resolved.username, resolved.project_name
     selection = str(body.image_source_selection or "").strip()
     options = image_generation_selection_options()
     if selection not in options:
@@ -1052,9 +996,8 @@ async def get_project_character_image_usage(
     user: dict = Depends(get_api_user),
 ):
     """获取角色/身份图请求用量统计。"""
-    _ctx, _username, _project_name, project_dir, _output_dir, _store = (
-        await _resolve_character_project(project, user, required_role="viewer")
-    )
+    resolved = await resolve_project_scope(project, user, required_role="viewer")
+    project_dir = resolved.project_dir
     summary = get_image_usage_summary(
         project_output_dir=project_dir,
         task_types=CHARACTER_IMAGE_USAGE_TASK_TYPES,
@@ -1076,7 +1019,8 @@ async def get_character_identities(
         user,
         required_role="viewer",
         load_graph_state=False,
-    ) as (ctx, _username, _project_name, project_dir, _output_dir, store):
+    ) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
         characters = await store.list_characters()
 
     target = None
@@ -1174,10 +1118,9 @@ async def list_character_asset_history(
     user: dict = Depends(get_api_user),
 ):
     """列出角色资产的历史备份，用于 UI 回看和恢复。"""
-    ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user, required_role="viewer")
-    )
-    character = store.get_character(name)
+    async with _character_project_scope(project, user, required_role="viewer") as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
     try:
@@ -1213,46 +1156,45 @@ async def restore_character_asset_history(
     user: dict = Depends(get_api_user),
 ):
     """把某个历史备份恢复到角色资产 canonical 槽位。"""
-    ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    kind = str(getattr(body, "kind", "") or "").strip()
-    identity_id = str(getattr(body, "identity_id", "") or "").strip()
-    history_id = str(getattr(body, "history_id", "") or "").strip()
-    try:
-        target, identity = _resolve_character_asset_path(
-            project_dir=project_dir,
-            character=character,
-            kind=kind,
-            identity_id=identity_id,
+        kind = str(getattr(body, "kind", "") or "").strip()
+        identity_id = str(getattr(body, "identity_id", "") or "").strip()
+        history_id = str(getattr(body, "history_id", "") or "").strip()
+        try:
+            target, identity = _resolve_character_asset_path(
+                project_dir=project_dir,
+                character=character,
+                kind=kind,
+                identity_id=identity_id,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        entries = _character_asset_history_entries(
+            ctx=ctx, project_dir=project_dir, target=target
         )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+        allowed_ids = {str(entry.get("history_id") or "") for entry in entries}
+        if history_id not in allowed_ids:
+            return {"ok": False, "error": "History asset not found"}
 
-    entries = _character_asset_history_entries(
-        ctx=ctx, project_dir=project_dir, target=target
-    )
-    allowed_ids = {str(entry.get("history_id") or "") for entry in entries}
-    if history_id not in allowed_ids:
-        return {"ok": False, "error": "History asset not found"}
+        try:
+            source = _character_asset_history_path(target, history_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if not source.exists() or not source.is_file():
+            return {"ok": False, "error": "History asset not found"}
 
-    try:
-        source = _character_asset_history_path(target, history_id)
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    if not source.exists() or not source.is_file():
-        return {"ok": False, "error": "History asset not found"}
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    backup = _backup_character_asset(target)
-    shutil.copy2(source, target)
-    await _sync_restored_identity_asset(store, name, identity, kind, target)
-    if kind == "portrait":
-        await store.touch_character_asset(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup = _backup_character_asset(target)
+        shutil.copy2(source, target)
+        await _sync_restored_identity_asset(store, name, identity, kind, target)
+        if kind == "portrait":
+            await store.touch_character_asset(name)
 
     return {
         "ok": True,
@@ -1274,51 +1216,48 @@ async def update_character(
     user: dict = Depends(get_api_user),
 ):
     """编辑角色基本信息。"""
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (_, store):
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+        updates = body.model_dump(exclude_none=True)
+        requested_name = None
+        if "name" in updates:
+            # 消毒后再查重、再改名：斜杠会让这个角色的 {name} 接口整排 404。
+            requested_name = path_safe_asset_name(
+                str(updates.pop("name") or "").strip(), kind="character"
+            )
+            if not requested_name:
+                return {"ok": False, "error": "Character name cannot be empty"}
 
-    updates = body.model_dump(exclude_none=True)
-    requested_name = None
-    if "name" in updates:
-        # 消毒后再查重、再改名：斜杠会让这个角色的 {name} 接口整排 404。
-        requested_name = path_safe_asset_name(
-            str(updates.pop("name") or "").strip(), kind="character"
-        )
-        if not requested_name:
-            return {"ok": False, "error": "Character name cannot be empty"}
+        updated_fields: list[str] = []
+        renamed_from = None
+        target_name = name
 
-    updated_fields: list[str] = []
-    renamed_from = None
-    target_name = name
+        if requested_name and requested_name != name:
+            if store.get_character(requested_name) is not None:
+                return {
+                    "ok": False,
+                    "error": f"Character '{requested_name}' already exists",
+                }
+            try:
+                await store.rename_character(name, requested_name)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            target_name = requested_name
+            renamed_from = name
+            updated_fields.append("name")
 
-    if requested_name and requested_name != name:
-        if store.get_character(requested_name) is not None:
-            return {
-                "ok": False,
-                "error": f"Character '{requested_name}' already exists",
-            }
-        try:
-            await store.rename_character(name, requested_name)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        target_name = requested_name
-        renamed_from = name
-        updated_fields.append("name")
+        if not updates and not updated_fields:
+            return {"ok": True, "data": {"message": "No fields to update"}}
 
-    if not updates and not updated_fields:
-        return {"ok": True, "data": {"message": "No fields to update"}}
+        if updates.get("is_main") is True:
+            await _unset_other_main_characters(store, target_name)
 
-    if updates.get("is_main") is True:
-        await _unset_other_main_characters(store, target_name)
-
-    if updates:
-        await store.update_character(target_name, **updates)
-        updated_fields.extend(updates.keys())
+        if updates:
+            await store.update_character(target_name, **updates)
+            updated_fields.extend(updates.keys())
 
     data = {"name": target_name, "updated_fields": updated_fields}
     if renamed_from:
@@ -1333,14 +1272,12 @@ async def delete_character(
     user: dict = Depends(get_api_user),
 ):
     """删除角色。POST 保持与 React active UI 的兼容契约。"""
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+    async with _character_project_scope(project, user) as (_, store):
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    await store.delete_character(name)
+        await store.delete_character(name)
     return {"ok": True, "data": {"name": name, "deleted": True}}
 
 
@@ -1351,26 +1288,20 @@ async def list_character_voice_samples(
     user: dict = Depends(get_api_user),
 ):
     """获取角色 IndexTTS2 声线样本插槽。"""
-    (
-        ctx,
-        _username,
-        _project_name,
-        project_dir,
-        _output_dir,
-        store,
-    ) = await _resolve_character_project(project, user, required_role="viewer")
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    async with _locked_character_voice(project_dir, character.name, store) as character:
-        return {
-            "ok": True,
-            "data": _voice_samples_payload(
-                ctx=ctx,
-                project_dir=project_dir,
-                character=character,
-            ),
-        }
+    async with _character_project_scope(project, user, required_role="viewer") as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        async with _locked_character_voice(project_dir, character.name, store) as character:
+            return {
+                "ok": True,
+                "data": _voice_samples_payload(
+                    ctx=ctx,
+                    project_dir=project_dir,
+                    character=character,
+                ),
+            }
 
 
 @asynccontextmanager
@@ -1447,25 +1378,26 @@ async def save_generated_character_voice(
     body: SaveCharacterVoiceRequest,
     user: dict = Depends(get_api_user),
 ):
-    ctx, _, _, project_dir, _, store = await _resolve_character_project(project, user)
-    candidate_id = str(body.candidate_id)
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        candidate_id = str(body.candidate_id)
 
-    def read_content(storage):
-        candidate = _required_candidate(storage, candidate_id)
-        if candidate["status"] != "ready":
-            raise CandidateStorageError("candidate_not_ready")
-        path = storage.output_path(candidate_id)
-        if not path.exists():
-            raise CandidateStorageError("candidate_audio_missing")
-        content = path.read_bytes()
-        if voice_content_sha256(content) != candidate["sha256"]:
-            raise CandidateStorageError("candidate_persist_failed")
-        return content
+        def read_content(storage):
+            candidate = _required_candidate(storage, candidate_id)
+            if candidate["status"] != "ready":
+                raise CandidateStorageError("candidate_not_ready")
+            path = storage.output_path(candidate_id)
+            if not path.exists():
+                raise CandidateStorageError("candidate_audio_missing")
+            content = path.read_bytes()
+            if voice_content_sha256(content) != candidate["sha256"]:
+                raise CandidateStorageError("candidate_persist_failed")
+            return content
 
-    return await _save_character_voice_source(
-        ctx=ctx, project_dir=project_dir, store=store, name=name, slot=slot,
-        body=body, source_id=candidate_id, read_content=read_content,
-    )
+        return await _save_character_voice_source(
+            ctx=ctx, project_dir=project_dir, store=store, name=name, slot=slot,
+            body=body, source_id=candidate_id, read_content=read_content,
+        )
 
 
 async def apply_library_character_voice(
@@ -1477,13 +1409,14 @@ async def apply_library_character_voice(
 ):
     from novelvideo.audio.voice_design_assets import load_library_voice_asset
 
-    ctx, _, _, project_dir, _, store = await _resolve_character_project(project, user)
-    asset_id = str(body.asset_id)
-    return await _save_character_voice_source(
-        ctx=ctx, project_dir=project_dir, store=store, name=name, slot=slot,
-        body=body, source_id=f"library:{asset_id}",
-        read_content=lambda _storage: load_library_voice_asset(project_dir, asset_id)[1],
-    )
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        asset_id = str(body.asset_id)
+        return await _save_character_voice_source(
+            ctx=ctx, project_dir=project_dir, store=store, name=name, slot=slot,
+            body=body, source_id=f"library:{asset_id}",
+            read_content=lambda _storage: load_library_voice_asset(project_dir, asset_id)[1],
+        )
 
 
 async def _save_character_voice_source(
@@ -1588,49 +1521,43 @@ async def upload_character_voice_sample(
     user: dict = Depends(get_api_user),
 ):
     """上传角色 IndexTTS2 声线样本。"""
-    (
-        ctx,
-        _username,
-        _project_name,
-        project_dir,
-        _output_dir,
-        store,
-    ) = await _resolve_character_project(project, user)
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    if slot not in VOICE_SAMPLE_SLOTS:
-        return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        if slot not in VOICE_SAMPLE_SLOTS:
+            return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
 
-    filename = file.filename or ""
+        filename = file.filename or ""
 
-    async def finalize_voice_update(result):
-        rel_path, sha256, updated_at = result
-        return await _apply_character_voice_update(
-            ctx=ctx,
-            project_dir=project_dir,
-            character=character,
-            store=store,
-            slot=slot,
-            path=rel_path,
-            sha256=sha256,
-            updated_at=updated_at,
-        )
-
-    try:
-        async with _locked_character_voice(project_dir, character.name, store) as character:
-            data = await _publish_character_voice(
-                _persist_uploaded_character_voice,
-                file,
+        async def finalize_voice_update(result):
+            rel_path, sha256, updated_at = result
+            return await _apply_character_voice_update(
+                ctx=ctx,
                 project_dir=project_dir,
-                character_name=character.name,
+                character=character,
+                store=store,
                 slot=slot,
-                filename=filename,
-                character=character, store=store,
-                finalize=finalize_voice_update,
+                path=rel_path,
+                sha256=sha256,
+                updated_at=updated_at,
             )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+
+        try:
+            async with _locked_character_voice(project_dir, character.name, store) as character:
+                data = await _publish_character_voice(
+                    _persist_uploaded_character_voice,
+                    file,
+                    project_dir=project_dir,
+                    character_name=character.name,
+                    slot=slot,
+                    filename=filename,
+                    character=character, store=store,
+                    finalize=finalize_voice_update,
+                )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
     return {"ok": True, "data": data}
 
@@ -1644,41 +1571,40 @@ async def record_character_voice_sample(
     user: dict = Depends(get_api_user),
 ):
     """保存浏览器录音为角色 IndexTTS2 声线样本。"""
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    if slot not in VOICE_SAMPLE_SLOTS:
-        return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        if slot not in VOICE_SAMPLE_SLOTS:
+            return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
 
-    async def finalize_voice_update(result):
-        rel_path, sha256, updated_at = result
-        return await _apply_character_voice_update(
-            ctx=ctx,
-            project_dir=project_dir,
-            character=character,
-            store=store,
-            slot=slot,
-            path=rel_path,
-            sha256=sha256,
-            updated_at=updated_at,
-        )
-
-    try:
-        async with _locked_character_voice(project_dir, character.name, store) as character:
-            data = await _publish_character_voice(
-                _persist_recorded_character_voice,
-                body.data_url,
+        async def finalize_voice_update(result):
+            rel_path, sha256, updated_at = result
+            return await _apply_character_voice_update(
+                ctx=ctx,
                 project_dir=project_dir,
-                character_name=character.name,
+                character=character,
+                store=store,
                 slot=slot,
-                character=character, store=store,
-                finalize=finalize_voice_update,
+                path=rel_path,
+                sha256=sha256,
+                updated_at=updated_at,
             )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+
+        try:
+            async with _locked_character_voice(project_dir, character.name, store) as character:
+                data = await _publish_character_voice(
+                    _persist_recorded_character_voice,
+                    body.data_url,
+                    project_dir=project_dir,
+                    character_name=character.name,
+                    slot=slot,
+                    character=character, store=store,
+                    finalize=finalize_voice_update,
+                )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
     return {"ok": True, "data": data}
 
@@ -1692,48 +1618,48 @@ async def generate_character_voice_sample(
     user: dict = Depends(get_api_user),
 ):
     """Generate an AI voice and save it into an existing character voice slot."""
-    ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    if slot not in VOICE_SAMPLE_SLOTS:
-        return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
-    async def finalize_voice_update(result):
-        rel_path, sha256, updated_at = result
-        return await _apply_character_voice_update(
-            ctx=ctx,
-            project_dir=project_dir,
-            character=character,
-            store=store,
-            slot=slot,
-            path=rel_path,
-            sha256=sha256,
-            updated_at=updated_at,
-            voice_prompt=body.description.strip(),
-        )
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        if slot not in VOICE_SAMPLE_SLOTS:
+            return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
 
-    try:
-        content = await generate_voice_design_audio(
-            description=body.description,
-            preview_text=body.preview_text,
-        )
-        key = character_voice_resource_key(
-            project_dir=project_dir, character_name=name, slot=slot
-        )
-        async with voice_resource_lock(key):
-            data = await run_voice_media_operation(
-                persist_character_voice_file,
+        async def finalize_voice_update(result):
+            rel_path, sha256, updated_at = result
+            return await _apply_character_voice_update(
+                ctx=ctx,
                 project_dir=project_dir,
-                character_name=name,
+                character=character,
+                store=store,
                 slot=slot,
-                filename="ai-voice.mp3",
-                content=content,
-                finalize=finalize_voice_update,
+                path=rel_path,
+                sha256=sha256,
+                updated_at=updated_at,
+                voice_prompt=body.description.strip(),
             )
-    except (RuntimeError, ValueError) as exc:
-        return {"ok": False, "error": str(exc)}
+
+        try:
+            content = await generate_voice_design_audio(
+                description=body.description,
+                preview_text=body.preview_text,
+            )
+            key = character_voice_resource_key(
+                project_dir=project_dir, character_name=name, slot=slot
+            )
+            async with voice_resource_lock(key):
+                data = await run_voice_media_operation(
+                    persist_character_voice_file,
+                    project_dir=project_dir,
+                    character_name=name,
+                    slot=slot,
+                    filename="ai-voice.mp3",
+                    content=content,
+                    finalize=finalize_voice_update,
+                )
+        except (RuntimeError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
     return {"ok": True, "data": data}
 
 
@@ -1746,10 +1672,8 @@ async def optimize_character_voice_prompt(
     user: dict = Depends(get_api_user),
 ):
     """Optimize a character voice prompt using project character metadata."""
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
+    async with _character_project_scope(project, user) as (_, store):
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
     if slot not in VOICE_SAMPLE_SLOTS:
@@ -1786,43 +1710,42 @@ async def trim_character_voice_sample(
     user: dict = Depends(get_api_user),
 ):
     """裁剪角色 IndexTTS2 声线样本并写回同一插槽。"""
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    if slot not in VOICE_SAMPLE_SLOTS:
-        return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        if slot not in VOICE_SAMPLE_SLOTS:
+            return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
 
-    async def finalize_voice_update(result):
-        rel_path, sha256, updated_at = result
-        return await _apply_character_voice_update(
-            ctx=ctx,
-            project_dir=project_dir,
-            character=character,
-            store=store,
-            slot=slot,
-            path=rel_path,
-            sha256=sha256,
-            updated_at=updated_at,
-        )
-
-    try:
-        async with _locked_character_voice(project_dir, character.name, store) as character:
-            data = await _publish_character_voice(
-                trim_existing_character_voice_file,
+        async def finalize_voice_update(result):
+            rel_path, sha256, updated_at = result
+            return await _apply_character_voice_update(
+                ctx=ctx,
                 project_dir=project_dir,
-                character_name=character.name,
+                character=character,
+                store=store,
                 slot=slot,
-                source_path=body.source_path,
-                start_seconds=body.start_seconds,
-                duration_seconds=body.duration_seconds,
-                character=character, store=store,
-                finalize=finalize_voice_update,
+                path=rel_path,
+                sha256=sha256,
+                updated_at=updated_at,
             )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+
+        try:
+            async with _locked_character_voice(project_dir, character.name, store) as character:
+                data = await _publish_character_voice(
+                    trim_existing_character_voice_file,
+                    project_dir=project_dir,
+                    character_name=character.name,
+                    slot=slot,
+                    source_path=body.source_path,
+                    start_seconds=body.start_seconds,
+                    duration_seconds=body.duration_seconds,
+                    character=character, store=store,
+                    finalize=finalize_voice_update,
+                )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
 
     return {"ok": True, "data": data}
 
@@ -1835,37 +1758,36 @@ async def delete_character_voice_sample(
     user: dict = Depends(get_api_user),
 ):
     """清除角色 IndexTTS2 声线样本。"""
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    if slot not in VOICE_SAMPLE_SLOTS:
-        return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        if slot not in VOICE_SAMPLE_SLOTS:
+            return {"ok": False, "error": f"Unsupported voice slot: {slot}"}
 
-    async def finalize_voice_delete(_removed):
-        return await _apply_character_voice_update(
-            ctx=ctx,
-            project_dir=project_dir,
-            character=character,
-            store=store,
-            slot=slot,
-            path="",
-            sha256="",
-            updated_at="",
-        )
+        async def finalize_voice_delete(_removed):
+            return await _apply_character_voice_update(
+                ctx=ctx,
+                project_dir=project_dir,
+                character=character,
+                store=store,
+                slot=slot,
+                path="",
+                sha256="",
+                updated_at="",
+            )
 
-    async with _locked_character_voice(project_dir, character.name, store) as character:
-        data = await _publish_character_voice(
-            clear_character_voice_file,
-            project_dir=project_dir,
-            character_name=character.name,
-            slot=slot,
-            character=character, store=store,
-            finalize=finalize_voice_delete,
-            worker_limiter=metadata_io_limiter(),
-        )
+        async with _locked_character_voice(project_dir, character.name, store) as character:
+            data = await _publish_character_voice(
+                clear_character_voice_file,
+                project_dir=project_dir,
+                character_name=character.name,
+                slot=slot,
+                character=character, store=store,
+                finalize=finalize_voice_delete,
+                worker_limiter=metadata_io_limiter(),
+            )
     return {"ok": True, "data": data}
 
 
@@ -1877,27 +1799,24 @@ async def add_identity(
     user: dict = Depends(get_api_user),
 ):
     """为角色新增一个身份。"""
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (_, store):
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+        from novelvideo.models import CharacterIdentity
 
-    from novelvideo.models import CharacterIdentity
+        identity_id = f"{name}_{body.identity_name}"
+        identity = CharacterIdentity(
+            identity_id=identity_id,
+            character_name=name,
+            identity_name=body.identity_name,
+            age_group=body.age_group,
+            appearance_details=body.appearance_details,
+            source="api",
+        )
 
-    identity_id = f"{name}_{body.identity_name}"
-    identity = CharacterIdentity(
-        identity_id=identity_id,
-        character_name=name,
-        identity_name=body.identity_name,
-        age_group=body.age_group,
-        appearance_details=body.appearance_details,
-        source="api",
-    )
-
-    await store.add_character_identity(name, identity)
+        await store.add_character_identity(name, identity)
 
     return {
         "ok": True,
@@ -1919,19 +1838,16 @@ async def update_identity(
     user: dict = Depends(get_api_user),
 ):
     """编辑角色身份属性。"""
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (_, store):
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+        updates = body.model_dump(exclude_none=True)
+        if not updates:
+            return {"ok": True, "data": {"message": "No fields to update"}}
 
-    updates = body.model_dump(exclude_none=True)
-    if not updates:
-        return {"ok": True, "data": {"message": "No fields to update"}}
-
-    await store.update_character_identity(name, identity_id, **updates)
+        await store.update_character_identity(name, identity_id, **updates)
 
     return {
         "ok": True,
@@ -1947,15 +1863,12 @@ async def delete_identity(
     user: dict = Depends(get_api_user),
 ):
     """删除角色身份。"""
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (_, store):
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-
-    await store.delete_character_identity(name, identity_id)
+        await store.delete_character_identity(name, identity_id)
 
     return {"ok": True, "data": {"identity_id": identity_id, "message": "身份已删除"}}
 
@@ -1968,9 +1881,9 @@ async def generate_single_portrait_async(
     user: dict = Depends(get_api_user),
 ):
     """启动单角色 Portrait 后台任务。"""
-    ctx, username, project_name, project_dir, _output_dir, _store = (
-        await _resolve_character_project(project, user)
-    )
+    resolved = await resolve_project_scope(project, user, required_role="editor")
+    ctx, project_dir = resolved.ctx, resolved.project_dir
+    username, project_name = resolved.username, resolved.project_name
 
     config = load_project_config(username, project_name)
     scope = f"character:{name}:portrait"
@@ -2023,51 +1936,51 @@ async def generate_single_portrait(
     logger.info(
         "[%s] generate_single_portrait: %s, model=%s", project, name, body.model
     )
-    ctx, username, project_name, project_dir, output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        username, project_name = resolved.username, resolved.project_name
+        output_dir = resolved.output_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+        proj_config = load_project_config(username, project_name)
+        style = body.style or proj_config.get("visual_style", "chinese_period_drama")
 
-    proj_config = load_project_config(username, project_name)
-    style = body.style or proj_config.get("visual_style", "chinese_period_drama")
+        from novelvideo.generators.image_generator import (
+            generate_character_reference_unified,
+        )
 
-    from novelvideo.generators.image_generator import (
-        generate_character_reference_unified,
-    )
+        # 备份旧肖像
+        portrait_path = compute_portrait_path(project_dir, name)
+        if portrait_path and Path(portrait_path).exists():
+            ts = datetime.now().strftime("%Y%m%d%H%M%S")
+            backup = Path(portrait_path).with_name(f"portrait_{ts}.png")
+            shutil.copy(portrait_path, backup)
 
-    # 备份旧肖像
-    portrait_path = compute_portrait_path(project_dir, name)
-    if portrait_path and Path(portrait_path).exists():
-        ts = datetime.now().strftime("%Y%m%d%H%M%S")
-        backup = Path(portrait_path).with_name(f"portrait_{ts}.png")
-        shutil.copy(portrait_path, backup)
+        paths = await generate_character_reference_unified(
+            character_name=name,
+            appearance_prompt=(
+                character.face_prompt if hasattr(character, "face_prompt") else ""
+            ),
+            style=style,
+            ethnicity=body.ethnicity,
+            model=_resolve_character_image_model(username, project_name, body.model),
+            output_dir=output_dir,
+            project_dir=str(project_dir),
+        )
 
-    paths = await generate_character_reference_unified(
-        character_name=name,
-        appearance_prompt=(
-            character.face_prompt if hasattr(character, "face_prompt") else ""
-        ),
-        style=style,
-        ethnicity=body.ethnicity,
-        model=_resolve_character_image_model(username, project_name, body.model),
-        output_dir=output_dir,
-        project_dir=str(project_dir),
-    )
+        if not paths:
+            return {"ok": False, "error": "Portrait generation failed"}
 
-    if not paths:
-        return {"ok": False, "error": "Portrait generation failed"}
-
-    # 复制为标准肖像路径
-    char_dir = project_dir / "assets" / "characters" / name
-    char_dir.mkdir(parents=True, exist_ok=True)
-    final_path = char_dir / "portrait.png"
-    shutil.copy(paths[0], final_path)
-    # Canonical URLs in the lightweight list are versioned by the SQLite row,
-    # so publishing a new file must advance that revision as part of the write.
-    await store.touch_character_asset(name)
+        # 复制为标准肖像路径
+        char_dir = project_dir / "assets" / "characters" / name
+        char_dir.mkdir(parents=True, exist_ok=True)
+        final_path = char_dir / "portrait.png"
+        shutil.copy(paths[0], final_path)
+        # Canonical URLs in the lightweight list are versioned by the SQLite row,
+        # so publishing a new file must advance that revision as part of the write.
+        await store.touch_character_asset(name)
 
     portrait_url = _asset_url(ctx, project_dir, final_path)
 
@@ -2083,28 +1996,26 @@ async def upload_portrait(
 ):
     """上传角色肖像图片。"""
     logger.info("[%s] upload_portrait: %s", project, name)
-    ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
 
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
+        char_dir = project_dir / "assets" / "characters" / name
+        portrait_path = char_dir / "portrait.png"
 
-    char_dir = project_dir / "assets" / "characters" / name
-    portrait_path = char_dir / "portrait.png"
+        async def touch_portrait(_result):
+            await store.touch_character_asset(name)
 
-    async def touch_portrait(_result):
-        await store.touch_character_asset(name)
+        await run_asset_upload_operation(
+            _persist_uploaded_character_image,
+            file,
+            portrait_path,
+            finalize=touch_portrait,
+        )
 
-    await run_asset_upload_operation(
-        _persist_uploaded_character_image,
-        file,
-        portrait_path,
-        finalize=touch_portrait,
-    )
-
-    portrait_url = _asset_url(ctx, project_dir, portrait_path)
+        portrait_url = _asset_url(ctx, project_dir, portrait_path)
 
     return {"ok": True, "data": {"portrait_url": portrait_url}}
 
@@ -2119,11 +2030,9 @@ async def upload_identity_image(
 ):
     """上传角色身份图片。"""
     logger.info("[%s] upload_identity_image: %s/%s", project, name, identity_name)
-    ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-
-    character = store.get_character(name)
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
 
@@ -2145,10 +2054,8 @@ async def delete_identity_image(
     identity_id: str,
     user: dict = Depends(get_api_user),
 ):
-    _ctx, _username, _project_name, _project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    deleted = await store.delete_identity_image(name, identity_id)
+    async with _character_project_scope(project, user) as (_, store):
+        deleted = await store.delete_identity_image(name, identity_id)
     return {"ok": True, "data": {"deleted": deleted}}
 
 
@@ -2162,38 +2069,37 @@ async def upload_identity_costume(
     file: UploadFile = File(...),
     user: dict = Depends(get_api_user),
 ):
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    lock_key = (
-        "character-costume",
-        str(project_dir.resolve()),
-        name,
-        identity_id,
-    )
-    async with asset_resource_lock(lock_key):
-        character = store.get_character(name)
-        if character is None:
-            return {"ok": False, "error": f"Character '{name}' not found"}
-        identity = _identity_by_id(character, identity_id)
-        if identity is None:
-            return {"ok": False, "error": f"Identity '{identity_id}' not found"}
-
-        safe_name = _safe_asset_name(identity.identity_name)
-        identities_dir = project_dir / "assets" / "characters" / name / "identities"
-        target = identities_dir / f"{safe_name}_costume.png"
-
-        async def update_costume_path(_result):
-            await store.update_character_identity(
-                name, identity_id, costume_image=str(target)
-            )
-
-        await run_asset_upload_operation(
-            _persist_uploaded_character_image,
-            file,
-            target,
-            finalize=update_costume_path,
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        lock_key = (
+            "character-costume",
+            str(project_dir.resolve()),
+            name,
+            identity_id,
         )
+        async with asset_resource_lock(lock_key):
+            character = store.get_character(name)
+            if character is None:
+                return {"ok": False, "error": f"Character '{name}' not found"}
+            identity = _identity_by_id(character, identity_id)
+            if identity is None:
+                return {"ok": False, "error": f"Identity '{identity_id}' not found"}
+
+            safe_name = _safe_asset_name(identity.identity_name)
+            identities_dir = project_dir / "assets" / "characters" / name / "identities"
+            target = identities_dir / f"{safe_name}_costume.png"
+
+            async def update_costume_path(_result):
+                await store.update_character_identity(
+                    name, identity_id, costume_image=str(target)
+                )
+
+            await run_asset_upload_operation(
+                _persist_uploaded_character_image,
+                file,
+                target,
+                finalize=update_costume_path,
+            )
     return {
         "ok": True,
         "data": {"costume_image_url": _asset_url(ctx, project_dir, target)},
@@ -2209,46 +2115,45 @@ async def delete_identity_costume(
     identity_id: str,
     user: dict = Depends(get_api_user),
 ):
-    ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    lock_key = (
-        "character-costume",
-        str(project_dir.resolve()),
-        name,
-        identity_id,
-    )
-    async with asset_resource_lock(lock_key):
-        character = store.get_character(name)
-        if character is None:
-            return {"ok": False, "error": f"Character '{name}' not found"}
-        identity = _identity_by_id(character, identity_id)
-        if identity is None:
-            return {"ok": False, "error": f"Identity '{identity_id}' not found"}
-
-        candidate_paths: list[Path] = []
-        computed = compute_identity_costume_path(
-            project_dir, name, identity.identity_name
+    async with _character_project_scope(project, user) as (resolved, store):
+        project_dir = resolved.project_dir
+        lock_key = (
+            "character-costume",
+            str(project_dir.resolve()),
+            name,
+            identity_id,
         )
-        if computed:
-            candidate_paths.append(Path(computed))
-        saved = str(getattr(identity, "costume_image", "") or "").strip()
-        if saved:
-            candidate_paths.append(Path(saved))
+        async with asset_resource_lock(lock_key):
+            character = store.get_character(name)
+            if character is None:
+                return {"ok": False, "error": f"Character '{name}' not found"}
+            identity = _identity_by_id(character, identity_id)
+            if identity is None:
+                return {"ok": False, "error": f"Identity '{identity_id}' not found"}
 
-        deleted = False
-        seen: set[Path] = set()
-        for path in candidate_paths:
-            if path in seen:
-                continue
-            seen.add(path)
-            if path.exists():
-                path.unlink()
-                deleted = True
+            candidate_paths: list[Path] = []
+            computed = compute_identity_costume_path(
+                project_dir, name, identity.identity_name
+            )
+            if computed:
+                candidate_paths.append(Path(computed))
+            saved = str(getattr(identity, "costume_image", "") or "").strip()
+            if saved:
+                candidate_paths.append(Path(saved))
 
-        await store.update_character_identity(name, identity_id, costume_image="")
-        if hasattr(identity, "costume_image"):
-            setattr(identity, "costume_image", "")
+            deleted = False
+            seen: set[Path] = set()
+            for path in candidate_paths:
+                if path in seen:
+                    continue
+                seen.add(path)
+                if path.exists():
+                    path.unlink()
+                    deleted = True
+
+            await store.update_character_identity(name, identity_id, costume_image="")
+            if hasattr(identity, "costume_image"):
+                setattr(identity, "costume_image", "")
     return {"ok": True, "data": {"deleted": deleted}}
 
 
@@ -2262,31 +2167,30 @@ async def upload_identity_portrait(
     file: UploadFile = File(...),
     user: dict = Depends(get_api_user),
 ):
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    identity = _identity_by_id(character, identity_id)
-    if identity is None:
-        return {"ok": False, "error": f"Identity '{identity_id}' not found"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        identity = _identity_by_id(character, identity_id)
+        if identity is None:
+            return {"ok": False, "error": f"Identity '{identity_id}' not found"}
 
-    safe_name = _safe_asset_name(identity.identity_name)
-    identities_dir = project_dir / "assets" / "characters" / name / "identities"
-    target = identities_dir / f"{name}_{safe_name}_portrait.png"
+        safe_name = _safe_asset_name(identity.identity_name)
+        identities_dir = project_dir / "assets" / "characters" / name / "identities"
+        target = identities_dir / f"{name}_{safe_name}_portrait.png"
 
-    async def update_portrait_path(_result):
-        await store.update_character_identity(
-            name, identity_id, portrait_image=str(target)
+        async def update_portrait_path(_result):
+            await store.update_character_identity(
+                name, identity_id, portrait_image=str(target)
+            )
+
+        await run_asset_upload_operation(
+            _persist_uploaded_character_image,
+            file,
+            target,
+            finalize=update_portrait_path,
         )
-
-    await run_asset_upload_operation(
-        _persist_uploaded_character_image,
-        file,
-        target,
-        finalize=update_portrait_path,
-    )
     return {
         "ok": True,
         "data": {"portrait_image_url": _asset_url(ctx, project_dir, target)},
@@ -2303,10 +2207,10 @@ async def generate_identity_portrait_async(
     body: IdentityImageGenRequest = IdentityImageGenRequest(),
     user: dict = Depends(get_api_user),
 ):
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        username, project_name = resolved.username, resolved.project_name
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
     identity = _identity_by_id(character, identity_id)
@@ -2366,56 +2270,56 @@ async def generate_identity_portrait(
     user: dict = Depends(get_api_user),
 ):
     """同步生成身份级 portrait，供旧调用保留。新 UI 应优先使用 async。"""
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
-    if character is None:
-        return {"ok": False, "error": f"Character '{name}' not found"}
-    identity = _identity_by_id(character, identity_id)
-    if identity is None:
-        return {"ok": False, "error": f"Identity '{identity_id}' not found"}
-    if not getattr(identity, "face_prompt", ""):
-        return {"ok": False, "error": "该身份无 face_prompt，无需独立 Portrait"}
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        username, project_name = resolved.username, resolved.project_name
+        character = store.get_character(name)
+        if character is None:
+            return {"ok": False, "error": f"Character '{name}' not found"}
+        identity = _identity_by_id(character, identity_id)
+        if identity is None:
+            return {"ok": False, "error": f"Identity '{identity_id}' not found"}
+        if not getattr(identity, "face_prompt", ""):
+            return {"ok": False, "error": "该身份无 face_prompt，无需独立 Portrait"}
 
-    from novelvideo.generators import generate_character_reference_unified
+        from novelvideo.generators import generate_character_reference_unified
 
-    config = load_project_config(username, project_name)
-    safe_name = _safe_asset_name(identity.identity_name)
-    identities_dir = project_dir / "assets" / "characters" / name / "identities"
-    identities_dir.mkdir(parents=True, exist_ok=True)
-    target = identities_dir / f"{name}_{safe_name}_portrait.png"
-    tmp_dir = identities_dir / f".tmp_identity_portrait_{datetime.now():%Y%m%d%H%M%S%f}"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        paths = await generate_character_reference_unified(
-            character_name=name,
-            appearance_prompt=str(identity.face_prompt).strip(),
-            output_dir=str(tmp_dir),
-            count=1,
-            use_mock=False,
-            style=body.style or config.get("visual_style", "chinese_period_drama"),
-            ethnicity=config.get("ethnicity", "Chinese"),
-            model=_resolve_character_image_model(username, project_name, body.model),
-            project_dir=str(project_dir),
-            usage_task_type="character_portrait",
-            usage_scope=f"character:{name}:identity_portrait:{identity.identity_name}",
-            identity_name=identity.identity_name,
-        )
-        if not paths:
-            return {"ok": False, "error": "身份 Portrait 生成失败"}
-        if target.exists():
-            backup = (
-                identities_dir
-                / f"{name}_{safe_name}_portrait_{datetime.now():%Y%m%d%H%M%S}.png"
+        config = load_project_config(username, project_name)
+        safe_name = _safe_asset_name(identity.identity_name)
+        identities_dir = project_dir / "assets" / "characters" / name / "identities"
+        identities_dir.mkdir(parents=True, exist_ok=True)
+        target = identities_dir / f"{name}_{safe_name}_portrait.png"
+        tmp_dir = identities_dir / f".tmp_identity_portrait_{datetime.now():%Y%m%d%H%M%S%f}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            paths = await generate_character_reference_unified(
+                character_name=name,
+                appearance_prompt=str(identity.face_prompt).strip(),
+                output_dir=str(tmp_dir),
+                count=1,
+                use_mock=False,
+                style=body.style or config.get("visual_style", "chinese_period_drama"),
+                ethnicity=config.get("ethnicity", "Chinese"),
+                model=_resolve_character_image_model(username, project_name, body.model),
+                project_dir=str(project_dir),
+                usage_task_type="character_portrait",
+                usage_scope=f"character:{name}:identity_portrait:{identity.identity_name}",
+                identity_name=identity.identity_name,
             )
-            shutil.copy(target, backup)
-        shutil.copy(paths[0], target)
-        await store.update_character_identity(
-            name, identity_id, portrait_image=str(target)
-        )
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            if not paths:
+                return {"ok": False, "error": "身份 Portrait 生成失败"}
+            if target.exists():
+                backup = (
+                    identities_dir
+                    / f"{name}_{safe_name}_portrait_{datetime.now():%Y%m%d%H%M%S}.png"
+                )
+                shutil.copy(target, backup)
+            shutil.copy(paths[0], target)
+            await store.update_character_identity(
+                name, identity_id, portrait_image=str(target)
+            )
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return {
         "ok": True,
@@ -2433,10 +2337,10 @@ async def generate_identity_image_async(
     body: IdentityImageGenRequest = IdentityImageGenRequest(),
     user: dict = Depends(get_api_user),
 ):
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-    character = store.get_character(name)
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        username, project_name = resolved.username, resolved.project_name
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
     identity = _identity_by_id(character, identity_id)
@@ -2511,10 +2415,9 @@ async def get_identity_attempts(
     identity_id: str,
     user: dict = Depends(get_api_user),
 ):
-    _ctx, _username, _project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user, required_role="viewer")
-    )
-    character = store.get_character(name)
+    async with _character_project_scope(project, user, required_role="viewer") as (resolved, store):
+        project_dir = resolved.project_dir
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
     identity = _identity_by_id(character, identity_id)
@@ -2561,11 +2464,10 @@ async def generate_identity_image(
         identity_id,
         body.model,
     )
-    ctx, username, project_name, project_dir, _output_dir, store = (
-        await _resolve_character_project(project, user)
-    )
-
-    character = store.get_character(name)
+    async with _character_project_scope(project, user) as (resolved, store):
+        ctx, project_dir = resolved.ctx, resolved.project_dir
+        username, project_name = resolved.username, resolved.project_name
+        character = store.get_character(name)
     if character is None:
         return {"ok": False, "error": f"Character '{name}' not found"}
 

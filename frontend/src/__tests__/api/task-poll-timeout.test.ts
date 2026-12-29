@@ -45,10 +45,9 @@ async function advance(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
-// tasks.ts keeps its pending map / SSE stream / poller in module state, and a
+// tasks.ts keeps its pending map and poller in module state, and a
 // test that leaves a job pending would otherwise strand the shared poller's
-// timer when the fake clock is torn down — the next test's poller sees
-// `pollersByProject.has(project)` and never schedules a tick. Reload the module
+// timer when the fake clock is torn down. Reload the module
 // per test so every case gets its own monitor.
 let tasks: typeof import("@/api/tasks");
 
@@ -222,4 +221,33 @@ it("shares submit and restore waits without stranding either caller", async () =
   expect(next).not.toBe(submit);
   await advance(10_000);
   expect((await next).result).toEqual({ video_url: "video.mp4" });
+});
+
+it("shares one polling timer with TaskCenter while SSE is down and resumes standalone after unmount", async () => {
+  const waiting = tasks.awaitTaskCompletion("node", "demo");
+  const reload = vi.fn(async () => {
+    tasks.publishTaskSnapshot([task("node", "running") as TaskState], "demo");
+  });
+  const center = tasks.attachTaskCenter("demo", reload);
+  center.startPolling();
+  await advance(10_000);
+  expect(reload).toHaveBeenCalledTimes(2);
+  expect(listTasksMock).not.toHaveBeenCalled();
+
+  center.close();
+  serverReports([task("node", "completed")]);
+  await advance(4_000);
+  await expect(waiting).resolves.toMatchObject({ status: "completed" });
+  await advance(10_000);
+  expect(listTasksMock).toHaveBeenCalledOnce();
+});
+
+it("keeps waiters with the same key in different projects separate", async () => {
+  const a = tasks.awaitTaskCompletion("shared", "a");
+  const b = tasks.awaitTaskCompletion("shared", "b");
+  expect(a).not.toBe(b);
+  tasks.publishTaskState({ ...task("shared", "completed"), project_id: "a" } as TaskState);
+  tasks.publishTaskState({ ...task("shared", "failed"), project_id: "b" } as TaskState);
+  await expect(a).resolves.toMatchObject({ project_id: "a" });
+  await expect(b).rejects.toMatchObject({ status: "failed" });
 });

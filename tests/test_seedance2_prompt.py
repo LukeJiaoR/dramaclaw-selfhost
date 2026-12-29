@@ -951,8 +951,10 @@ async def test_seedance2_panel_detects_english_before_calling_generator(
     seen = {}
 
     class Store:
-        async def update_beat_asset(self, **_kwargs):
-            return None
+        async def save_generated_beat_prompt(self, **kwargs):
+            assert kwargs["expected_version"] == "v1"
+            assert kwargs["field"] == "seedance2_config_json"
+            return True
 
     async def fake_generate(**kwargs):
         seen.update(kwargs)
@@ -967,6 +969,7 @@ async def test_seedance2_panel_detects_english_before_calling_generator(
 
     await panel_service.generate_seedance2_prompt_for_panel(
         store=Store(),
+        expected_version="v1",
         state_dir=tmp_path / "state",
         episode=1,
         beat={
@@ -987,8 +990,10 @@ async def test_seedance2_panel_passes_structured_guidance_keys(monkeypatch, tmp_
     seen = {}
 
     class Store:
-        async def update_beat_asset(self, **_kwargs):
-            return None
+        async def save_generated_beat_prompt(self, **kwargs):
+            assert kwargs["expected_version"] == "v1"
+            assert kwargs["field"] == "seedance2_config_json"
+            return True
 
     async def fake_generate(**kwargs):
         seen.update(kwargs)
@@ -1003,6 +1008,7 @@ async def test_seedance2_panel_passes_structured_guidance_keys(monkeypatch, tmp_
 
     await panel_service.generate_seedance2_prompt_for_panel(
         store=Store(),
+        expected_version="v1",
         state_dir=tmp_path / "state",
         episode=1,
         beat={
@@ -1031,8 +1037,10 @@ async def test_seedance2_panel_uses_authoritative_screenplay_language(
     seen = {}
 
     class Store:
-        async def update_beat_asset(self, **_kwargs):
-            return None
+        async def save_generated_beat_prompt(self, **kwargs):
+            assert kwargs["expected_version"] == "v1"
+            assert kwargs["field"] == "seedance2_config_json"
+            return True
 
     async def fake_generate(**kwargs):
         seen.update(kwargs)
@@ -1047,6 +1055,7 @@ async def test_seedance2_panel_uses_authoritative_screenplay_language(
 
     await panel_service.generate_seedance2_prompt_for_panel(
         store=Store(),
+        expected_version="v1",
         state_dir=tmp_path / "state",
         episode=1,
         beat={

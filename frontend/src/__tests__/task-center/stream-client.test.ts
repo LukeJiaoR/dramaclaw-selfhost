@@ -113,7 +113,10 @@ describe("stream-client", () => {
     MockEventSource.instances[1].triggerError();
     vi.advanceTimersByTime(2100);
     MockEventSource.instances[2].triggerError();
-    expect(onHealth).toHaveBeenCalledWith("polling");
+    expect(onHealth).toHaveBeenLastCalledWith("polling");
+    vi.advanceTimersByTime(15_100);
+    MockEventSource.instances[3].triggerError();
+    expect(onHealth).toHaveBeenLastCalledWith("polling");
     expect(onPollingStart).toHaveBeenCalledOnce();
     client.close();
   });
@@ -262,20 +265,33 @@ describe("stream-client", () => {
     freshClient.close();
   });
 
-  it("fires onReconnected after a disconnect→reconnect so provider can rehydrate", () => {
-    const onReconnected = vi.fn();
+  it("marks the first heartbeat per connection and ignores callbacks from the previous connection", () => {
+    const onHeartbeat = vi.fn();
+    const onEvent = vi.fn();
     const client = createStreamClient({
       streamPath: PROJECT_STREAM_PATH,
-      onEvent: vi.fn(),
+      onEvent,
       onDelete: vi.fn(),
       onHealth: vi.fn(),
-      onReconnected,
+      onHeartbeat,
+      snapshotQueryParam: true,
     });
     client.start();
-    MockEventSource.instances[0].triggerError();
+    const previous = MockEventSource.instances[0];
+    previous.dispatch("heartbeat", {});
+    previous.dispatch("heartbeat", {});
+    previous.triggerError();
     vi.advanceTimersByTime(1100);
-    MockEventSource.instances[1].dispatch("heartbeat", { ts: "now" });
-    expect(onReconnected).toHaveBeenCalledOnce();
+    previous.dispatch("heartbeat", {});
+    previous.dispatch("task_updated", sampleTask());
+    previous.triggerError();
+    const current = MockEventSource.instances[1];
+    current.dispatch("heartbeat", {});
+    const task = sampleTask();
+    current.dispatch("task_updated", task);
+    expect(onHeartbeat.mock.calls).toEqual([[true], [false], [true]]);
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(task, "live");
+    expect(current.readyState).toBe(1);
     client.close();
   });
 

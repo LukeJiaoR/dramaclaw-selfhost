@@ -55,12 +55,6 @@ class CogneeStore:
         self.dataset_name = f"novelvideo_{project_name}"
         self._owns_sqlite_store = sqlite_store is None
 
-        # 缓存（从 SQLite 加载）
-        self._characters: Dict[str, NovelCharacter] = {}
-        self._episodes: Dict[int, NovelEpisode] = {}
-        self._props: Dict[str, NovelProp] = {}
-        self._alias_index: Dict[str, str] = {}  # alias -> primary_name
-
         # 项目目录
         sqlite_project_dir = (
             str(getattr(sqlite_store, "project_dir", "") or "") if sqlite_store else ""
@@ -114,92 +108,49 @@ class CogneeStore:
             output_dir=str(self.project_dir),
             state_dir=self.state_dir,
         )
-        self._share_sqlite_caches()
         self.cognee_embedding_model: str | None = None
         self.cognee_embedding_dimensions: int | None = None
 
-    def __getattr__(self, name: str):
-        """Lazily restore SQLiteStore for legacy/test objects built via __new__."""
-        # TODO: remove this legacy __new__ compatibility path after old tests and
-        # ad-hoc scripts construct CogneeStore through __init__ consistently.
-        if name == "sqlite_store":
-            return self._ensure_sqlite_store()
-        raise AttributeError(f"{type(self).__name__!s} object has no attribute {name!r}")
+    @property
+    def sqlite_store(self) -> SQLiteStore:
+        store = self.__dict__.get("_sqlite_store")
+        if store is None:
+            # Legacy scripts may still construct a facade via __new__.
+            project_name = self.__dict__.get("project_name", "")
+            if not self.__dict__.get("project_dir"):
+                from novelvideo.config import ensure_project_dirs
+
+                self.project_dir = ensure_project_dirs(project_name)["base"]
+            if not self.__dict__.get("state_dir"):
+                db_path = self.__dict__.get("db_path")
+                self.state_dir = str(Path(db_path).parent) if db_path else str(self.project_dir)
+            self.db_path = str(Path(self.state_dir) / "data.db")
+            store = SQLiteStore(
+                project_name, output_dir=str(self.project_dir), state_dir=self.state_dir
+            )
+            self.sqlite_store = store
+        return store
+
+    @sqlite_store.setter
+    def sqlite_store(self, store: SQLiteStore) -> None:
+        # SQLiteStore mutates these dictionaries in place. Binding once keeps
+        # injected (possibly already populated) stores as the only cache owner.
+        self._sqlite_store = store
+        self._characters = getattr(store, "_characters", {})
+        self._episodes = getattr(store, "_episodes", {})
+        self._props = getattr(store, "_props", {})
+        self._alias_index = getattr(store, "_alias_index", {})
 
     @property
     def _db(self):
         """Legacy read-only alias; the connection is owned by SQLiteStore."""
-        return getattr(self._ensure_sqlite_store(), "_db", None)
+        return getattr(self.sqlite_store, "_db", None)
 
     @_db.setter
     def _db(self, value) -> None:
         """Legacy assignment sink for tests/scripts that construct via __new__."""
         if value is not None:
-            self._ensure_sqlite_store()._db = value
-
-    def _ensure_sqlite_store(self) -> SQLiteStore:
-        """Return the project SQLiteStore, creating it for legacy objects if needed."""
-        if "_characters" not in self.__dict__:
-            self._characters = {}
-        if "_episodes" not in self.__dict__:
-            self._episodes = {}
-        if "_props" not in self.__dict__:
-            self._props = {}
-        if "_alias_index" not in self.__dict__:
-            self._alias_index = {}
-        if "_owns_sqlite_store" not in self.__dict__:
-            self._owns_sqlite_store = True
-        store = self.__dict__.get("sqlite_store")
-        if store is not None:
-            return store
-
-        project_name = self.__dict__.get("project_name", "")
-        project_dir = self.__dict__.get("project_dir", "")
-        if not project_dir:
-            from novelvideo.config import ensure_project_dirs
-
-            project_dir = ensure_project_dirs(project_name)["base"]
-            self.project_dir = project_dir
-
-        state_dir = self.__dict__.get("state_dir")
-        if not state_dir:
-            db_path = self.__dict__.get("db_path")
-            state_dir = str(Path(db_path).parent) if db_path else str(project_dir)
-            self.state_dir = state_dir
-        if "db_path" not in self.__dict__:
-            self.db_path = str(Path(state_dir) / "data.db")
-
-        store = SQLiteStore(project_name, output_dir=str(project_dir), state_dir=str(state_dir))
-        self.__dict__["sqlite_store"] = store
-        self._share_sqlite_caches()
-        return store
-
-    def _share_sqlite_caches(self) -> None:
-        """让 SQLiteStore 和当前 store 共享同一组内存缓存。"""
-        store = self.__dict__.get("sqlite_store")
-        if store is None:
-            return
-        store._characters = self._characters
-        store._episodes = self._episodes
-        store._props = self._props
-        store._alias_index = self._alias_index
-
-    def _sync_sqlite_caches(self) -> None:
-        """将 SQLiteStore 当前缓存同步回共享缓存。"""
-        store = self._ensure_sqlite_store()
-        character_cache = dict(store._characters)
-        episode_cache = dict(store._episodes)
-        alias_cache = dict(store._alias_index)
-        prop_cache = dict(store._props)
-        self._characters.clear()
-        self._characters.update(character_cache)
-        self._episodes.clear()
-        self._episodes.update(episode_cache)
-        self._props.clear()
-        self._props.update(prop_cache)
-        self._alias_index.clear()
-        self._alias_index.update(alias_cache)
-        self._share_sqlite_caches()
+            self.sqlite_store._db = value
 
     # 已知的风格前缀（用于清洗历史数据）
     _STYLE_PREFIXES = [
@@ -221,12 +172,6 @@ class CogneeStore:
                 return prompt[len(prefix) :].strip()
         return prompt
 
-    @staticmethod
-    def _normalize_alias_lookup(value: str) -> str:
-        """统一别名查找键，降低空格/大小写差异导致的失配。"""
-        return " ".join((value or "").replace("\u3000", " ").strip().lower().split())
-
-
     def _require_cognee(self, operation: str) -> None:
         require_structured_pipeline(self.state_dir)
         raise KnowledgePipelineUnsupported(f"{operation} is unavailable for structured_v1 projects")
@@ -244,7 +189,7 @@ class CogneeStore:
         SQLite lifecycle and project-fact schema are owned by SQLiteStore.
         CogneeStore does not hold a raw SQLite connection.
         """
-        store = self._ensure_sqlite_store()
+        store = self.sqlite_store
         return await store._ensure_db()
 
     async def initialize(self):
@@ -253,7 +198,7 @@ class CogneeStore:
     async def close(self) -> None:
         """Release the project-scoped SQLite resource."""
         if self.__dict__.get("_owns_sqlite_store", True):
-            await self._ensure_sqlite_store().close()
+            await self.sqlite_store.close()
 
     # ============================================================
     # 内容存储（替代 Redis）
@@ -316,7 +261,6 @@ class CogneeStore:
 
     async def _delete_old_characters(self) -> int:
         """删除所有角色。"""
-        await self._ensure_db()
         return await self.sqlite_store.delete_all_characters()
 
     async def build_episodes(
@@ -341,14 +285,12 @@ class CogneeStore:
         both tracks can reach it. This stays as a delegate so legacy callers
         and the in-memory episode cache behave exactly as before.
         """
-        episodes = await self.sqlite_store.build_episodes_from_chapters(
+        return await self.sqlite_store.build_episodes_from_chapters(
             novel_text=novel_text,
             generate_metadata=generate_metadata,
             on_progress=on_progress,
             on_log=on_log,
         )
-        self._sync_sqlite_caches()
-        return episodes
 
     async def build_episodes_from_events(
         self,
@@ -362,12 +304,10 @@ class CogneeStore:
     async def add_episodes(self, episodes: List[NovelEpisode]) -> None:
         """批量添加剧集到 SQLite。"""
         await self.sqlite_store.add_episodes(episodes)
-        self._sync_sqlite_caches()
 
     async def replace_episodes(self, episodes: List[NovelEpisode]) -> None:
         """Replace planned episodes in SQLite without writing them to Cognee."""
         await self.sqlite_store.replace_episodes(episodes)
-        self._sync_sqlite_caches()
 
     async def ingest_novel(
         self,
@@ -388,22 +328,7 @@ class CogneeStore:
 
     def get_cached_prop(self, name: str) -> Optional[NovelProp]:
         """从当前缓存获取道具（支持别名查找）。"""
-        raw_name = str(name or "").strip()
-        if not raw_name:
-            return None
-        prop = self._props.get(raw_name)
-        if prop:
-            return prop
-
-        lookup = self._normalize_alias_lookup(raw_name)
-        for candidate in self._props.values():
-            if self._normalize_alias_lookup(candidate.name) == lookup:
-                return candidate
-            aliases = getattr(candidate, "aliases", []) or []
-            if any(self._normalize_alias_lookup(alias) == lookup for alias in aliases):
-                return candidate
-        return None
-
+        return self.sqlite_store.get_cached_prop(name)
 
     async def _normalize_scene_menu_items(
         self, scene_menu: Iterable[Any] | None
@@ -448,11 +373,6 @@ class CogneeStore:
         print("[load_graph_state] 从 SQLite 加载...")
         try:
             await self.sqlite_store.load_graph_state()
-            self._sync_sqlite_caches()
-            props = await self.sqlite_store.list_props()
-
-            self._props = {prop.name: prop for prop in props}
-
             for episode in self._episodes.values():
                 episode.scene_menu = await self._normalize_scene_menu_items(episode.scene_menu)
                 episode.prop_menu = self._normalize_prop_menu_items(episode.prop_menu)
@@ -466,7 +386,6 @@ class CogneeStore:
             self._episodes.clear()
             self._props.clear()
             self._alias_index.clear()
-            self._share_sqlite_caches()
 
     # ============================================================
     # 添加/更新
@@ -475,38 +394,18 @@ class CogneeStore:
     async def add_character(self, character: NovelCharacter):
         """添加角色到 SQLite。"""
         await self.sqlite_store.add_character(character)
-        self._sync_sqlite_caches()
 
     async def update_character(self, name: str, **updates) -> None:
         """更新角色属性。"""
-        char = self.get_character(name)
-        if not char:
-            raise ValueError(f"角色 {name} 不存在")
-
-        for key, value in updates.items():
-            if hasattr(char, key):
-                setattr(char, key, value)
-
-        if "aliases" in updates:
-            updated_alias_index = {k: v for k, v in self._alias_index.items() if v != name}
-            self._alias_index.clear()
-            self._alias_index.update(updated_alias_index)
-            for alias in char.aliases:
-                self._alias_index[alias] = name
-
-        # Re-save entire character
-        await self.add_character(char)
-        console.print(f"[green]已更新角色: {name}[/green]")
+        await self.sqlite_store.update_character(name, **updates)
 
     async def rename_character(self, old_name: str, new_name: str) -> None:
         """重命名角色。"""
         await self.sqlite_store.rename_character(old_name, new_name)
-        self._sync_sqlite_caches()
 
     async def delete_character(self, name: str) -> None:
         """删除角色。"""
         await self.sqlite_store.delete_character(name)
-        self._sync_sqlite_caches()
 
     # ============================================================
     # 身份管理
@@ -519,7 +418,6 @@ class CogneeStore:
     ) -> None:
         """为角色添加一个新身份。"""
         await self.sqlite_store.add_character_identity(character_name, identity)
-        self._sync_sqlite_caches()
 
     async def update_character_identity(
         self,
@@ -529,7 +427,6 @@ class CogneeStore:
     ) -> None:
         """更新角色的某个身份。"""
         await self.sqlite_store.update_character_identity(character_name, identity_id, **updates)
-        self._sync_sqlite_caches()
 
     async def delete_character_identity(
         self,
@@ -538,21 +435,10 @@ class CogneeStore:
     ) -> None:
         """删除角色的某个身份。"""
         await self.sqlite_store.delete_character_identity(character_name, identity_id)
-        self._sync_sqlite_caches()
 
     async def _cascade_identity_change(self, old_id: str, new_id: str | None = None):
         """级联更新所有 episode 的 identity_ids。"""
-        for ep in self._episodes.values():
-            ids = ep.identity_ids
-            if old_id in ids:
-                if new_id:
-                    ids = [new_id if x == old_id else x for x in ids]
-                else:
-                    ids = [x for x in ids if x != old_id]
-                # Column-level: renaming or deleting an identity can happen
-                # while planning is running, and a whole-row write here would
-                # discard whatever menu landed in between.
-                await self.patch_episode(ep.number, identity_ids=ids)
+        await self.sqlite_store._cascade_identity_change(old_id, new_id)
 
     async def delete_identity_image(
         self,
@@ -610,20 +496,10 @@ class CogneeStore:
     async def add_episode(self, episode: NovelEpisode):
         """添加单个剧集。"""
         await self.add_episodes([episode])
-        self._episodes[episode.number] = episode
 
     async def patch_episode(self, episode_number: int, **fields) -> None:
-        """Column-level update, delegated to SQLiteStore.
-
-        The facade offers this so its own methods — the identity cascade among
-        them — can write a single column without re-serialising the row, and so
-        the shared cache is refreshed the same way whichever store a caller
-        holds.
-        """
+        """SQLiteStore refreshes the shared cache after the column-level update."""
         await self.sqlite_store.patch_episode(episode_number, **fields)
-        refreshed = await self.sqlite_store.get_episode_from_graph(episode_number)
-        if refreshed is not None:
-            self._episodes[episode_number] = refreshed
 
     async def update_episode(self, episode_number: int, **updates) -> None:
         """更新剧集属性。"""
@@ -684,7 +560,6 @@ class CogneeStore:
     async def set_sketch_colors(self, episode_number: int, colors: dict) -> None:
         """将 sketch_colors 写入 episode。"""
         await self.sqlite_store.set_sketch_colors(episode_number, colors)
-        self._sync_sqlite_caches()
 
     async def set_beat_detected_identities(
         self, episode_number: int, detections: dict[int, list[str]]
@@ -704,14 +579,9 @@ class CogneeStore:
 
     async def add_visual_beats(self, beats: List[NovelVisualBeat]):
         """添加视觉节拍到 SQLite (delegates to SQLiteStore)."""
-        await self._ensure_db()
         await self.sqlite_store.add_visual_beats(beats)
 
     async def delete_beats_for_episode(self, episode_number: int) -> int:
-        """删除指定剧集的所有 Beat。"""
-        return await self._delete_old_beats_for_episode(episode_number)
-
-    async def _delete_old_beats_for_episode(self, episode_number: int) -> int:
         """删除指定剧集的所有 Beat。"""
         deleted = await self.sqlite_store.delete_beats_for_episode(episode_number)
         if deleted > 0:
@@ -822,21 +692,6 @@ class CogneeStore:
     ):
         """实际执行 Beat 持久化。"""
         existing_by_num = existing_by_num or {}
-        keep_numbers = {
-            int(b.get("beat_number", 0)) for b in beats_data if int(b.get("beat_number", 0))
-        }
-        manual_keep_numbers = {
-            int(beat_number)
-            for beat_number, beat in existing_by_num.items()
-            if getattr(beat, "is_manual_shot", False)
-        }
-        keep_numbers |= manual_keep_numbers
-        if keep_numbers:
-            await self.sqlite_store.delete_beats_except(episode_number, keep_numbers)
-        else:
-            await self._delete_old_beats_for_episode(episode_number)
-            return
-
         allowed_identity_ids, allowed_prop_ids = await self._episode_asset_ref_scope(episode_number)
         beats = []
         for b in beats_data:
@@ -913,8 +768,9 @@ class CogneeStore:
                 )
             )
 
-        if beats:
-            await self.add_visual_beats(beats)
+        await self.sqlite_store.replace_visual_beats(
+            episode_number, beats, preserve_manual_shots=True
+        )
 
     # ============================================================
     # Phase 2: 组装 dict / persist NarrationScript
@@ -923,6 +779,28 @@ class CogneeStore:
     async def get_script_as_dict(self, episode_number: int) -> Optional[Dict]:
         """从 SQLite 组装与 JSON 兼容的脚本 dict，替代 load_script()。"""
         return await self.sqlite_store.get_script_as_dict(episode_number)
+
+    async def get_script_for_prompt(
+        self, episode_number: int, beat_number: int
+    ) -> tuple[dict | None, str | None]:
+        return await self.sqlite_store.get_script_for_prompt(episode_number, beat_number)
+
+    async def save_generated_beat_prompt(
+        self,
+        episode_number: int,
+        beat_number: int,
+        *,
+        field: str,
+        prompt: str,
+        expected_version: str,
+    ) -> bool:
+        return await self.sqlite_store.save_generated_beat_prompt(
+            episode_number,
+            beat_number,
+            field=field,
+            prompt=prompt,
+            expected_version=expected_version,
+        )
 
     async def persist_narration_script(self, script) -> None:
         """接收 NarrationScript，映射 VisualBeat 字段到 SQLite，删旧插新。
@@ -975,8 +853,9 @@ class CogneeStore:
         if not beats:
             return
 
-        await self.delete_beats_for_episode(script.episode_number)
-        await self.add_visual_beats(beats)
+        await self.sqlite_store.replace_visual_beats(
+            script.episode_number, beats, preserve_manual_shots=False
+        )
 
     # ============================================================
     # SQLite 辅助方法
@@ -984,9 +863,7 @@ class CogneeStore:
 
     async def _update_character_field(self, name: str, field: str, value: Any) -> bool:
         """更新角色的单个字段。"""
-        updated = await self.sqlite_store._update_character_field(name, field, value)
-        self._sync_sqlite_caches()
-        return updated
+        return await self.sqlite_store._update_character_field(name, field, value)
 
     async def list_characters(self) -> List[NovelCharacter]:
         """列出所有角色。"""
@@ -1122,7 +999,6 @@ class CogneeStore:
         """删除当前项目的所有 SQLite 数据。"""
         try:
             await self.sqlite_store.delete_project_data()
-            self._sync_sqlite_caches()
 
             console.print(f"[green]已删除项目 '{self.project_name}' 的所有数据[/green]")
         except Exception as e:

@@ -19,6 +19,7 @@ from novelvideo.api.auth import get_api_user, is_external_agent_key_session, req
 from novelvideo.api.deps import (
     make_sqlite_store_for_context,
     make_static_url_for_context,
+    owned_store_scope,
     validate_project_name,
 )
 from novelvideo.api.routes._project_audit import emit_project_audit
@@ -547,7 +548,6 @@ def _delete_narrator_voice_content(*, ctx: ProjectContext) -> None:
 
 async def _run_narrator_voice_update(
     project_context: ProjectContext,
-    store,
     operation,
     /,
     worker_limiter: anyio.CapacityLimiter | None = None,
@@ -559,7 +559,10 @@ async def _run_narrator_voice_update(
         project_dir=project_context.output_dir,
         state_dir=project_context.state_dir,
     )
-    async with voice_resource_lock(key):
+    async with (
+        voice_resource_lock(key),
+        owned_store_scope(make_sqlite_store_for_context(project_context)) as store,
+    ):
         await run_voice_media_operation(
             operation,
             worker_limiter=worker_limiter,
@@ -933,11 +936,11 @@ async def get_narrator_voice(
 ):
     """获取项目解说声线状态。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="viewer")
-    store = await make_sqlite_store_for_context(ctx)
-    return {
-        "ok": True,
-        "data": _narrator_voice_payload(ctx, store),
-    }
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+        payload = await run_voice_media_operation(
+            _narrator_voice_payload, ctx, store, worker_limiter=metadata_io_limiter()
+        )
+    return {"ok": True, "data": payload}
 
 
 @router.get("/projects/{project}/narrator-voice/sources")
@@ -945,7 +948,10 @@ async def list_narrator_voice_sources(project: str, user: dict = Depends(get_api
     """列出项目内可复制为解说声线的音频。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="viewer")
     require_project_home_node(ctx, operation="list project voice files")
-    return {"ok": True, "data": {"options": _project_voice_source_options(ctx.output_dir)}}
+    options = await run_voice_media_operation(
+        _project_voice_source_options, ctx.output_dir, worker_limiter=metadata_io_limiter()
+    )
+    return {"ok": True, "data": {"options": options}}
 
 
 @router.post("/projects/{project}/narrator-voice/upload")
@@ -956,11 +962,9 @@ async def upload_narrator_voice(
 ):
     """上传第三人称项目解说声线。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
-    store = await make_sqlite_store_for_context(ctx)
     try:
         payload = await _run_narrator_voice_update(
             ctx,
-            store,
             _upload_narrator_voice_file,
             ctx=ctx,
             filename=file.filename or "",
@@ -982,11 +986,9 @@ async def record_narrator_voice(
 ):
     """保存浏览器录音为第三人称项目解说声线。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
-    store = await make_sqlite_store_for_context(ctx)
     try:
         payload = await _run_narrator_voice_update(
             ctx,
-            store,
             _record_narrator_voice_content, ctx=ctx, data_url=body.data_url
         )
     except ValueError as exc:
@@ -1005,7 +1007,7 @@ async def generate_narrator_voice(
 ):
     """Generate and save the third-person narrator reference voice."""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
-    store = await make_sqlite_store_for_context(ctx)
+    require_project_home_node(ctx, operation="generate narrator voice")
     try:
         await run_voice_media_operation(_ensure_third_person_narrator, ctx)
         content = await generate_voice_design_audio(
@@ -1014,7 +1016,6 @@ async def generate_narrator_voice(
         )
         payload = await _run_narrator_voice_update(
             ctx,
-            store,
             _upload_narrator_voice_content,
             ctx=ctx,
             filename="ai-voice.mp3",
@@ -1055,11 +1056,9 @@ async def copy_project_audio_as_narrator_voice(
 ):
     """从项目内已有音频复制为第三人称项目解说声线。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
-    store = await make_sqlite_store_for_context(ctx)
     try:
         payload = await _run_narrator_voice_update(
             ctx,
-            store,
             _copy_narrator_voice_content, ctx=ctx, source_path=body.source_path
         )
     except (ValueError, OSError) as exc:
@@ -1078,11 +1077,9 @@ async def trim_narrator_voice(
 ):
     """裁剪第三人称项目解说声线并写回项目声线槽位。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
-    store = await make_sqlite_store_for_context(ctx)
     try:
         payload = await _run_narrator_voice_update(
             ctx,
-            store,
             _trim_narrator_voice_transaction,
             ctx=ctx,
             start_seconds=body.start_seconds,
@@ -1103,10 +1100,8 @@ async def delete_narrator_voice(
 ):
     """移除第三人称项目解说声线。"""
     ctx = await resolve_project_context(user=user, project_id=project, required_role="editor")
-    store = await make_sqlite_store_for_context(ctx)
     payload = await _run_narrator_voice_update(
         ctx,
-        store,
         _delete_narrator_voice_content,
         ctx=ctx,
         worker_limiter=metadata_io_limiter(),

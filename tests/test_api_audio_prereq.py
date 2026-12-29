@@ -40,7 +40,7 @@ async def test_audio_generate_prereq_error_does_not_start_task(monkeypatch, tmp_
         )
 
     monkeypatch.setattr(generation, "resolve_project_scope", fake_resolve_project_scope)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(
         generation,
         "_audio_generation_plan",

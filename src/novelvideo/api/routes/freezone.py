@@ -19,6 +19,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Mapping
+from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from functools import partial
@@ -72,9 +73,9 @@ from novelvideo.chat import evidence_metrics
 from novelvideo.chat import service as chat_service
 from novelvideo.api.deps import (
     make_cognee_store_for_context,
-    make_sqlite_store,
     make_sqlite_store_for_context,
     make_static_url_for_context,
+    owned_store_scope,
     sqlite_store_for_context_scope,
 )
 from novelvideo.api.schemas import (
@@ -222,7 +223,6 @@ from novelvideo.freezone.audio_node import (
     user_audio_voice_name_taken,
     freezone_audio_eleven_music_output_path,
     freezone_audio_speech_output_path,
-    generate_freezone_audio_speech,
     is_readable_audio_file,
     list_user_audio_voices,
     resolve_speech_voice,
@@ -241,8 +241,6 @@ from novelvideo.freezone.canvas_static_urls import (
     sanitize_project_local_paths_in_memory,
 )
 from novelvideo.freezone.history import (
-    append_generation_history,
-    build_node_history_record,
     delete_generation_history_record,
     generation_history_path,
     read_canvas_generation_history,
@@ -314,7 +312,6 @@ from novelvideo.freezone.workflow_runs import (
 )
 from novelvideo.freezone.image_node import (
     DEFAULT_IMAGE_REVERSE_PROMPT_INSTRUCTION,
-    reverse_prompt_from_image,
 )
 from novelvideo.freezone.mark_node import detect_freezone_mark
 from novelvideo.freezone.paths import (
@@ -362,9 +359,6 @@ from novelvideo.freezone.studio import (
 )
 from novelvideo.ports import get_usage_meter
 from novelvideo.ports.local.usage import NoOpUsageMeter
-from novelvideo.freezone.route_helpers import (
-    accepted_job_response as _accepted_job_response,
-)
 from novelvideo.freezone.route_helpers import (
     build_erase_prompt as _build_erase_prompt,
 )
@@ -457,13 +451,6 @@ from novelvideo.freezone.slots import (
     sync_slot_after_write,
     validate_source_for_slot,
 )
-from novelvideo.freezone.text_node import (
-    bind_story_script_assets,
-    generate_freezone_text,
-    generate_freezone_story_script,
-    generate_freezone_story_script_with_vision,
-    translate_freezone_text,
-)
 from novelvideo.freezone.video_node import (
     MAINLINE_FOLDER_KEY,
     add_video_character_folder,
@@ -525,7 +512,6 @@ from novelvideo.task_identity import (
     project_task_state_key,
     selection_scope,
     task_config_scope,
-    task_state_key,
 )
 from novelvideo.video_billing import (
     probe_total_video_duration_seconds,
@@ -546,6 +532,7 @@ from novelvideo.utils.path_resolver import (
     canonical_scene_master_path,
     canonical_scene_reverse_master_path,
 )
+from novelvideo.utils.async_ops import metadata_io_limiter, run_sync_bounded
 from novelvideo.utils.static_urls import project_static_url
 from novelvideo.utils.upload_safety import MAX_PROJECT_UPLOAD_BYTES, create_staged_upload_file
 
@@ -1289,189 +1276,6 @@ async def _start_or_enqueue_freezone_gen_job(
     _raise_project_context_required("freezone_gen")
 
 
-async def _load_freezone_beat_context(
-    *,
-    ctx: ProjectContext | None,
-    username: str,
-    project: str,
-    episode: int,
-    beat: int,
-) -> dict:
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx is not None
-        else make_sqlite_store(username, project)
-    )
-    beats = await store.get_beats_as_dicts(int(episode))
-    for row in beats:
-        if int(row.get("beat_number") or 0) == int(beat):
-            return row
-    raise HTTPException(404, f"beat not found: ep={episode} beat={beat}")
-
-
-def _scene_ref_label(beat: dict) -> str:
-    scene_ref = beat.get("scene_ref")
-    if isinstance(scene_ref, dict):
-        return str(scene_ref.get("name") or scene_ref.get("scene_name") or "").strip()
-    if scene_ref:
-        return str(scene_ref).strip()
-    return ""
-
-
-async def _collect_mainline_typed_reference_urls(
-    *,
-    ctx: ProjectContext,
-    username: str,
-    project_name: str,
-    project_dir: Path,
-    beat: dict,
-    include_identities: bool = True,
-    include_props: bool = True,
-    include_scene_master: bool = False,
-    include_scene_reverse: bool = False,
-) -> list[str]:
-    """Auto-inject mainline-authoritative reference images for typed actions.
-
-    Design contract: mainline canvas projection = DB live mirror. Whatever
-    references this beat declares (detected_identities / detected_props /
-    scene_ref) should be passed to the LLM as visual references, not just
-    mentioned in the prompt text. Source of truth is the DB; this helper
-    derives URLs from canonical asset paths so the LLM "sees" the same set
-    of refs the canvas projects visually (identity nodes / prop nodes /
-    scene nodes connected to the mainline skill node).
-
-    Without this, prior behavior was:
-      - prompt text included "角色身份: A, B" but no PNG was uploaded,
-      - LLM had no visual anchor for identity / prop -> identity drift,
-      - users found this surprising ("我标了 detected_identities 为什么没用").
-    """
-    from novelvideo.freezone.presets import _identity_character, _identity_name
-
-    refs: list[str] = []
-
-    store = await make_sqlite_store_for_context(ctx)
-
-    if include_identities:
-        known_character_names: list[str] = []
-        character_age_by_name: dict[str, str] = {}
-        identity_age_by_id: dict[str, str] = {}
-        try:
-            characters = await store.list_characters()  # type: ignore[attr-defined]
-            for c in characters or []:
-                name = getattr(c, "name", None) or (
-                    c.get("name") if isinstance(c, dict) else None
-                )
-                if not name:
-                    continue
-                name = str(name)
-                known_character_names.append(name)
-                # 记录 character 默认 age_group + 每个 identity 自己的 age_group,
-                # 用于判定 age variant(identity.age_group ≠ character.age_group 即变体)。
-                char_age = str(
-                    getattr(c, "age_group", "")
-                    or (c.get("age_group") if isinstance(c, dict) else "")
-                    or ""
-                ).strip()
-                if char_age:
-                    character_age_by_name[name] = char_age
-                identities_iter = (
-                    getattr(c, "identities", None)
-                    or (c.get("identities") if isinstance(c, dict) else None)
-                    or []
-                )
-                for ident in identities_iter:
-                    ident_id = str(
-                        getattr(ident, "identity_id", "")
-                        or (ident.get("identity_id") if isinstance(ident, dict) else "")
-                        or ""
-                    ).strip()
-                    ident_age = str(
-                        getattr(ident, "age_group", "")
-                        or (ident.get("age_group") if isinstance(ident, dict) else "")
-                        or ""
-                    ).strip()
-                    if ident_id and ident_age:
-                        identity_age_by_id[ident_id] = ident_age
-        except Exception:
-            pass
-
-        for identity_id in beat.get("detected_identities") or []:
-            identity_id = str(identity_id or "").strip()
-            if not identity_id:
-                continue
-            character = _identity_character(identity_id, known_character_names)
-            identity_name = _identity_name(identity_id, character)
-            path = canonical_identity_path(project_dir, character, identity_name)
-            if not path.exists() or not path.is_file():
-                # Age variant identity (identity.age_group ≠ character.age_group)
-                # 缺自己的 canonical 时,**不** fallback 到主 character portrait —
-                # 主 portrait 通常是 youth 形态,中年/老年变体拿它当 reference 会
-                # 触发 identity drift (LLM 看到 youth 脸 → 产出 youth-like)。
-                # 跟 presets.py:4229 age-variant fallback 规则保持一致。
-                identity_age = identity_age_by_id.get(identity_id, "")
-                char_age = character_age_by_name.get(character, "")
-                is_age_variant = bool(identity_age and identity_age != char_age)
-                if is_age_variant:
-                    continue  # 这次 inject 跳过这个 identity ref;LLM 靠 prompt 文字解析
-                # fallback to character portrait so LLM at least has a face
-                path = canonical_portrait_path(project_dir, character)
-            if path.exists() and path.is_file():
-                try:
-                    rel = path.relative_to(project_dir).as_posix()
-                except ValueError:
-                    continue
-                url = make_static_url_for_context(ctx, rel, local_path=path)
-                if url:
-                    refs.append(url)
-
-    if include_props:
-        for prop_id in beat.get("detected_props") or []:
-            prop_id = str(prop_id or "").strip()
-            if not prop_id:
-                continue
-            path = canonical_prop_reference_path(project_dir, prop_id)
-            if path.exists() and path.is_file():
-                try:
-                    rel = path.relative_to(project_dir).as_posix()
-                except ValueError:
-                    continue
-                url = make_static_url_for_context(ctx, rel, local_path=path)
-                if url:
-                    refs.append(url)
-
-    if include_scene_master or include_scene_reverse:
-        scene_name = ""
-        scene_ref = beat.get("scene_ref")
-        if isinstance(scene_ref, dict):
-            scene_name = str(
-                scene_ref.get("scene_id")
-                or scene_ref.get("name")
-                or scene_ref.get("scene_name")
-                or ""
-            ).strip()
-        elif scene_ref:
-            scene_name = str(scene_ref).strip()
-        if scene_name:
-            scene_paths: list[Path] = []
-            if include_scene_master:
-                scene_paths.append(canonical_scene_master_path(project_dir, scene_name))
-            if include_scene_reverse:
-                scene_paths.append(
-                    canonical_scene_reverse_master_path(project_dir, scene_name)
-                )
-            for p in scene_paths:
-                if p.exists() and p.is_file():
-                    try:
-                        rel = p.relative_to(project_dir).as_posix()
-                    except ValueError:
-                        continue
-                    url = make_static_url_for_context(ctx, rel, local_path=p)
-                    if url:
-                        refs.append(url)
-
-    return refs
-
-
 def _skill_beat_context_as_prompt_beat(input_item: ResolvedSkillInput | None) -> dict:
     beat_context = (input_item.beat_context if input_item else None) or {}
     scene_id = (
@@ -1861,79 +1665,56 @@ async def _mainline_single_beat_config(
     )
     from novelvideo.project_config import load_project_config
 
-    store = await make_sqlite_store_for_context(ctx)
-    beats = await store.get_beats_as_dicts(int(episode))
-    if not beats:
-        raise HTTPException(404, f"No beats found for episode {episode}")
-    selected_beat = _beat_by_number(beats, int(beat))
-    project_config = load_project_config(username, project_name)
-    episode_obj = _episode_from_store_or_none(store, int(episode))
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
-    sketch_colors = (
-        store.get_sketch_colors(int(episode)) or {}
-        if hasattr(store, "get_sketch_colors")
-        else {}
-    )
-    if is_sketch:
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+        beats = await store.get_beats_as_dicts(int(episode))
+        if not beats:
+            raise HTTPException(404, f"No beats found for episode {episode}")
+        selected_beat = _beat_by_number(beats, int(beat))
+        project_config = load_project_config(username, project_name)
+        episode_obj = _episode_from_store_or_none(store, int(episode))
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        sketch_colors = (
+            store.get_sketch_colors(int(episode)) or {}
+            if hasattr(store, "get_sketch_colors")
+            else {}
+        )
         character_map = (
             await _build_character_map(
                 store,
-                beats,
+                beats if is_sketch else [selected_beat],
                 username,
                 project_name,
                 episode_num=int(episode),
-                use_detected_identities=False,
+                use_detected_identities=not is_sketch,
             )
             if hasattr(store, "get_all_characters")
             else {}
         )
-        image_selection = _resolve_sketch_image_selection(project_config, None)
-        return {
-            "beats": beats,
-            "character_map": character_map,
-            "style": project_config.get("visual_style", "chinese_period_drama"),
-            "ethnicity": project_config.get("ethnicity", "Chinese"),
-            "model": None,
-            "image_generation_selection": image_selection,
-            "sketch_colors": sketch_colors,
-            "prop_menu": prop_menu,
-            "direct_sketch_beats": True,
-            "beat_numbers": [int(beat)],
-            "mode_key": mode_key,
-            "aspect_ratio": aspect_ratio,
-        }
-
-    character_map = (
-        await _build_character_map(
-            store,
-            [selected_beat],
-            username,
-            project_name,
-            episode_num=int(episode),
-            use_detected_identities=True,
-        )
-        if hasattr(store, "get_all_characters")
-        else {}
-    )
-    image_selection = _resolve_render_image_selection(project_config, None)
-    return {
+    config = {
         "beats": beats,
         "character_map": character_map,
         "style": project_config.get("visual_style", "chinese_period_drama"),
         "ethnicity": project_config.get("ethnicity", "Chinese"),
         "model": None,
-        "image_generation_selection": image_selection,
-        "selected_beat_numbers": [int(beat)],
         "sketch_colors": sketch_colors,
         "prop_menu": prop_menu,
-        "sketch_aspect_padding": _resolve_render_bool_setting(
-            project_config,
-            "sketch_aspect_padding",
-            None,
-            True,
-        ),
         "mode_key": mode_key,
         "aspect_ratio": aspect_ratio,
+    }
+    if is_sketch:
+        return {
+            **config,
+            "image_generation_selection": _resolve_sketch_image_selection(project_config, None),
+            "direct_sketch_beats": True,
+            "beat_numbers": [int(beat)],
+        }
+    return {
+        **config,
+        "image_generation_selection": _resolve_render_image_selection(project_config, None),
+        "selected_beat_numbers": [int(beat)],
+        "sketch_aspect_padding": _resolve_render_bool_setting(
+            project_config, "sketch_aspect_padding", None, True
+        ),
     }
 
 
@@ -1950,33 +1731,6 @@ def _installed_task_projector():
     if isinstance(projector, NoOpTaskProjection):
         return None
     return projector
-
-
-async def _build_task_projection(
-    projector,
-    *,
-    store,
-    username: str,
-    project_name: str,
-    episode: int,
-    task_type: str,
-    extra_config: Mapping[str, Any] | None = None,
-) -> dict | None:
-    """Resolve one task's project-state inputs into a frozen fragment.
-
-    ``extra_config`` carries the request-shaped inputs a task type needs in
-    order to know *which* rows to read -- the caller's own request body, not
-    project state.  Every mount point goes through this one function so the
-    invocation shape stays in a single place.
-    """
-    config: dict[str, Any] = {
-        "username": username,
-        "project_name": project_name,
-        "episode": int(episode),
-    }
-    if extra_config:
-        config.update(extra_config)
-    return await projector.build(store, config, task_type=task_type)
 
 
 async def _task_projection_payload(
@@ -2006,18 +1760,20 @@ async def _task_projection_payload(
     # canvas tasks intentionally have no database dependency.
     from novelvideo.task_backend.projection import PROJECTION_REQUIREMENTS
 
-    store = None
-    if PROJECTION_REQUIREMENTS.get(task_type) != frozenset():
-        store = await make_sqlite_store_for_context(ctx)
-    projection = await _build_task_projection(
-        projector,
-        store=store,
-        username=username,
-        project_name=project_name,
-        episode=episode,
-        task_type=task_type,
-        extra_config=extra_config,
+    config: dict[str, Any] = {
+        "username": username,
+        "project_name": project_name,
+        "episode": int(episode),
+    }
+    if extra_config:
+        config.update(extra_config)
+    scope = (
+        nullcontext(None)
+        if PROJECTION_REQUIREMENTS.get(task_type) == frozenset()
+        else owned_store_scope(make_sqlite_store_for_context(ctx))
     )
+    async with scope as store:
+        projection = await projector.build(store, config, task_type=task_type)
     if projection is None:
         return {}
     return {"projection": projection}
@@ -2592,60 +2348,6 @@ async def _start_or_enqueue_standalone_frame_from_context_job(
         )
 
     _raise_project_context_required(task_type)
-
-
-async def _start_or_enqueue_mainline_direct_sketch_task(
-    *,
-    ctx: ProjectContext,
-    username: str,
-    project_name: str,
-    project_dir: Path,
-    episode: int,
-    beat: int,
-    canvas_id: str | None = None,
-    node_id: str | None = None,
-    task_display: dict[str, str] | None = None,
-) -> dict:
-    from novelvideo.api.routes.generation import _director_control_scope
-
-    task_type = "sketch_generation"
-    scope = _director_control_scope(int(episode), int(beat))
-    queued = await get_task_backend().enqueue_project_task(
-        ctx,
-        product_surface="freezone",
-        task_type=task_type,
-        queue_kind="default",
-        episode=int(episode),
-        beat_num=int(beat),
-        scope=scope,
-        payload={
-            "task_kind": "director_control_to_sketch",
-            "episode": int(episode),
-            "beat_num": int(beat),
-            "output_dir": str(project_dir),
-            "state_dir": str(ctx.state_dir),
-            "canvas_id": canvas_id or "",
-            "node_id": node_id or "",
-            "billing": {"feature_key": "mainline.director_control_to_sketch"},
-            "task_family": "mainline_skill",
-            "task_label": "导演合成图转草图",
-            "display_name": f"导演合成图转草图 · EP{episode} / Beat {beat}",
-            "source_label": "导演合成图",
-            "target_label": "当前草图",
-            **(task_display or {}),
-        },
-    )
-    return _project_job_response(
-        task_type=task_type,
-        ctx=ctx,
-        job_id=scope,
-        backend=queued.backend,
-        queue=queued.queue,
-        task_id=queued.task_state.task_id,
-        episode=int(episode),
-        beat_num=int(beat),
-        scope=scope,
-    )
 
 
 async def _start_or_enqueue_mainline_director_control_sketch_job(
@@ -3329,46 +3031,35 @@ async def _enqueue_or_start_freezone_video_analysis(
     _raise_project_context_required(task_type)
 
 
-async def _enqueue_or_start_freezone_media_job(
+async def _enqueue_freezone_media_job(
     *,
-    ctx: ProjectContext | None,
-    username: str,
-    project: str,
+    ctx: ProjectContext,
     project_dir: Path,
     task_type: Literal[
         "freezone_video_erase",
         "freezone_audio_separate",
         "freezone_video_compose",
-        "freezone_audio_eleven_music",
     ],
     job_id: str,
     payload: dict,
     queue_kind: str = "ffmpeg",
 ) -> dict:
-    if ctx is not None:
-        queued = await get_task_backend().enqueue_project_task(
-            ctx,
-            product_surface="freezone",
-            task_type=task_type,
-            queue_kind=queue_kind,
-            episode=0,
-            scope=job_id,
-            payload={"job_id": job_id, "project_dir": str(project_dir), **payload},
-        )
-        return _project_job_response(
-            task_type=task_type,
-            ctx=ctx,
-            job_id=job_id,
-            backend=queued.backend,
-            queue=queued.queue,
-            task_id=queued.task_state.task_id,
-        )
-
-    return _accepted_job_response(
+    queued = await get_task_backend().enqueue_project_task(
+        ctx,
+        product_surface="freezone",
         task_type=task_type,
-        username=username,
-        project=project,
+        queue_kind=queue_kind,
+        episode=0,
+        scope=job_id,
+        payload={"job_id": job_id, "project_dir": str(project_dir), **payload},
+    )
+    return _project_job_response(
+        task_type=task_type,
+        ctx=ctx,
         job_id=job_id,
+        backend=queued.backend,
+        queue=queued.queue,
+        task_id=queued.task_state.task_id,
     )
 
 
@@ -4330,15 +4021,6 @@ def _required_image_url(input_item: ResolvedSkillInput, role: str) -> str:
     return image_url
 
 
-def _input_image_urls(
-    grouped: dict[str, list[ResolvedSkillInput]], role: str
-) -> list[str]:
-    urls: list[str] = []
-    for input_item in grouped.get(role) or []:
-        urls.append(_required_image_url(input_item, role))
-    return urls
-
-
 def _episode_and_beat_from_input(
     input_item: ResolvedSkillInput | None,
 ) -> tuple[int, int]:
@@ -4764,8 +4446,7 @@ async def _run_set_selected_background_skill(
             int(beat or 0),
             source_path,
         )
-        store = await make_sqlite_store_for_context(ctx)
-        try:
+        async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
             beats = await store.get_beats_as_dicts(int(episode))
             target = next(
                 (
@@ -4796,10 +4477,6 @@ async def _run_set_selected_background_skill(
                 scene_ref=scene_ref,
             )
             committed = True
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
         rel = selected_path.relative_to(project_dir).as_posix()
         image_url = make_static_url_for_context(ctx, rel, local_path=selected_path)
     else:
@@ -6667,13 +6344,7 @@ async def freezone_sketch_from_context(
     ctx, username, project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
-    beat = await _load_freezone_beat_context(
-        ctx=ctx,
-        username=username,
-        project=project_name,
-        episode=body.episode,
-        beat=body.beat,
-    )
+    beat = await _beat_for_capture(ctx, body.episode, body.beat)
     source_url = (body.source_url or "").strip()
     source_label = {
         "beat": "Beat 上下文",
@@ -6749,13 +6420,7 @@ async def freezone_frame_from_context(
     ctx, username, project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
-    beat = await _load_freezone_beat_context(
-        ctx=ctx,
-        username=username,
-        project=project_name,
-        episode=body.episode,
-        beat=body.beat,
-    )
+    beat = await _beat_for_capture(ctx, body.episode, body.beat)
     return await _start_or_enqueue_mainline_frame_from_context_job(
         ctx=ctx,
         username=username,
@@ -7498,16 +7163,6 @@ async def freezone_image_style_templates(
     }
 
 
-def _freezone_not_implemented(endpoint: str) -> None:
-    raise HTTPException(
-        status_code=501,
-        detail=(
-            f"{endpoint} is reserved in the API surface but not implemented yet. "
-            "Keep using the existing image routes or frontend-local tools for now."
-        ),
-    )
-
-
 @router.post(
     "/projects/{project}/freezone/image-to-3gs",
     response_model=FreezoneStageAssetAcceptedResponse,
@@ -7985,283 +7640,6 @@ def _text_generate_output_path(project_dir: Path, job_id: str) -> Path:
     return outputs_dir(project_dir, "freezone_text_generate") / f"{job_id}.json"
 
 
-def _freezone_history_preview(text: str, limit: int = 240) -> str:
-    compact = " ".join(str(text or "").split())
-    if len(compact) <= limit:
-        return compact
-    return compact[: limit - 3] + "..."
-
-
-def _record_freezone_node_history(
-    *,
-    ctx: ProjectContext | None = None,
-    project_dir: Path,
-    canvas_id: str | None,
-    node_id: str | None,
-    task_type: str,
-    username: str,
-    project: str,
-    job_id: str,
-    status: str,
-    media_type: str,
-    result: dict | None = None,
-    error: str | None = None,
-    prompt: str | None = None,
-    **extra,
-) -> dict | None:
-    if not node_id:
-        return None
-    try:
-        task_key = (
-            project_task_state_key(task_type, ctx.project_id, 0, scope=job_id)
-            if ctx is not None
-            else task_state_key(task_type, username, project, episode=0, scope=job_id)
-        )
-        return append_generation_history(
-            project_dir=project_dir,
-            canvas_id=canvas_id or "default",
-            node_id=node_id,
-            record=build_node_history_record(
-                task_type=task_type,
-                job_id=job_id,
-                task_key=task_key,
-                status=status,
-                media_type=media_type,
-                result=result,
-                error=error,
-                prompt=prompt,
-                extra=extra,
-            ),
-        )
-    except Exception as exc:
-        logger.warning("failed to record freezone node history: %s", exc)
-        return None
-
-
-def _start_freezone_text_translate_task(
-    *,
-    username: str,
-    project: str,
-    project_dir: Path,
-    job_id: str,
-    text: str,
-    node_type: Literal["generic", "image", "video", "audio", "text"],
-    canvas_id: str | None = None,
-    node_id: str | None = None,
-) -> None:
-    task_type = "freezone_text_translate"
-    task_manager = get_task_manager()
-    metadata = {
-        "job_id": job_id,
-        "canvas_id": canvas_id or "",
-        "node_id": node_id or "",
-        "node_type": node_type,
-    }
-    task_manager.create_task(
-        task_type,
-        username,
-        project,
-        episode=0,
-        scope=job_id,
-        status="starting",
-        metadata=metadata,
-    )
-
-    async def _runner() -> None:
-        logs = ["开始翻译文本"]
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.1,
-                current_task="translating_text",
-                logs=logs,
-            )
-            translated_text, source_language, target_language = (
-                await translate_freezone_text(
-                    text=text,
-                    node_type=node_type,
-                )
-            )
-            payload = {
-                "translated_text": translated_text,
-                "source_language": source_language,
-                "target_language": target_language,
-                "node_type": node_type,
-            }
-            out = _text_translate_output_path(project_dir, job_id)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            history_record = _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="completed",
-                media_type="text",
-                node_type=node_type,
-                input_preview=_freezone_history_preview(text),
-                prompt=text,
-                result={"output_format": "json", **payload},
-            )
-            result = {"output_format": "json"}
-            if history_record:
-                result["generation_history_record"] = history_record
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result=result,
-                current_task="completed",
-                logs=["文本翻译完成"],
-                metadata=metadata,
-            )
-        except Exception as exc:
-            _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="failed",
-                media_type="text",
-                node_type=node_type,
-                input_preview=_freezone_history_preview(text),
-                prompt=text,
-                error=str(exc),
-            )
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-                metadata=metadata,
-            )
-
-    asyncio.create_task(_runner())
-
-
-def _start_freezone_text_generate_task(
-    *,
-    username: str,
-    project: str,
-    project_dir: Path,
-    job_id: str,
-    prompt: str,
-    canvas_id: str | None = None,
-    node_id: str | None = None,
-) -> None:
-    task_type = "freezone_text_generate"
-    task_manager = get_task_manager()
-    metadata = {
-        "job_id": job_id,
-        "canvas_id": canvas_id or "",
-        "node_id": node_id or "",
-    }
-    task_manager.create_task(
-        task_type,
-        username,
-        project,
-        episode=0,
-        scope=job_id,
-        status="starting",
-        metadata=metadata,
-    )
-
-    async def _runner() -> None:
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.1,
-                current_task="generating_text",
-                logs=["开始生成文本"],
-            )
-            model, generated_text = await generate_freezone_text(prompt=prompt)
-            payload = {"generated_text": generated_text, "model": model}
-            out = _text_generate_output_path(project_dir, job_id)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-            history_record = _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="completed",
-                media_type="text",
-                input_preview=_freezone_history_preview(prompt),
-                prompt=prompt,
-                model=model,
-                result={"output_format": "json", **payload},
-            )
-            result = {"output_format": "json", **payload}
-            if history_record:
-                result["generation_history_record"] = history_record
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result=result,
-                current_task="completed",
-                logs=["文本生成完成"],
-                metadata=metadata,
-            )
-        except Exception as exc:
-            _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="failed",
-                media_type="text",
-                input_preview=_freezone_history_preview(prompt),
-                prompt=prompt,
-                error=str(exc),
-            )
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-                metadata=metadata,
-            )
-
-    asyncio.create_task(_runner())
-
-
 @router.post(
     "/projects/{project}/freezone/text/generate",
     response_model=FreezoneJobAcceptedResponse,
@@ -8273,7 +7651,7 @@ async def freezone_text_generate(
     user: dict = Depends(get_api_user),
 ):
     """文本节点：根据用户要求生成可继续编辑的自由文本。"""
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
     prompt = body.prompt.strip()
@@ -8288,45 +7666,28 @@ async def freezone_text_generate(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_text_generate",
-                job_id=job_id,
-                payload={
-                    "prompt": prompt,
-                    "canvas_id": body.canvas_id or "",
-                    "node_id": body.node_id or "",
-                    "billing": {
-                        "operation": "text_generate",
-                        "quantity_source": "trusted_runner_result",
-                        "billable_chars": legacy_billable_chars,
-                        "result_billing_version": 2,
-                    },
-                },
-            )
-        _start_freezone_text_generate_task(
-            username=username,
-            project=project_name,
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_text_generate",
             job_id=job_id,
-            prompt=prompt,
-            canvas_id=body.canvas_id or None,
-            node_id=body.node_id or None,
+            payload={
+                "prompt": prompt,
+                "canvas_id": body.canvas_id or "",
+                "node_id": body.node_id or "",
+                "billing": {
+                    "operation": "text_generate",
+                    "quantity_source": "trusted_runner_result",
+                    "billable_chars": legacy_billable_chars,
+                    "result_billing_version": 2,
+                },
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error("failed to start text generation task", exc)
         raise HTTPException(
             503, f"failed to start text generation task: {exc}"
         ) from exc
-
-    return _accepted_job_response(
-        task_type="freezone_text_generate",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 @router.post(
@@ -8340,7 +7701,7 @@ async def freezone_text_translate(
     user: dict = Depends(get_api_user),
 ):
     """文本工具：中英文互译，供各类节点编写提示词时直接调用。"""
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
 
@@ -8349,42 +7710,24 @@ async def freezone_text_translate(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_text_translate",
-                job_id=job_id,
-                payload={
-                    "text": body.text,
-                    "node_type": body.node_type,
-                    "canvas_id": body.canvas_id or "",
-                    "node_id": body.node_id or "",
-                    "billing": {
-                        "billable_chars": count_billable_text_chars(body.text),
-                    },
-                },
-            )
-        _start_freezone_text_translate_task(
-            username=username,
-            project=project_name,
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_text_translate",
             job_id=job_id,
-            text=body.text,
-            node_type=body.node_type,
-            canvas_id=body.canvas_id or None,
-            node_id=body.node_id or None,
+            payload={
+                "text": body.text,
+                "node_type": body.node_type,
+                "canvas_id": body.canvas_id or "",
+                "node_id": body.node_id or "",
+                "billing": {
+                    "billable_chars": count_billable_text_chars(body.text),
+                },
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error("failed to start text translate task", exc)
         raise HTTPException(503, f"failed to start text translate task: {exc}") from exc
-
-    return _accepted_job_response(
-        task_type="freezone_text_translate",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 def _read_freezone_text_file(path: Path) -> str:
@@ -8507,347 +7850,6 @@ def _copy_image_matching_existing_target(source_path: Path, target: Path) -> dic
             "target_size": list(target_size),
             "fitted_size": list(fitted.size),
         }
-
-
-def _start_freezone_video_erase_task(
-    *,
-    username: str,
-    project: str,
-    project_dir: Path,
-    job_id: str,
-    source_path: Path,
-    body: FreezoneVideoEraseRequest,
-) -> None:
-    task_type = "freezone_video_erase"
-    task_manager = get_task_manager()
-    task_manager.create_task(
-        task_type, username, project, episode=0, scope=job_id, status="starting"
-    )
-
-    async def _runner() -> None:
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.05,
-                current_task="analyzing_video",
-                logs=["开始视频擦除处理"],
-            )
-            from novelvideo.freezone.jobs import run_freezone_video_erase
-
-            output_path, meta = await run_freezone_video_erase(
-                project_dir=project_dir,
-                job_id=job_id,
-                source_path=str(source_path),
-                mode=body.mode,
-                box_x=body.box_x,
-                box_y=body.box_y,
-                box_width=body.box_width,
-                box_height=body.box_height,
-            )
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result={
-                    "output_format": "mp4",
-                    "output_path": str(output_path),
-                    "meta": meta,
-                },
-                current_task="completed",
-                logs=["视频擦除完成"],
-            )
-        except Exception as exc:
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-            )
-
-    asyncio.create_task(_runner())
-
-
-def _start_freezone_video_upscale_task(
-    *,
-    username: str,
-    project: str,
-    project_id: str,
-    project_dir: Path,
-    job_id: str,
-    source_path: Path,
-    body: FreezoneVideoUpscaleRequest,
-    processing_models: dict[str, Any],
-) -> None:
-    task_type = "freezone_video_upscale"
-    task_manager = get_task_manager()
-    task_manager.create_task(
-        task_type,
-        username,
-        project,
-        episode=0,
-        scope=job_id,
-        status="starting",
-    )
-
-    async def _runner() -> None:
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.05,
-                current_task="upscaling_video",
-                logs=["开始视频高清处理"],
-            )
-            from novelvideo.freezone.jobs import run_freezone_video_upscale
-
-            output_path, meta = await run_freezone_video_upscale(
-                project_dir=project_dir,
-                job_id=job_id,
-                source_path=str(source_path),
-                resolution=body.resolution,
-                target_fps=body.target_fps,
-                smart_interpolation=body.smart_interpolation,
-                slowdown=body.slowdown,
-                scene=body.scene,
-                face_enhance=body.face_enhance,
-                **processing_models,
-            )
-            rel = output_path.relative_to(project_dir).as_posix()
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result={
-                    "output_format": "mp4",
-                    "output_url": project_static_url(
-                        project_id, rel, local_path=output_path
-                    ),
-                    "meta": meta,
-                },
-                current_task="completed",
-                logs=["视频高清处理完成"],
-            )
-        except Exception as exc:
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-            )
-
-    asyncio.create_task(_runner())
-
-
-def _start_freezone_audio_separate_task(
-    *,
-    username: str,
-    project: str,
-    project_dir: Path,
-    job_id: str,
-    source_path: Path,
-    target_episode: int | None = None,
-    target_beat: int | None = None,
-) -> None:
-    task_type = "freezone_audio_separate"
-    task_manager = get_task_manager()
-    task_manager.create_task(
-        task_type, username, project, episode=0, scope=job_id, status="starting"
-    )
-
-    async def _runner() -> None:
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.05,
-                current_task="separating_audio_video",
-                logs=["开始音视频分离"],
-            )
-            from novelvideo.freezone.jobs import run_freezone_audio_separate
-
-            outputs = await run_freezone_audio_separate(
-                project_dir=project_dir,
-                job_id=job_id,
-                source_path=str(source_path),
-            )
-            result = {"job_id": job_id}
-            if target_episode and target_beat and outputs.get("audio_path"):
-                result["pushable"] = True
-                result["slot_target"] = {
-                    "kind": "beat_audio",
-                    "episode": int(target_episode),
-                    "beat": int(target_beat),
-                }
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result=result,
-                current_task="completed",
-                logs=["音视频分离完成"],
-            )
-        except Exception as exc:
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-            )
-
-    asyncio.create_task(_runner())
-
-
-def _start_freezone_audio_speech_task(
-    *,
-    username: str,
-    clone_model: str | None = None,
-    project: str,
-    account_voice_username: str | None,
-    project_id: str,
-    project_dir: Path,
-    job_id: str,
-    body: FreezoneAudioSpeechRequest,
-) -> None:
-    task_type = "freezone_audio_speech"
-    task_manager = get_task_manager()
-    task_manager.create_task(
-        task_type, username, project, episode=0, scope=job_id, status="starting"
-    )
-
-    async def _runner() -> None:
-        store = None
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.05,
-                current_task="preparing_audio_speech",
-                logs=["开始文本生成语音"],
-            )
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.2,
-                current_task="calling_tts_provider",
-                logs=["正在调用 TTS 服务"],
-            )
-            voice_ref_payload = body.voice_ref.model_dump() if body.voice_ref else None
-            store = await make_sqlite_store(username, project)
-            # 同进程执行也走同一条投射路径，好让两个入口读到的项目态形状一致。
-            projector = _installed_task_projector()
-            projection = None
-            if projector is not None:
-                built = await _build_task_projection(
-                    projector,
-                    store=store,
-                    username=username,
-                    project_name=project,
-                    episode=int(body.target_episode or 0),
-                    task_type=task_type,
-                    extra_config={"voice_ref": voice_ref_payload},
-                )
-                if built is not None:
-                    from novelvideo.task_backend.projection import read_projection
-
-                    projection = read_projection({"projection": built})
-            result = await generate_freezone_audio_speech(
-                store=store,
-                username=username,
-                project=project,
-                account_voice_username=account_voice_username,
-                project_dir=project_dir,
-                job_id=job_id,
-                text=body.text,
-                emotion_prompt=body.emotion_prompt,
-                clone_model=clone_model,
-                voice_ref=voice_ref_payload,
-                speech_mode=body.speech_mode,
-                preset_model=body.preset_model,
-                preset_voice=body.preset_voice,
-                projection=projection,
-            )
-            rel = result.audio_path.relative_to(project_dir).as_posix()
-            audio_url = project_static_url(
-                project_id, rel, local_path=result.audio_path
-            )
-            result_payload = {
-                "url": audio_url,
-                "audio_url": audio_url,
-                "audio_size": result.audio_path.stat().st_size,
-                "duration_ms": result.duration_ms,
-                "mime_type": result.mime_type,
-                "model": result.model,
-                "voice_source": result.voice_source,
-                "voice_sha256": result.voice_sha256,
-            }
-            if body.target_episode and body.target_beat:
-                result_payload["pushable"] = True
-                result_payload["slot_target"] = {
-                    "kind": "beat_audio",
-                    "episode": int(body.target_episode),
-                    "beat": int(body.target_beat),
-                }
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result=result_payload,
-                current_task="completed",
-                logs=["文本生成语音完成"],
-            )
-        except Exception as exc:
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-            )
-        finally:
-            close = getattr(store, "close", None) if store is not None else None
-            if close:
-                await close()
-
-    asyncio.create_task(_runner())
 
 
 FREEZONE_AUDIO_AGE_GROUP_LABELS = {
@@ -9070,17 +8072,10 @@ async def freezone_audio_references(
         await asyncio.to_thread(list_user_audio_voices, requester_username),
     )
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx is not None
-        else await make_sqlite_store(username, project_name)
-    )
-    try:
+    async with owned_store_scope(
+        make_sqlite_store_for_context(ctx, load_graph_state=False)
+    ) as store:
         characters = list(await store.list_characters())
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
     narrator = await asyncio.to_thread(
         _freezone_audio_ref_payload,
@@ -9153,11 +8148,7 @@ async def create_freezone_audio_voice(
     ctx, username, _project_name, _project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
-    username = (
-        ctx.requester_username
-        if ctx is not None and ctx.requester_username
-        else username
-    )
+    username = ctx.requester_username or username
     content = await file.read()
     try:
         voice = await asyncio.to_thread(
@@ -9189,11 +8180,7 @@ async def delete_freezone_audio_voice(
     ctx, username, _project_name, _project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
-    username = (
-        ctx.requester_username
-        if ctx is not None and ctx.requester_username
-        else username
-    )
+    username = ctx.requester_username or username
     try:
         deleted = await asyncio.to_thread(delete_user_audio_voice, username, voice_id)
     except (OSError, ValueError) as exc:
@@ -9294,11 +8281,7 @@ async def get_freezone_audio_voice_media(
     ctx, username, _project_name, _project_dir, _output_dir = (
         await _resolve_freezone_project(project, user, required_role="viewer")
     )
-    username = (
-        ctx.requester_username
-        if ctx is not None and ctx.requester_username
-        else username
-    )
+    username = ctx.requester_username or username
     try:
         resolved = await asyncio.to_thread(resolve_user_audio_voice, username, voice_id)
     except OSError as exc:
@@ -9333,136 +8316,6 @@ def _resolve_story_script_character_refs(
     return refs, image_paths
 
 
-def _start_freezone_story_script_task(
-    *,
-    username: str,
-    project: str,
-    project_dir: Path,
-    job_id: str,
-    source_text: str,
-    prompt: str,
-    model: str,
-    canvas_id: str | None = None,
-    node_id: str | None = None,
-    character_refs: list[dict] | None = None,
-    character_image_paths: list[str] | None = None,
-) -> None:
-    task_type = "freezone_story_script"
-    task_manager = get_task_manager()
-    metadata = {
-        "job_id": job_id,
-        "canvas_id": canvas_id or "",
-        "node_id": node_id or "",
-        "model": model,
-    }
-    task_manager.create_task(
-        task_type,
-        username,
-        project,
-        episode=0,
-        scope=job_id,
-        status="starting",
-        metadata=metadata,
-    )
-
-    async def _runner() -> None:
-        logs = ["开始生成故事脚本"]
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.1,
-                current_task="generating_story_script",
-                logs=logs,
-            )
-            if character_image_paths:
-                # 有角色参考图就走视觉模型，让角色描述照着图写；
-                # 纯文本模式仍走原来的 story-script 文本别名。
-                data = await generate_freezone_story_script_with_vision(
-                    character_image_paths=character_image_paths,
-                    source_text=source_text,
-                    prompt=prompt,
-                    character_refs=character_refs,
-                )
-            else:
-                data = await generate_freezone_story_script(
-                    source_text=source_text,
-                    prompt=prompt,
-                    model=model,
-                    character_refs=character_refs,
-                )
-            bind_story_script_assets(data, character_refs=character_refs)
-            out = _story_script_output_path(project_dir, job_id)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(
-                json.dumps(data.model_dump(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            data_payload = data.model_dump()
-            history_record = _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="completed",
-                media_type="text",
-                model=model,
-                prompt=prompt,
-                source_text_preview=_freezone_history_preview(source_text),
-                row_count=len(data_payload.get("rows") or []),
-                result={"output_format": "json", **data_payload},
-            )
-            result = {"output_format": "json"}
-            if history_record:
-                result["generation_history_record"] = history_record
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result=result,
-                current_task="completed",
-                logs=["故事脚本生成完成"],
-                metadata=metadata,
-            )
-        except Exception as exc:
-            _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="failed",
-                media_type="text",
-                model=model,
-                prompt=prompt,
-                source_text_preview=_freezone_history_preview(source_text),
-                error=str(exc),
-            )
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-                metadata=metadata,
-            )
-
-    asyncio.create_task(_runner())
-
-
 @router.post(
     "/projects/{project}/freezone/text/story-script",
     response_model=FreezoneJobAcceptedResponse,
@@ -9474,7 +8327,7 @@ async def freezone_story_script_generate(
     user: dict = Depends(get_api_user),
 ):
     """文本工具：根据上传剧本内容生成结构化故事脚本表。"""
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
 
@@ -9510,168 +8363,35 @@ async def freezone_story_script_generate(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_story_script",
-                job_id=job_id,
-                payload={
-                    "source_text": source_text,
-                    "prompt": body.prompt,
-                    "model": body.model,
-                    "canvas_id": body.canvas_id or "",
-                    "node_id": body.node_id or "",
-                    "billing": {
-                        "billable_chars": count_billable_text_chars(
-                            f"{source_text}\n{body.prompt}"
-                        ),
-                    },
-                    "video_path": video_path.as_posix() if video_path else "",
-                    "duration_sec": body.duration_sec,
-                    "max_frames": body.max_frames,
-                    "scene_threshold": body.scene_threshold,
-                    "character_refs": character_refs,
-                    "character_image_paths": character_image_paths,
-                },
-            )
-        if video_path is not None:
-            # 抽帧要落盘并生成 /static 地址，没有 ProjectContext 就拼不出 URL。
-            # 与 analyze-video-story 等视频任务保持一致的前置要求。
-            _raise_project_context_required("freezone_story_script")
-        _start_freezone_story_script_task(
-            username=username,
-            project=project_name,
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_story_script",
             job_id=job_id,
-            source_text=source_text,
-            prompt=body.prompt,
-            model=body.model,
-            canvas_id=body.canvas_id or None,
-            node_id=body.node_id or None,
-            character_refs=character_refs,
-            character_image_paths=character_image_paths,
+            payload={
+                "source_text": source_text,
+                "prompt": body.prompt,
+                "model": body.model,
+                "canvas_id": body.canvas_id or "",
+                "node_id": body.node_id or "",
+                "billing": {
+                    "billable_chars": count_billable_text_chars(
+                        f"{source_text}\n{body.prompt}"
+                    ),
+                },
+                "video_path": video_path.as_posix() if video_path else "",
+                "duration_sec": body.duration_sec,
+                "max_frames": body.max_frames,
+                "scene_threshold": body.scene_threshold,
+                "character_refs": character_refs,
+                "character_image_paths": character_image_paths,
+            },
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except RuntimeError as exc:
         _handle_task_start_runtime_error("failed to start story script task", exc)
         raise HTTPException(503, f"failed to start story script task: {exc}") from exc
-
-    return _accepted_job_response(
-        task_type="freezone_story_script",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
-
-
-def _start_freezone_image_reverse_prompt_task(
-    *,
-    username: str,
-    project: str,
-    project_dir: Path,
-    job_id: str,
-    source_path: Path,
-    instruction: str = "",
-    canvas_id: str | None = None,
-    node_id: str | None = None,
-) -> None:
-    task_type = "freezone_image_reverse_prompt"
-    task_manager = get_task_manager()
-    metadata = {
-        "job_id": job_id,
-        "canvas_id": canvas_id or "",
-        "node_id": node_id or "",
-        "source_path": source_path.as_posix(),
-    }
-    task_manager.create_task(
-        task_type,
-        username,
-        project,
-        episode=0,
-        scope=job_id,
-        status="starting",
-        metadata=metadata,
-    )
-
-    async def _runner() -> None:
-        logs = ["开始反推图片提示词"]
-        try:
-            task_manager.update_progress(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                progress=0.1,
-                current_task="reverse_prompting_image",
-                logs=logs,
-            )
-            prompt = await reverse_prompt_from_image(
-                image_path=source_path,
-                instruction=instruction,
-            )
-            out = _image_reverse_prompt_output_path(project_dir, job_id)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(
-                json.dumps({"prompt": prompt}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            history_record = _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="completed",
-                media_type="text",
-                source_path=str(source_path),
-                result={"output_format": "json", "prompt": prompt},
-            )
-            result = {"output_format": "json"}
-            if history_record:
-                result["generation_history_record"] = history_record
-            task_manager.complete_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                result=result,
-                current_task="completed",
-                logs=["图片提示词反推完成"],
-                metadata=metadata,
-            )
-        except Exception as exc:
-            _record_freezone_node_history(
-                project_dir=project_dir,
-                canvas_id=canvas_id,
-                node_id=node_id,
-                task_type=task_type,
-                username=username,
-                project=project,
-                job_id=job_id,
-                status="failed",
-                media_type="text",
-                source_path=str(source_path),
-                error=str(exc),
-            )
-            task_manager.fail_task(
-                task_type,
-                username,
-                project,
-                episode=0,
-                scope=job_id,
-                error=str(exc),
-                current_task="failed",
-                logs=[f"错误: {exc}"],
-                metadata=metadata,
-            )
-
-    asyncio.create_task(_runner())
 
 
 # ============================================================
@@ -10677,7 +9397,7 @@ async def freezone_image_reverse_prompt(
         freezone_image_reverse_prompt_task_billing,
     )
 
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
     source_paths = _resolve_url_list(project_dir, [body.source_url])
@@ -10691,46 +9411,28 @@ async def freezone_image_reverse_prompt(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_image_reverse_prompt",
-                job_id=job_id,
-                payload={
-                    "source_path": source_path.as_posix(),
-                    "instruction": instruction,
-                    "canvas_id": body.canvas_id or "",
-                    "node_id": body.node_id or "",
-                    "billing": freezone_image_reverse_prompt_task_billing(
-                        {
-                            "operation": "image_reverse_prompt",
-                            "billable_chars": billable_chars,
-                            "pricing_quantity": billable_chars,
-                        }
-                    ),
-                },
-            )
-        _start_freezone_image_reverse_prompt_task(
-            username=username,
-            project=project_name,
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_image_reverse_prompt",
             job_id=job_id,
-            source_path=source_path,
-            instruction=instruction,
-            canvas_id=body.canvas_id or None,
-            node_id=body.node_id or None,
+            payload={
+                "source_path": source_path.as_posix(),
+                "instruction": instruction,
+                "canvas_id": body.canvas_id or "",
+                "node_id": body.node_id or "",
+                "billing": freezone_image_reverse_prompt_task_billing(
+                    {
+                        "operation": "image_reverse_prompt",
+                        "billable_chars": billable_chars,
+                        "pricing_quantity": billable_chars,
+                    }
+                ),
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error("reverse prompt failed", exc)
         raise HTTPException(500, f"reverse prompt failed: {exc}") from exc
-
-    return _accepted_job_response(
-        task_type="freezone_image_reverse_prompt",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 @router.post(
@@ -10975,7 +9677,10 @@ async def freezone_sync_asset_library_from_mainline(
     ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
-    store = await make_sqlite_store_for_context(ctx)
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+        characters = store.get_all_characters()
+        scenes = await store.list_scenes()
+        props = await store.list_props()
 
     def _static_url(abs_path: Path) -> str:
         if not abs_path.exists():
@@ -10989,7 +9694,7 @@ async def freezone_sync_asset_library_from_mainline(
     assets: list[dict[str, Any]] = []
 
     # 人物：肖像 → 图片；参考语音 → 音频
-    for character in store.get_all_characters():
+    for character in characters:
         name = getattr(character, "name", "") or ""
         if not name:
             continue
@@ -11022,7 +9727,6 @@ async def freezone_sync_asset_library_from_mainline(
                 )
 
     # 场景：master → 图片
-    scenes = await store.list_scenes()
     for scene in scenes:
         name = getattr(scene, "name", "") or ""
         if not name:
@@ -11040,7 +9744,6 @@ async def freezone_sync_asset_library_from_mainline(
             )
 
     # 道具：reference → 图片
-    props = await store.list_props()
     for prop in props:
         name = getattr(prop, "name", "") or ""
         if not name:
@@ -12077,7 +10780,7 @@ async def freezone_video_erase(
     - `smart_subtitle`：自动估计底部字幕区域后执行视频擦除
     - `box`：按前端传入的固定框执行区域擦除
     """
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
 
@@ -12099,30 +10802,19 @@ async def freezone_video_erase(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            return await _enqueue_or_start_freezone_media_job(
-                ctx=ctx,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                task_type="freezone_video_erase",
-                job_id=job_id,
-                payload={
-                    "source_path": source_path.as_posix(),
-                    "mode": body.mode,
-                    "box_x": body.box_x,
-                    "box_y": body.box_y,
-                    "box_width": body.box_width,
-                    "box_height": body.box_height,
-                },
-            )
-        _start_freezone_video_erase_task(
-            username=username,
-            project=project_name,
+        return await _enqueue_freezone_media_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_video_erase",
             job_id=job_id,
-            source_path=source_path,
-            body=body,
+            payload={
+                "source_path": source_path.as_posix(),
+                "mode": body.mode,
+                "box_x": body.box_x,
+                "box_y": body.box_y,
+                "box_width": body.box_width,
+                "box_height": body.box_height,
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error(
@@ -12131,13 +10823,6 @@ async def freezone_video_erase(
         raise HTTPException(
             503, f"failed to start freezone video erase task: {exc}"
         ) from exc
-
-    return _accepted_job_response(
-        task_type="freezone_video_erase",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 async def _prepare_video_upscale(
@@ -12290,7 +10975,7 @@ async def freezone_video_upscale(
     user: dict = Depends(get_api_user),
 ):
     """视频处理：目录驱动的视频超分、慢放与补帧流水线。"""
-    ctx, username, project_name, project_dir, _output_dir = await _resolve_freezone_project(
+    ctx, _username, _project_name, project_dir, _output_dir = await _resolve_freezone_project(
         project, user
     )
     history_context = {}
@@ -12310,45 +10995,34 @@ async def freezone_video_upscale(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            workflow_link = _verified_workflow_media_link(
-                ctx=ctx,
-                project_dir=project_dir,
-                canvas_id=body.canvas_id or None,
-                node_id=body.node_id or None,
-                operation_id=body.product_operation_id,
-                attempt_id=body.generation_attempt_id,
-            )
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_video_upscale",
-                job_id=job_id,
-                queue_kind="ffmpeg",
-                payload={
-                    "source_path": source_path.as_posix(),
-                    "resolution": body.resolution,
-                    "target_fps": body.target_fps,
-                    "smart_interpolation": body.smart_interpolation,
-                    "slowdown": body.slowdown,
-                    "scene": body.scene,
-                    "face_enhance": body.face_enhance,
-                    "source_meta": source_meta,
-                    "billing": billing,
-                    **processing_models,
-                    **history_context,
-                    **workflow_link,
-                },
-            )
-        _start_freezone_video_upscale_task(
-            username=username,
-            project=project_name,
-            project_id=ctx.project_id,
+        workflow_link = _verified_workflow_media_link(
+            ctx=ctx,
             project_dir=project_dir,
+            canvas_id=body.canvas_id or None,
+            node_id=body.node_id or None,
+            operation_id=body.product_operation_id,
+            attempt_id=body.generation_attempt_id,
+        )
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
+            project_dir=project_dir,
+            task_type="freezone_video_upscale",
             job_id=job_id,
-            source_path=source_path,
-            body=body,
-            processing_models=processing_models,
+            queue_kind="ffmpeg",
+            payload={
+                "source_path": source_path.as_posix(),
+                "resolution": body.resolution,
+                "target_fps": body.target_fps,
+                "smart_interpolation": body.smart_interpolation,
+                "slowdown": body.slowdown,
+                "scene": body.scene,
+                "face_enhance": body.face_enhance,
+                "source_meta": source_meta,
+                "billing": billing,
+                **processing_models,
+                **history_context,
+                **workflow_link,
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error(
@@ -12358,13 +11032,6 @@ async def freezone_video_upscale(
             503,
             f"failed to start freezone video upscale task: {exc}",
         ) from exc
-
-    return _accepted_job_response(
-        task_type="freezone_video_upscale",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 @router.get(
@@ -12450,7 +11117,7 @@ async def freezone_audio_separate(
     - 提取出的纯音频
     - 去掉音轨后的无声视频
     """
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
 
@@ -12463,28 +11130,16 @@ async def freezone_audio_separate(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            return await _enqueue_or_start_freezone_media_job(
-                ctx=ctx,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                task_type="freezone_audio_separate",
-                job_id=job_id,
-                payload={
-                    "source_path": source_path.as_posix(),
-                    "target_episode": body.target_episode,
-                    "target_beat": body.target_beat,
-                },
-            )
-        _start_freezone_audio_separate_task(
-            username=username,
-            project=project_name,
+        return await _enqueue_freezone_media_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_audio_separate",
             job_id=job_id,
-            source_path=source_path,
-            target_episode=body.target_episode,
-            target_beat=body.target_beat,
+            payload={
+                "source_path": source_path.as_posix(),
+                "target_episode": body.target_episode,
+                "target_beat": body.target_beat,
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error(
@@ -12493,13 +11148,6 @@ async def freezone_audio_separate(
         raise HTTPException(
             503, f"failed to start freezone audio separate task: {exc}"
         ) from exc
-
-    return _accepted_job_response(
-        task_type="freezone_audio_separate",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 async def _audio_clone_choices(ctx: ProjectContext) -> list[dict]:
@@ -12572,11 +11220,7 @@ async def freezone_audio_speech(
         operation_id=body.product_operation_id,
         attempt_id=body.generation_attempt_id,
     )
-    account_voice_username = (
-        ctx.requester_username
-        if ctx is not None and ctx.requester_username
-        else username
-    )
+    account_voice_username = ctx.requester_username or username
 
     if not body.text.strip():
         raise HTTPException(400, "text is required")
@@ -12591,35 +11235,33 @@ async def freezone_audio_speech(
         narration_style = ""
         speech_voice_source = f"preset:{body.preset_voice}"
     else:
-        store = await make_sqlite_store_for_context(ctx)
-        try:
-            narration_style, speech_voice = await resolve_speech_voice(
-                store=store,
-                username=username,
-                project=project_name,
-                account_voice_username=account_voice_username,
-                project_dir=project_dir,
-                voice_ref=voice_ref_payload,
-            )
-            speech_voice_source = speech_voice.source
-        except VoicePrerequisiteError as exc:
-            logger.info(
-                "freezone_audio_speech_voice_prereq_failed",
-                extra={
-                    "project_id": ctx.project_id,
-                    "voice_ref_present": body.voice_ref is not None,
-                    "voice_ref_scope": str(
-                        (voice_ref_payload or {}).get("scope") or "default"
-                    ),
-                    "error_code": exc.error_code,
-                },
-            )
-            return JSONResponse(
-                status_code=409,
-                content={"ok": False, "code": exc.error_code, "error": str(exc)},
-            )
-        finally:
-            await store.close()
+        async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+            try:
+                narration_style, speech_voice = await resolve_speech_voice(
+                    store=store,
+                    username=username,
+                    project=project_name,
+                    account_voice_username=account_voice_username,
+                    project_dir=project_dir,
+                    voice_ref=voice_ref_payload,
+                )
+                speech_voice_source = speech_voice.source
+            except VoicePrerequisiteError as exc:
+                logger.info(
+                    "freezone_audio_speech_voice_prereq_failed",
+                    extra={
+                        "project_id": ctx.project_id,
+                        "voice_ref_present": body.voice_ref is not None,
+                        "voice_ref_scope": str(
+                            (voice_ref_payload or {}).get("scope") or "default"
+                        ),
+                        "error_code": exc.error_code,
+                    },
+                )
+                return JSONResponse(
+                    status_code=409,
+                    content={"ok": False, "code": exc.error_code, "error": str(exc)},
+                )
 
     clone_choice = None
     if body.speech_mode == "clone":
@@ -12662,59 +11304,48 @@ async def freezone_audio_speech(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            from novelvideo.api.routes.model_credits import (
-                freezone_audio_task_billing,
-            )
+        from novelvideo.api.routes.model_credits import (
+            freezone_audio_task_billing,
+        )
 
-            # 音色解析要读的项目态在这里定型：投递方就是存放该项目的那台机器，
-            # 执行方不必再回头读项目库。没装投射器时返回空片段，payload 逐字不变。
-            projection_payload = await _task_projection_payload(
-                ctx=ctx,
-                username=username,
-                project_name=project_name,
-                episode=int(body.target_episode or 0),
-                task_type="freezone_audio_speech",
-                extra_config={"voice_ref": voice_ref_payload},
-            )
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_audio_speech",
-                job_id=job_id,
-                payload={
-                    "text": body.text,
-                    "emotion_prompt": body.emotion_prompt,
-                    "voice_ref": voice_ref_payload,
-                    **({"clone_model": clone_choice["model"]} if clone_choice else {}),
-                    **(
-                        {
-                            "speech_mode": body.speech_mode,
-                            "preset_model": body.preset_model,
-                            "preset_voice": body.preset_voice,
-                        }
-                        if body.speech_mode == "preset"
-                        else {}
-                    ),
-                    "account_voice_username": account_voice_username,
-                    "target_episode": body.target_episode,
-                    "target_beat": body.target_beat,
-                    **({"canvas_id": body.canvas_id} if body.canvas_id else {}),
-                    **({"node_id": body.node_id} if body.node_id else {}),
-                    **workflow_link,
-                    "billing": freezone_audio_task_billing("freezone.audio_speech", billing_params),
-                    **projection_payload,
-                },
-            )
-        _start_freezone_audio_speech_task(
+        # 音色解析要读的项目态在这里定型：投递方就是存放该项目的那台机器，
+        # 执行方不必再回头读项目库。没装投射器时返回空片段，payload 逐字不变。
+        projection_payload = await _task_projection_payload(
+            ctx=ctx,
             username=username,
-            clone_model=clone_choice["model"] if clone_choice else None,
-            project=project_name,
-            account_voice_username=account_voice_username,
-            project_id=ctx.project_id,
+            project_name=project_name,
+            episode=int(body.target_episode or 0),
+            task_type="freezone_audio_speech",
+            extra_config={"voice_ref": voice_ref_payload},
+        )
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
             project_dir=project_dir,
+            task_type="freezone_audio_speech",
             job_id=job_id,
-            body=body,
+            payload={
+                "text": body.text,
+                "emotion_prompt": body.emotion_prompt,
+                "voice_ref": voice_ref_payload,
+                **({"clone_model": clone_choice["model"]} if clone_choice else {}),
+                **(
+                    {
+                        "speech_mode": body.speech_mode,
+                        "preset_model": body.preset_model,
+                        "preset_voice": body.preset_voice,
+                    }
+                    if body.speech_mode == "preset"
+                    else {}
+                ),
+                "account_voice_username": account_voice_username,
+                "target_episode": body.target_episode,
+                "target_beat": body.target_beat,
+                **({"canvas_id": body.canvas_id} if body.canvas_id else {}),
+                **({"node_id": body.node_id} if body.node_id else {}),
+                **workflow_link,
+                "billing": freezone_audio_task_billing("freezone.audio_speech", billing_params),
+                **projection_payload,
+            },
         )
     except RuntimeError as exc:
         _handle_task_start_runtime_error(
@@ -12723,13 +11354,6 @@ async def freezone_audio_speech(
         raise HTTPException(
             503, f"failed to start freezone audio speech task: {exc}"
         ) from exc
-
-    return _accepted_job_response(
-        task_type="freezone_audio_speech",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 @router.post(
@@ -12743,7 +11367,7 @@ async def freezone_audio_eleven_music(
     user: dict = Depends(get_api_user),
 ):
     """Freezone 音频节点：文本生成音乐。"""
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
     workflow_link = _verified_workflow_media_link(
@@ -12771,31 +11395,29 @@ async def freezone_audio_eleven_music(
 
     try:
         job_id = _new_job_id()
-        if ctx is not None:
-            from novelvideo.api.routes.model_credits import (
-                freezone_audio_task_billing,
-            )
+        from novelvideo.api.routes.model_credits import (
+            freezone_audio_task_billing,
+        )
 
-            return await _enqueue_freezone_background_job(
-                ctx=ctx,
-                project_dir=project_dir,
-                task_type="freezone_audio_eleven_music",
-                job_id=job_id,
-                payload={
-                    "input": prompt,
-                    "model": body.model,
-                    "response_format": body.response_format,
-                    "music_length_ms": body.music_length_ms,
-                    "force_instrumental": body.force_instrumental,
-                    "respect_sections_durations": body.respect_sections_durations,
-                    "output_format": body.output_format,
-                    "canvas_id": body.canvas_id,
-                    "node_id": body.node_id,
-                    **workflow_link,
-                    "billing": freezone_audio_task_billing("freezone.audio_music", billing_params),
-                },
-            )
-        _raise_project_context_required("freezone_audio_eleven_music")
+        return await _enqueue_freezone_background_job(
+            ctx=ctx,
+            project_dir=project_dir,
+            task_type="freezone_audio_eleven_music",
+            job_id=job_id,
+            payload={
+                "input": prompt,
+                "model": body.model,
+                "response_format": body.response_format,
+                "music_length_ms": body.music_length_ms,
+                "force_instrumental": body.force_instrumental,
+                "respect_sections_durations": body.respect_sections_durations,
+                "output_format": body.output_format,
+                "canvas_id": body.canvas_id,
+                "node_id": body.node_id,
+                **workflow_link,
+                "billing": freezone_audio_task_billing("freezone.audio_music", billing_params),
+            },
+        )
     except RuntimeError as exc:
         _handle_task_start_runtime_error(
             "failed to start freezone audio music task", exc
@@ -12803,13 +11425,6 @@ async def freezone_audio_eleven_music(
         raise HTTPException(
             503, f"failed to start freezone audio music task: {exc}"
         ) from exc
-
-    return _accepted_job_response(
-        task_type="freezone_audio_eleven_music",
-        username=username,
-        project=project_name,
-        job_id=job_id,
-    )
 
 
 @router.post(
@@ -12830,7 +11445,7 @@ async def freezone_video_compose(
     - 支持附加音频轨混音
     - 暂不支持重叠视频轨、转场和复杂特效
     """
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
 
@@ -12888,10 +11503,8 @@ async def freezone_video_compose(
 
     try:
         job_id = _new_job_id()
-        return await _enqueue_or_start_freezone_media_job(
+        return await _enqueue_freezone_media_job(
             ctx=ctx,
-            username=username,
-            project=project_name,
             project_dir=project_dir,
             task_type="freezone_video_compose",
             job_id=job_id,
@@ -13255,7 +11868,7 @@ async def freezone_studio_export(
     """剪辑工作区：用 OpenFilm Studio 渲染 film 成片，结果回写到合成节点。"""
     _require_openfilm_studio_enabled()
     _studio_route_scope(canvas_id, node_id)
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user)
     )
     try:
@@ -13286,10 +11899,8 @@ async def freezone_studio_export(
     if not claimed:
         raise HTTPException(404, f"compose node not found on canvas: {node_id}")
     try:
-        response = await _enqueue_or_start_freezone_media_job(
+        response = await _enqueue_freezone_media_job(
             ctx=ctx,
-            username=username,
-            project=project_name,
             project_dir=project_dir,
             task_type="freezone_video_compose",
             job_id=job_id,
@@ -13408,26 +12019,16 @@ async def freezone_job_result(
     前端通过 `/projects/{project_id}/tasks/stream` 的 SSE 知道任务是否完成；
     这个接口只负责把 `(task_type, job_id)` 翻译成实际的 `/static/...` URL。
     """
-    ctx, username, project_name, project_dir, _output_dir = (
+    ctx, _username, _project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user, required_role="viewer")
     )
-    if ctx is not None:
-        task = await run_in_threadpool(
-            get_task_manager().get_task_for_project,
-            ctx,
-            task_type,
-            0,
-            scope=job_id,
-        )
-    else:
-        task = await run_in_threadpool(
-            get_task_manager().get_task,
-            task_type,
-            username,
-            project_name,
-            0,
-            scope=job_id,
-        )
+    task = await run_in_threadpool(
+        get_task_manager().get_task_for_project,
+        ctx,
+        task_type,
+        0,
+        scope=job_id,
+    )
     if task_type == "freezone_image_to_3gs":
         if task is not None:
             if task.status == "failed":
@@ -13735,25 +12336,14 @@ async def freezone_skill_run_result(
         )
     except (TypeError, ValueError):
         task_beat_num = None
-    if ctx is not None:
-        task = await run_in_threadpool(
-            get_task_manager().get_task_for_project,
-            ctx,
-            task_type,
-            task_episode,
-            beat_num=task_beat_num,
-            scope=task_scope,
-        )
-    else:
-        task = await run_in_threadpool(
-            get_task_manager().get_task,
-            task_type,
-            username,
-            project_name,
-            task_episode,
-            beat_num=task_beat_num,
-            scope=task_scope,
-        )
+    task = await run_in_threadpool(
+        get_task_manager().get_task_for_project,
+        ctx,
+        task_type,
+        task_episode,
+        beat_num=task_beat_num,
+        scope=task_scope,
+    )
     task_status = getattr(task, "status", None)
     if task is not None and task_status == "failed":
         return SkillRunResult(
@@ -14129,32 +12719,26 @@ async def _refresh_preset_canvas_payload_on_read(
         return payload
 
     primary_slot = str(preset.get("primary_slot") or "").strip() or "render"
-    store = await make_sqlite_store_for_context(ctx)
-    try:
-        context = await build_beat_preset_context(
-            project_id=ctx.project_id,
-            username=username,
-            project=project_name,
-            project_dir=project_dir,
-            store=store,
-            episode=episode,
-            beat=beat,
-            primary_slot=primary_slot,
-        )
-    except Exception as exc:  # noqa: BLE001 - stale canvas is better than failed read
-        logger.warning(
-            "failed to refresh beat preset canvas from mainline: ep=%s beat=%s: %s",
-            episode,
-            beat,
-            exc,
-        )
-        return payload
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            result = close()
-            if asyncio.iscoroutine(result):
-                await result
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+        try:
+            context = await build_beat_preset_context(
+                project_id=ctx.project_id,
+                username=username,
+                project=project_name,
+                project_dir=project_dir,
+                store=store,
+                episode=episode,
+                beat=beat,
+                primary_slot=primary_slot,
+            )
+        except Exception as exc:  # noqa: BLE001 - stale canvas is better than failed read
+            logger.warning(
+                "failed to refresh beat preset canvas from mainline: ep=%s beat=%s: %s",
+                episode,
+                beat,
+                exc,
+            )
+            return payload
 
     fresh_payload = build_canvas_payload_from_context(
         context=context,
@@ -14337,18 +12921,6 @@ def _merge_restored_preset_canvas(
         "viewport"
     )
     return new_payload
-
-
-def _node_projection_key(node: dict) -> str | None:
-    data = node.get("data") if isinstance(node.get("data"), dict) else {}
-    value = data.get("projection_key")
-    return value if isinstance(value, str) and value else None
-
-
-def _edge_projection_key(edge: dict) -> str | None:
-    data = edge.get("data") if isinstance(edge.get("data"), dict) else {}
-    value = data.get("projection_key")
-    return value if isinstance(value, str) and value else None
 
 
 def _is_replaceable_projection_node(node: dict, projection_key: str) -> bool:
@@ -15021,7 +13593,7 @@ def _preset_facts_signature_from_payload(payload: dict | None) -> str:
 
 async def _build_canvas_payload_for_preset_request(
     *,
-    ctx: ProjectContext | None,
+    ctx: ProjectContext,
     username: str,
     project_name: str,
     project_dir: Path,
@@ -15044,12 +13616,7 @@ async def _build_canvas_payload_for_preset_request(
     if body.scope == "episode":
         if body.episode is None:
             raise HTTPException(400, "episode preset requires episode")
-        store = (
-            await make_sqlite_store_for_context(ctx)
-            if ctx is not None
-            else await make_sqlite_store(username, project_name)
-        )
-        try:
+        async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
             context = await build_episode_preset_context(
                 project_id=ctx.project_id,
                 username=username,
@@ -15058,10 +13625,6 @@ async def _build_canvas_payload_for_preset_request(
                 store=store,
                 episode=body.episode,
             )
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
         return build_canvas_payload_from_context(
             context=context,
             preset_key=preset_key,
@@ -15071,28 +13634,20 @@ async def _build_canvas_payload_for_preset_request(
     if body.scope == "beat":
         if body.episode is None or body.beat is None:
             raise HTTPException(400, "beat preset requires episode and beat")
-        store = (
-            await make_sqlite_store_for_context(ctx)
-            if ctx is not None
-            else await make_sqlite_store(username, project_name)
-        )
         try:
-            context = await build_beat_preset_context(
-                project_id=ctx.project_id,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                store=store,
-                episode=body.episode,
-                beat=body.beat,
-                primary_slot=body.primary_slot,
-            )
+            async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+                context = await build_beat_preset_context(
+                    project_id=ctx.project_id,
+                    username=username,
+                    project=project_name,
+                    project_dir=project_dir,
+                    store=store,
+                    episode=body.episode,
+                    beat=body.beat,
+                    primary_slot=body.primary_slot,
+                )
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
         return build_canvas_payload_from_context(
             context=context,
             preset_key=preset_key,
@@ -15102,29 +13657,21 @@ async def _build_canvas_payload_for_preset_request(
     if body.scope == "asset":
         if not body.asset_kind:
             raise HTTPException(400, "asset preset requires asset_kind")
-        store = (
-            await make_sqlite_store_for_context(ctx)
-            if ctx is not None
-            else await make_sqlite_store(username, project_name)
-        )
         try:
-            context = await build_asset_preset_context(
-                project_id=ctx.project_id,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                store=store,
-                asset_kind=body.asset_kind,
-                character=body.character,
-                identity_id=body.identity_id,
-                asset_id=body.asset_id,
-            )
+            async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+                context = await build_asset_preset_context(
+                    project_id=ctx.project_id,
+                    username=username,
+                    project=project_name,
+                    project_dir=project_dir,
+                    store=store,
+                    asset_kind=body.asset_kind,
+                    character=body.character,
+                    identity_id=body.identity_id,
+                    asset_id=body.asset_id,
+                )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
         payload = build_canvas_payload_from_context(
             context=context,
             preset_key=preset_key,
@@ -15146,7 +13693,7 @@ async def _build_canvas_payload_for_preset_request(
 
 async def _build_projection_payload_for_request(
     *,
-    ctx: ProjectContext | None,
+    ctx: ProjectContext,
     username: str,
     project_name: str,
     project_dir: Path,
@@ -15236,13 +13783,18 @@ async def create_canvas_from_preset(
     )
     existing = None
     if not overwrite_canvas_id:
-        existing = _canonical_preset_canvas(
+        existing = await run_sync_bounded(
+            _canonical_preset_canvas,
             canvas_project_dir,
             preset_key=preset_key,
             canvas_id=canonical_canvas_id,
+            limiter=metadata_io_limiter(),
         )
         if existing is None:
-            existing = _latest_preset_canvas(canvas_project_dir, preset_key)
+            existing = await run_sync_bounded(
+                _latest_preset_canvas, canvas_project_dir, preset_key,
+                limiter=metadata_io_limiter(),
+            )
     if existing:
         return {
             "ok": True,
@@ -15253,8 +13805,9 @@ async def create_canvas_from_preset(
             },
         }
     if overwrite_canvas_id:
-        existing_payload = canvas_store.read_canvas(
-            canvas_project_dir, overwrite_canvas_id
+        existing_payload = await run_sync_bounded(
+            canvas_store.read_canvas, canvas_project_dir, overwrite_canvas_id,
+            limiter=metadata_io_limiter(),
         )
         if not isinstance(existing_payload, dict):
             raise HTTPException(404, "canvas not found")
@@ -15269,120 +13822,14 @@ async def create_canvas_from_preset(
                 "canvas preset_key does not match requested preset",
             )
 
-    if body.scope == "blank":
-        payload = {
-            "nodes": [],
-            "edges": [],
-            "viewport": None,
-            "metadata": {
-                "preset": {
-                    "preset_key": preset_key,
-                    "scope": "blank",
-                    "created_at": canvas_store.utc_now_iso(),
-                }
-            },
-        }
-    elif body.scope == "episode":
-        if body.episode is None:
-            raise HTTPException(400, "episode preset requires episode")
-        store = (
-            await make_sqlite_store_for_context(ctx)
-            if ctx is not None
-            else await make_sqlite_store(username, project_name)
-        )
-        try:
-            context = await build_episode_preset_context(
-                project_id=ctx.project_id,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                store=store,
-                episode=body.episode,
-            )
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
-        payload = build_canvas_payload_from_context(
-            context=context,
-            preset_key=preset_key,
-            default_push_target=_default_push_target_for_preset(body),
-            created_at=canvas_store.utc_now_iso(),
-        )
-    elif body.scope == "beat":
-        if body.episode is None or body.beat is None:
-            raise HTTPException(400, "beat preset requires episode and beat")
-        store = (
-            await make_sqlite_store_for_context(ctx)
-            if ctx is not None
-            else await make_sqlite_store(username, project_name)
-        )
-        try:
-            context = await build_beat_preset_context(
-                project_id=ctx.project_id,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                store=store,
-                episode=body.episode,
-                beat=body.beat,
-                primary_slot=body.primary_slot,
-            )
-        except ValueError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
-        payload = build_canvas_payload_from_context(
-            context=context,
-            preset_key=preset_key,
-            default_push_target=_default_push_target_for_preset(body),
-            created_at=canvas_store.utc_now_iso(),
-        )
-    elif body.scope == "asset":
-        if not body.asset_kind:
-            raise HTTPException(400, "asset preset requires asset_kind")
-        store = (
-            await make_sqlite_store_for_context(ctx)
-            if ctx is not None
-            else await make_sqlite_store(username, project_name)
-        )
-        try:
-            context = await build_asset_preset_context(
-                project_id=ctx.project_id,
-                username=username,
-                project=project_name,
-                project_dir=project_dir,
-                store=store,
-                asset_kind=body.asset_kind,
-                character=body.character,
-                identity_id=body.identity_id,
-                asset_id=body.asset_id,
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        finally:
-            close = getattr(store, "close", None)
-            if close:
-                await close()
-        payload = build_canvas_payload_from_context(
-            context=context,
-            preset_key=preset_key,
-            default_push_target=_default_push_target_for_preset(body),
-            created_at=canvas_store.utc_now_iso(),
-        )
-        preset_meta = payload.setdefault("metadata", {}).setdefault("preset", {})
-        preset_meta.update(
-            {
-                "asset_kind": body.asset_kind,
-                "character": body.character,
-                "identity_id": body.identity_id,
-                "asset_id": body.asset_id,
-            }
-        )
-    else:
-        raise HTTPException(400, f"unsupported preset scope: {body.scope}")
+    payload = await _build_canvas_payload_for_preset_request(
+        ctx=ctx,
+        username=username,
+        project_name=project_name,
+        project_dir=project_dir,
+        body=body,
+        preset_key=preset_key,
+    )
 
     incoming_facts_signature = _preset_facts_signature(payload)
     _stamp_preset_facts_signature(payload, incoming_facts_signature)
@@ -15916,7 +14363,9 @@ async def projection_status(
         )
     )
     canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    existing = canvas_store.read_canvas(canvas_project_dir, canvas_id)
+    existing = await run_sync_bounded(
+        canvas_store.read_canvas, canvas_project_dir, canvas_id, limiter=metadata_io_limiter()
+    )
     if not isinstance(existing, dict):
         raise HTTPException(404, "canvas not found")
     metadata = existing.get("metadata")
@@ -16203,13 +14652,36 @@ async def list_canvases(project: str, user: dict = Depends(get_api_user)):
         )
     )
     canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    try:
+
+    def load_canvases() -> list[dict]:
         canvas_store.ensure_default_canvas(
             canvas_project_dir,
             project_id=ctx.project_id,
             actor_id=_canvas_actor_id(user),
         )
-        return {"ok": True, "data": canvas_store.list_canvases(canvas_project_dir)}
+        return canvas_store.list_canvases(canvas_project_dir)
+
+    try:
+        items = await run_sync_bounded(load_canvases, limiter=metadata_io_limiter())
+    except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
+        _raise_canvas_store_http(exc)
+    return {"ok": True, "data": items}
+
+
+async def _read_canvas_snapshot(
+    ctx: ProjectContext, project_dir: Path, canvas_id: str, user: dict
+) -> dict | None:
+    canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
+
+    def load() -> dict | None:
+        if canvas_id == "default":
+            canvas_store.ensure_default_canvas(
+                canvas_project_dir, project_id=ctx.project_id, actor_id=_canvas_actor_id(user)
+            )
+        return canvas_store.read_canvas(canvas_project_dir, canvas_id)
+
+    try:
+        return await run_sync_bounded(load, limiter=metadata_io_limiter())
     except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
         _raise_canvas_store_http(exc)
 
@@ -16229,17 +14701,7 @@ async def get_canvas_revision(
             project, user, required_role="viewer", require_home_node=False
         )
     )
-    canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    try:
-        if canvas_id == "default":
-            canvas_store.ensure_default_canvas(
-                canvas_project_dir,
-                project_id=ctx.project_id,
-                actor_id=_canvas_actor_id(user),
-            )
-        payload = canvas_store.read_canvas(canvas_project_dir, canvas_id)
-    except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
-        _raise_canvas_store_http(exc)
+    payload = await _read_canvas_snapshot(ctx, project_dir, canvas_id, user)
     return {
         "ok": True,
         "data": {
@@ -16258,17 +14720,7 @@ async def _read_canvas_payload(
     canvas_id: str,
     user: dict,
 ) -> dict:
-    canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    try:
-        if canvas_id == "default":
-            canvas_store.ensure_default_canvas(
-                canvas_project_dir,
-                project_id=ctx.project_id,
-                actor_id=_canvas_actor_id(user),
-            )
-        payload = canvas_store.read_canvas(canvas_project_dir, canvas_id)
-    except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
-        _raise_canvas_store_http(exc)
+    payload = await _read_canvas_snapshot(ctx, project_dir, canvas_id, user)
     if payload is None:
         return {"nodes": [], "edges": [], "viewport": None}
     refreshed_payload = await _refresh_preset_canvas_payload_on_read(
@@ -16345,7 +14797,10 @@ async def list_canvas_history(
     try:
         return {
             "ok": True,
-            "data": canvas_store.list_canvas_history(canvas_project_dir, canvas_id),
+            "data": await run_sync_bounded(
+                canvas_store.list_canvas_history, canvas_project_dir, canvas_id,
+                limiter=metadata_io_limiter(),
+            ),
         }
     except canvas_store.CanvasStoreError as exc:
         _raise_canvas_store_http(exc)
@@ -18538,7 +16993,7 @@ async def restore_canvas_history(
         reject_new_foreign_media_refs(prepared, existing=existing, project_id=ctx.project_id)
         return prepared
 
-    try:
+    def restore() -> dict:
         restored_canvas = canvas_store.restore_canvas_version(
             canvas_project_dir,
             canvas_id,
@@ -18546,46 +17001,42 @@ async def restore_canvas_history(
             base_revision=base_revision,
             build_payload=build_payload,
         )
-    except CanvasMediaScopeError as exc:
-        raise HTTPException(
-            422,
-            {
-                "code": "canvas_media_scope_mismatch",
-                "project_id": ctx.project_id,
-                "refs": [ref.as_dict() for ref in exc.refs],
+        payload = restored_canvas.payload
+        restored_from_revision = restored_canvas.history_payload.get("revision")
+        _append_canvas_event(
+            project_dir=canvas_project_dir,
+            project_id=project,
+            canvas_id=canvas_id,
+            event_type="canvas.restored",
+            actor=_canvas_event_actor(user),
+            payload={
+                "revision": payload.get("revision"),
+                "base_revision": base_revision,
+                "restored_from_revision": restored_from_revision,
+                "history_id": history_id,
+                "node_count": len(payload.get("nodes") or []),
+                "edge_count": len(payload.get("edges") or []),
+                "backup_path": canvas_store.relative_project_path(
+                    canvas_project_dir,
+                    restored_canvas.backup_path,
+                ),
             },
-        ) from exc
+        )
+        return {
+            "ok": True,
+            "data": {
+                "restored": True,
+                "revision": payload["revision"],
+                "restored_from_revision": restored_from_revision,
+            },
+        }
+
+    try:
+        return await run_sync_bounded(restore, limiter=metadata_io_limiter())
+    except CanvasMediaScopeError as exc:
+        _raise_canvas_media_scope_http(exc, ctx.project_id)
     except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
         _raise_canvas_store_http(exc)
-    payload = restored_canvas.payload
-    restored_from_revision = restored_canvas.history_payload.get("revision")
-    _append_canvas_event(
-        project_dir=canvas_project_dir,
-        project_id=project,
-        canvas_id=canvas_id,
-        event_type="canvas.restored",
-        actor=_canvas_event_actor(user),
-        payload={
-            "revision": payload.get("revision"),
-            "base_revision": base_revision,
-            "restored_from_revision": restored_from_revision,
-            "history_id": history_id,
-            "node_count": len(payload.get("nodes") or []),
-            "edge_count": len(payload.get("edges") or []),
-            "backup_path": canvas_store.relative_project_path(
-                canvas_project_dir,
-                restored_canvas.backup_path,
-            ),
-        },
-    )
-    return {
-        "ok": True,
-        "data": {
-            "restored": True,
-            "revision": payload["revision"],
-            "restored_from_revision": restored_from_revision,
-        },
-    }
 
 
 @router.get(
@@ -18611,7 +17062,9 @@ async def get_node_generation_history(
         )
     )
     try:
-        records = read_generation_history(
+        records = await run_sync_bounded(
+            read_generation_history,
+            limiter=metadata_io_limiter(),
             project_dir=project_dir,
             canvas_id=canvas_id,
             node_id=node_id,
@@ -18659,7 +17112,9 @@ async def delete_node_generation_history_record(
         require_home_node=False,
     )
     try:
-        deleted = delete_generation_history_record(
+        deleted = await run_sync_bounded(
+            delete_generation_history_record,
+            limiter=metadata_io_limiter(),
             project_dir=project_dir,
             canvas_id=canvas_id,
             node_id=node_id,
@@ -18699,7 +17154,9 @@ async def get_canvas_generation_history(
         )
     )
     try:
-        records = read_canvas_generation_history(
+        records = await run_sync_bounded(
+            read_canvas_generation_history,
+            limiter=metadata_io_limiter(),
             project_dir=project_dir,
             canvas_id=canvas_id,
             limit=limit,
@@ -19815,50 +18272,57 @@ async def delete_canvas(
         canvas_id,
         project_state_dir=ctx.state_dir,
     )
-    try:
-        deleted_canvas = canvas_store.soft_delete_canvas(
-            canvas_project_dir,
-            canvas_id,
-            deleted_by=_canvas_actor_id(user),
+
+    async def finish_delete(deleted_canvas: canvas_store.CanvasDeleteResult) -> dict:
+        voided = await run_sync_bounded(
+            canvas_confirmations.void_canvas_confirmations, canvas_project_dir,
+            limiter=metadata_io_limiter(),
+            project_id=project, canvas_id=canvas_id, now=_confirmation_now(),
         )
-    except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
-        _raise_canvas_store_http(exc)
-    voided = await asyncio.to_thread(
-        canvas_confirmations.void_canvas_confirmations, canvas_project_dir,
-        project_id=project, canvas_id=canvas_id, now=_confirmation_now(),
-    )
-    for record in voided:
-        await release_unapplied_workflow_draft(
-            project_dir=canvas_project_dir, canvas_id=canvas_id,
-            identity=workflow_draft_identity(record["commands"]),
-        )
-    try:
-        await asyncio.to_thread(
+        for record in voided:
+            await release_unapplied_workflow_draft(
+                project_dir=canvas_project_dir, canvas_id=canvas_id,
+                identity=workflow_draft_identity(record["commands"]),
+            )
+        await run_sync_bounded(
             reconcile_workflow_runs_with_canvas_nodes,
             project_dir=canvas_project_dir,
             canvas_id=canvas_id,
             existing_node_ids=set(),
+            limiter=metadata_io_limiter(),
         )
-    except CanvasLockBusy as exc:
+        existing = deleted_canvas.existing
+        await run_sync_bounded(
+            _append_canvas_event,
+            limiter=metadata_io_limiter(),
+            project_dir=canvas_project_dir,
+            project_id=project,
+            canvas_id=canvas_id,
+            event_type="canvas.deleted",
+            actor=_canvas_event_actor(user),
+            payload={
+                "revision": (
+                    existing.get("revision") if isinstance(existing, dict) else None
+                ),
+                "deleted_path": canvas_store.relative_project_path(
+                    canvas_project_dir,
+                    deleted_canvas.deleted_path,
+                ),
+            },
+        )
+        return {"ok": True, "data": {"deleted": True}}
+
+    try:
+        return await run_sync_bounded(
+            canvas_store.soft_delete_canvas,
+            canvas_project_dir,
+            canvas_id,
+            deleted_by=_canvas_actor_id(user),
+            limiter=metadata_io_limiter(),
+            finalize=finish_delete,
+        )
+    except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
         _raise_canvas_store_http(exc)
-    existing = deleted_canvas.existing
-    _append_canvas_event(
-        project_dir=canvas_project_dir,
-        project_id=project,
-        canvas_id=canvas_id,
-        event_type="canvas.deleted",
-        actor=_canvas_event_actor(user),
-        payload={
-            "revision": (
-                existing.get("revision") if isinstance(existing, dict) else None
-            ),
-            "deleted_path": canvas_store.relative_project_path(
-                canvas_project_dir,
-                deleted_canvas.deleted_path,
-            ),
-        },
-    )
-    return {"ok": True, "data": {"deleted": True}}
 
 
 # ============================================================
@@ -20389,24 +18853,11 @@ def _director_capture_file_payload(
     return out
 
 
-async def _beat_for_capture(
-    username: str,
-    project: str,
-    episode: int,
-    beat: int,
-    ctx: ProjectContext | None = None,
-) -> dict:
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project)
-    )
-    try:
+async def _beat_for_capture(ctx: ProjectContext, episode: int, beat: int) -> dict:
+    async with owned_store_scope(
+        make_sqlite_store_for_context(ctx, load_graph_state=False)
+    ) as store:
         beats = await store.get_beats_as_dicts(episode)
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
     target = next(
         (b for b in beats if int(b.get("beat_number") or -1) == int(beat)), None
     )
@@ -20422,8 +18873,7 @@ async def _persist_freezone_selected_background_scene_ref(
     beat: int,
 ) -> None:
     """Mark a Freezone-committed image as the Beat's render background slot."""
-    store = await make_sqlite_store_for_context(ctx)
-    try:
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
         beats = await store.get_beats_as_dicts(int(episode))
         target = next(
             (item for item in beats if int(item.get("beat_number") or 0) == int(beat)),
@@ -20444,10 +18894,6 @@ async def _persist_freezone_selected_background_scene_ref(
             beat_number=int(beat),
             scene_ref=scene_ref,
         )
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.post("/projects/{project}/freezone/impact", tags=[TAG_FREEZONE_COMMIT])
@@ -20542,13 +18988,7 @@ async def freezone_director_capture_manifest(
     ctx, username, project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user, required_role="viewer")
     )
-    beat_data = await _beat_for_capture(
-        username,
-        project_name,
-        int(episode),
-        int(beat),
-        ctx=ctx,
-    )
+    beat_data = await _beat_for_capture(ctx, int(episode), int(beat))
     scene_name = beat_scene_id(beat_data)
     files = _director_capture_file_payload(
         ctx=ctx,
@@ -20670,13 +19110,7 @@ async def freezone_scene_assets_for_beat(
     ctx, username, project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user, required_role="viewer")
     )
-    beat_data = await _beat_for_capture(
-        username,
-        project_name,
-        int(episode),
-        int(beat),
-        ctx=ctx,
-    )
+    beat_data = await _beat_for_capture(ctx, int(episode), int(beat))
     scene_name = beat_scene_id(beat_data)
 
     def _resolve(path: Path | None) -> str | None:
@@ -20779,40 +19213,40 @@ async def freezone_push(
         # F5 收尾逻辑：尽量提示 cognee_store 刷新 identity 记录。
         # 磁盘文件才是真正的数据源，这里只是 best-effort 同步。
         try:
-            store = await make_cognee_store_for_context(ctx)
-            character = body.target.character
-            identity_id = body.target.identity_id
-            if body.target.kind == "identity_costume":
+            async with owned_store_scope(make_cognee_store_for_context(ctx)) as store:
+                character = body.target.character
+                identity_id = body.target.identity_id
+                if body.target.kind == "identity_costume":
+                    try:
+                        await store.update_character_identity(
+                            character,
+                            identity_id,
+                            costume_image=str(target),
+                        )
+                    except AttributeError:
+                        logger.info(
+                            "cognee_store.update_character_identity not available; "
+                            "skipping costume metadata sync (file is updated)"
+                        )
+                if body.target.kind == "identity_portrait":
+                    try:
+                        await store.update_character_identity(
+                            character,
+                            identity_id,
+                            portrait_image=str(target),
+                        )
+                    except AttributeError:
+                        logger.info(
+                            "cognee_store.update_character_identity not available; "
+                            "skipping identity portrait metadata sync (file is updated)"
+                        )
                 try:
-                    await store.update_character_identity(
-                        character,
-                        identity_id,
-                        costume_image=str(target),
-                    )
+                    await store.touch_identity(character, identity_id)  # type: ignore[attr-defined]
                 except AttributeError:
                     logger.info(
-                        "cognee_store.update_character_identity not available; "
-                        "skipping costume metadata sync (file is updated)"
+                        "cognee_store.touch_identity not available; "
+                        "skipping metadata sync (file is updated)"
                     )
-            if body.target.kind == "identity_portrait":
-                try:
-                    await store.update_character_identity(
-                        character,
-                        identity_id,
-                        portrait_image=str(target),
-                    )
-                except AttributeError:
-                    logger.info(
-                        "cognee_store.update_character_identity not available; "
-                        "skipping identity portrait metadata sync (file is updated)"
-                    )
-            try:
-                await store.touch_identity(character, identity_id)  # type: ignore[attr-defined]
-            except AttributeError:
-                logger.info(
-                    "cognee_store.touch_identity not available; "
-                    "skipping metadata sync (file is updated)"
-                )
         except Exception as exc:
             logger.warning("identity cognee sync best-effort failed: %s", exc)
 
@@ -20859,11 +19293,9 @@ async def list_freezone_assets(
     ctx, username, project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user, required_role="viewer")
     )
-    store = await make_sqlite_store_for_context(ctx)
-
     assets: list[dict] = []
 
-    try:
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
         for character in store.get_all_characters():
             portrait_path = canonical_portrait_path(project_dir, character.name)
             assets.append(
@@ -21175,10 +19607,6 @@ async def list_freezone_assets(
                     meta={"prop_id": prop_name, "prop_type": prop.prop_type},
                 )
             )
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
     return {"ok": True, "data": assets}
 
@@ -21201,8 +19629,6 @@ async def list_freezone_beat_context_assets(
     ctx, username, project_name, project_dir, _output_dir = (
         await _resolve_freezone_project(project, user, required_role="viewer")
     )
-    store = await make_sqlite_store_for_context(ctx)
-
     requested_episode = int(episode) if episode is not None else None
     requested_beat = int(beat) if beat is not None else None
     if requested_episode is None and requested_beat is not None:
@@ -21210,7 +19636,7 @@ async def list_freezone_beat_context_assets(
 
     flat_assets: list[dict] = []
     episode_groups: list[dict] = []
-    try:
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
         if requested_episode is not None:
             episode_numbers = [requested_episode]
         else:
@@ -21351,10 +19777,6 @@ async def list_freezone_beat_context_assets(
 
             if beat_groups:
                 episode_groups.append({"episode": ep_num, "beats": beat_groups})
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
     return {
         "ok": True,
@@ -21401,59 +19823,55 @@ async def freezone_create_identity_asset(
     if not source_path.exists():
         raise HTTPException(404, f"source file not found: {source_path}")
 
-    store = await make_sqlite_store_for_context(ctx)
-    try:
-        char = store.get_character(character)
-        if not char:
-            raise HTTPException(404, f"character not found: {character}")
-        identity = CharacterIdentity(
-            identity_id=f"{character}_{identity_name}",
-            character_name=character,
-            identity_name=identity_name,
-            appearance_details=body.appearance_details.strip(),
-            face_prompt=body.face_prompt.strip(),
-            age_group=body.age_group.strip(),
-            source="freezone",
-        )
-        if any(
-            existing.identity_id == identity.identity_id for existing in char.identities
-        ):
-            raise HTTPException(409, f"identity already exists: {identity.identity_id}")
-        target = slot_target_path(
-            project_dir,
-            IdentityTarget(
-                character=character,
-                identity_id=identity.identity_id,
-            ),
-        )
-        if target.exists():
-            raise HTTPException(
-                409, f"identity image already exists: {identity.identity_id}"
+    async with owned_store_scope(make_sqlite_store_for_context(ctx)) as store:
+        try:
+            char = store.get_character(character)
+            if not char:
+                raise HTTPException(404, f"character not found: {character}")
+            identity = CharacterIdentity(
+                identity_id=f"{character}_{identity_name}",
+                character_name=character,
+                identity_name=identity_name,
+                appearance_details=body.appearance_details.strip(),
+                face_prompt=body.face_prompt.strip(),
+                age_group=body.age_group.strip(),
+                source="freezone",
             )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            from PIL import Image
-
-            with Image.open(source_path) as img:
-                img.convert("RGB").save(target, format="PNG")
-        except Exception:
-            shutil.copy2(source_path, target)
-        try:
-            await store.add_character_identity(character, identity)
-        except Exception:
+            if any(
+                existing.identity_id == identity.identity_id for existing in char.identities
+            ):
+                raise HTTPException(409, f"identity already exists: {identity.identity_id}")
+            target = slot_target_path(
+                project_dir,
+                IdentityTarget(
+                    character=character,
+                    identity_id=identity.identity_id,
+                ),
+            )
+            if target.exists():
+                raise HTTPException(
+                    409, f"identity image already exists: {identity.identity_id}"
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                target.unlink(missing_ok=True)
+                from PIL import Image
+
+                with Image.open(source_path) as img:
+                    img.convert("RGB").save(target, format="PNG")
             except Exception:
-                logger.warning("failed to rollback copied identity image: %s", target)
+                shutil.copy2(source_path, target)
+            try:
+                await store.add_character_identity(character, identity)
+            except Exception:
+                try:
+                    target.unlink(missing_ok=True)
+                except Exception:
+                    logger.warning("failed to rollback copied identity image: %s", target)
+                raise
+        except HTTPException:
             raise
-    except HTTPException:
-        raise
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     rel = target.relative_to(project_dir).as_posix()
     return {
@@ -21475,15 +19893,16 @@ async def init_freezone(project: str, user: dict = Depends(get_api_user)):
         await _resolve_freezone_project(project, user)
     )
     canvas_project_dir = _canvas_state_project_dir(ctx, project_dir)
-    freezone_root(project_dir).mkdir(parents=True, exist_ok=True)
-    uploads_dir(project_dir).mkdir(parents=True, exist_ok=True)
-    canvases_dir(canvas_project_dir).mkdir(parents=True, exist_ok=True)
-    try:
-        default_canvas = canvas_store.ensure_default_canvas(
-            canvas_project_dir,
-            project_id=ctx.project_id,
-            actor_id=_canvas_actor_id(user),
+
+    def initialize() -> canvas_store.CanvasEnsureResult:
+        uploads_dir(project_dir).mkdir(parents=True, exist_ok=True)
+        canvases_dir(canvas_project_dir).mkdir(parents=True, exist_ok=True)
+        return canvas_store.ensure_default_canvas(
+            canvas_project_dir, project_id=ctx.project_id, actor_id=_canvas_actor_id(user)
         )
+
+    try:
+        default_canvas = await run_sync_bounded(initialize, limiter=metadata_io_limiter())
     except (canvas_store.CanvasStoreError, CanvasLockBusy) as exc:
         _raise_canvas_store_http(exc)
     return {

@@ -48,9 +48,11 @@ def _client(monkeypatch, tmp_path, config: dict | None = None):
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_project)
 
     async def fake_store_for_context(*_args, **_kwargs):
-        return await generation.make_sqlite_store("alice", "demo")
+        from novelvideo.api import deps
 
-    monkeypatch.setattr(generation, "make_sqlite_store_for_context", fake_store_for_context)
+        return await deps.make_sqlite_store("alice", "demo")
+
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store_for_context", fake_store_for_context)
     monkeypatch.setattr(
         generation,
         "get_state_dir",
@@ -387,7 +389,7 @@ def test_beat_viewer_manifests_include_context_and_destinations(monkeypatch, tmp
         ),
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
     async def fake_resolve_project(project: str, user: dict, required_role: str = "editor"):
@@ -406,7 +408,7 @@ def test_beat_viewer_manifests_include_context_and_destinations(monkeypatch, tmp
     from novelvideo.api.routes import generation
     from novelvideo.director_world import stage_manifest
 
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_project)
     monkeypatch.setattr(
         viewer_manifests,
@@ -535,7 +537,7 @@ def test_director_stage_overlay_loads_inherits_and_saves(monkeypatch, tmp_path):
         ]
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
     async def fake_resolve_project(project: str, user: dict, required_role: str = "editor"):
@@ -549,7 +551,7 @@ def test_director_stage_overlay_loads_inherits_and_saves(monkeypatch, tmp_path):
     from novelvideo.api.routes import generation
     from novelvideo.director_world.store import save_beat_blocking
 
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_project)
 
     inherited_payload = {
@@ -661,7 +663,7 @@ def test_director_stage_control_frame_export_writes_images_and_meta(monkeypatch,
         ]
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
     async def fake_resolve_project(project: str, user: dict, required_role: str = "editor"):
@@ -674,7 +676,7 @@ def test_director_stage_control_frame_export_writes_images_and_meta(monkeypatch,
 
     from novelvideo.api.routes import generation
 
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_project)
 
     png = BytesIO()
@@ -789,7 +791,7 @@ def test_director_stage_control_frame_export_requires_complete_bundle(monkeypatc
         ]
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
     async def fake_resolve_project(project: str, user: dict, required_role: str = "editor"):
@@ -802,7 +804,7 @@ def test_director_stage_control_frame_export_requires_complete_bundle(monkeypatc
 
     from novelvideo.api.routes import generation
 
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_project)
 
     png = BytesIO()
@@ -830,12 +832,10 @@ def test_beat_background_anchor_lists_and_snapshots_master(monkeypatch, tmp_path
         ]
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
-    from novelvideo.api.routes import generation
-
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     master = tmp_path / "assets" / "scenes" / "地下室" / "master.png"
     master.parent.mkdir(parents=True)
@@ -896,12 +896,10 @@ def test_beat_background_anchor_infers_legacy_selected_source(monkeypatch, tmp_p
         ]
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
-    from novelvideo.api.routes import generation
-
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     master = tmp_path / "assets" / "scenes" / "地下室" / "master.png"
     master.parent.mkdir(parents=True)
@@ -941,12 +939,10 @@ def test_beat_background_anchor_upload_writes_selected_background(monkeypatch, t
         ]
     )
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         return store
 
-    from novelvideo.api.routes import generation
-
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     content = BytesIO()
     Image.new("RGB", (4, 4), color=(255, 0, 0)).save(content, format="PNG")

@@ -43,6 +43,7 @@ from novelvideo.seedance2_i2v.prompt import (
     generate_seedance2_prompt,
 )
 from novelvideo.seedance2_i2v.voice_clone import normalize_seedance2_audio_type
+from novelvideo.services.beat_video_prompt import save_generated_prompt
 from novelvideo.utils.async_ops import metadata_io_limiter
 from novelvideo.utils.media_io import (
     crop_image_to_path_sync as _crop_image_to_path_sync,
@@ -282,6 +283,7 @@ def _prepare_seedance2_prompt_guidance_template(
 async def generate_seedance2_prompt_for_panel(
     *,
     store: Any,
+    expected_version: str,
     state_dir: str | Path,
     episode: int,
     beat: dict[str, Any],
@@ -351,11 +353,13 @@ async def generate_seedance2_prompt_for_panel(
     config.prompt_inputs_hash = inputs_hash
     config.prompt_updated_at = datetime.now().isoformat(timespec="seconds")
     saved_json = dump_seedance2_config(config)
-    beat["seedance2_config_json"] = saved_json
-    await store.update_beat_asset(
-        episode_number=episode,
-        beat_number=int(beat.get("beat_number") or 0),
-        seedance2_config_json=saved_json,
+    await save_generated_prompt(
+        store,
+        episode=episode,
+        beat=beat,
+        field="seedance2_config_json",
+        prompt=saved_json,
+        expected_version=expected_version,
     )
     return saved_json
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 ClaymoreLab
 import { create } from "zustand";
 import type { TaskState, StreamHealth } from "./types";
-import { isTerminal } from "./derivations";
+import { isActive as isActiveTask, isTerminal } from "./derivations";
 
 export type Filter = "all" | "running" | "failed" | "done";
 
@@ -15,14 +15,14 @@ interface TaskCenterState {
   filter: Filter;
   autoExpandedThisSession: boolean;
   /**
-   * True once the initial `GET /tasks` hydration has landed AND the stream has
-   * delivered at least one heartbeat/task_updated — i.e., we're in the "live" phase.
+   * True once the initial GET /tasks attempt has settled. A heartbeat
+   * triggers reconciliation against the server's SSE baseline.
    * Before this flips, provider MUST NOT fire toasts or auto-expand for any
    * observed task (prevents false positives for preexisting terminal tasks).
    */
   isHydrated: boolean;
 
-  hydrate(tasks: TaskState[]): void;
+  hydrate(tasks: TaskState[], events?: ReadonlyMap<string, TaskState | null>): void;
   upsert(task: TaskState): TaskState | null;
   remove(taskKey: string): void;
   setProject(projectId: string | null): void;
@@ -38,13 +38,12 @@ interface TaskCenterState {
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
-function isActiveTask(t: TaskState): boolean {
+/** The same run cannot return to running after a terminal observation. */
+export function isStaleTask(task: TaskState, previous: TaskState | undefined): boolean {
+  if (!previous) return false;
   return (
-    t.status === "submitting" ||
-    t.status === "queued" ||
-    t.status === "pending" ||
-    t.status === "starting" ||
-    t.status === "running"
+    Date.parse(task.updated_at) < Date.parse(previous.updated_at) ||
+    (task.task_id === previous.task_id && isTerminal(previous) && !isTerminal(task))
   );
 }
 
@@ -58,7 +57,7 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
   autoExpandedThisSession: false,
   isHydrated: false,
 
-  hydrate: (tasks) => {
+  hydrate: (tasks, events) => {
     // Backend project task state is keyed by `task_key`, so the task center is
     // also a current-state view keyed by `task_key`. Task run history belongs in
     // a separate history surface, not in the live task center count.
@@ -66,10 +65,15 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
     const next = new Map<string, TaskState>();
     for (const t of tasks) {
       const prev = existing.get(t.task_key);
-      if (!prev || Date.parse(t.updated_at) >= Date.parse(prev.updated_at)) {
-        next.set(t.task_key, t);
-      } else {
-        next.set(t.task_key, prev);
+      next.set(t.task_key, prev && isStaleTask(t, prev) ? prev : t);
+    }
+    // An HTTP response cannot undo SSE changes received during that read.
+    // On equal timestamps the event wins, including deletions.
+    if (events) {
+      for (const [key, event] of events) {
+        const row = next.get(key);
+        if (!event) next.delete(key);
+        else if (!row || !isStaleTask(event, row)) next.set(key, event);
       }
     }
     set({ tasks: next });

@@ -1319,7 +1319,7 @@ async def test_single_video_api_retry_and_restart_poll_the_same_order(
         {"beat_number": 2, "video_mode": "first_frame", "video_prompt": "cup"}
     ]
     monkeypatch.setattr(
-        generation, "make_sqlite_store_for_context", AsyncMock(return_value=store)
+        "novelvideo.api.deps.make_sqlite_store_for_context", AsyncMock(return_value=store)
     )
     frame = ctx.output_dir / "frames/ep003/beat_02.png"
     frame.parent.mkdir(parents=True)

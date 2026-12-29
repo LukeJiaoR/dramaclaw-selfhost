@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
+from functools import partial
 import logging
 import random
 import sqlite3
@@ -37,11 +39,11 @@ from novelvideo.task_backend.run_core import (
 from novelvideo.task_backend.subprocesses import kill_task_processes
 from novelvideo.task_owner import current_owner
 from novelvideo.task_state import (
-    ACTIVE_PROJECT_TASK_STATUSES,
     LANE_EXEMPT_TASK_TYPES,
     TERMINAL_TASK_STATUSES,
     get_task_manager,
 )
+from novelvideo.utils.async_ops import wait_for_task_completion
 
 logger = logging.getLogger(__name__)
 _LANE_THREAD = threading.local()
@@ -52,6 +54,15 @@ _AUTHZ_RETRY_BASE_DELAY = 2.0
 _AUTHZ_RETRY_CAP_DELAY = 60.0
 _AUTHZ_RETRY_SLEEP = asyncio.sleep
 _AUTHZ_RETRY_RANDOM = random.random
+
+
+def _state_write(function, /, *args, **kwargs) -> asyncio.Future:
+    """Start a blocking write independently of lane capacity and caller cancellation."""
+    # A loop shutdown cancels all asyncio Tasks, including shielded child Tasks.
+    # Keep the executor Future so we can still observe a committed reservation.
+    return asyncio.get_running_loop().run_in_executor(
+        None, copy_context().run, partial(function, *args, **kwargs)
+    )
 
 
 @dataclass
@@ -148,7 +159,6 @@ class InlineTaskBackend:
         lane_name = normalize_queue_kind(queue_kind)
         metadata = {
             "backend": "inline",
-            "owner": current_owner(),
             "queue_kind": lane_name,
             "project_id": ctx.project_id,
             "product_surface": product_surface,
@@ -161,17 +171,26 @@ class InlineTaskBackend:
             lane_name,
             eligible_user_count=1,
         )
-        state, reserved = manager.reserve_task_for_project(
-            ctx,
-            task_type,
-            episode,
-            beat_num=beat_num,
-            scope=scope,
-            metadata=metadata,
-            queue_kind=lane_name,
-            project_lane_limit=project_lane_limit,
+
+        def reserve():
+            metadata["owner"] = current_owner()
+            return manager.reserve_task_for_project(
+                ctx,
+                task_type,
+                episode,
+                beat_num=beat_num,
+                scope=scope,
+                metadata=metadata,
+                queue_kind=lane_name,
+                project_lane_limit=project_lane_limit,
+            )
+
+        (state, reserved), cancellation = await wait_for_task_completion(
+            _state_write(reserve)
         )
-        if not reserved and state.status in ACTIVE_PROJECT_TASK_STATUSES:
+        if not reserved:
+            if cancellation is not None:
+                raise cancellation
             existing_metadata = state.metadata or {}
             return QueuedTask(
                 task_state=state,
@@ -190,75 +209,87 @@ class InlineTaskBackend:
             "queue_kind": lane_name,
             "payload": payload,
         }
-        if self._producer is not None:
-            authz_failure: AuthzError | None = None
-            envelope_failed = False
-            try:
-                signed = await self._producer.sign_top_level(
-                    user_id=ctx.requester_user_id,
-                    root_task_id=state.task_id,
-                    task_type=task_type,
-                    project_id=ctx.project_id,
-                    payload={
-                        "episode": episode,
-                        "beat_num": beat_num,
-                        "scope": scope,
-                        "queue_kind": lane_name,
-                        "payload": payload,
-                    },
-                )
-            except AuthzError as exc:
-                authz_failure = exc
-                signed = None
-            except Exception:
-                envelope_failed = True
-                signed = None
-            if authz_failure is not None or envelope_failed or signed is None:
-                safe_code = (
-                    authz_failure.code
-                    if authz_failure is not None
-                    else "TASK_ENVELOPE_INVALID"
-                )
-                manager.fail_task_for_project(
-                    ctx,
-                    task_type,
-                    episode,
-                    beat_num=beat_num,
-                    scope=scope,
-                    error=(
-                        str(authz_failure)
-                        if authz_failure is not None
-                        else "invalid task envelope"
-                    ),
-                    metadata={"error_code": safe_code},
-                    expected_task_id=state.task_id,
-                )
-                if authz_failure is not None:
-                    raise detach_authz_error(authz_failure) from None
-                raise InvalidTaskEnvelope from None
-            envelope["task_envelope_v2"] = signed.to_dict()
-        self._submit_lane_job(
-            _InlineLaneJob(
-                envelope=envelope,
-                ctx=ctx,
-                manager=manager,
-                run_task_id=state.task_id,
-                metadata=metadata,
+        run = dict(beat_num=beat_num, scope=scope, expected_task_id=state.task_id)
+        try:
+            if cancellation is not None:
+                raise cancellation
+            if self._producer is not None:
+                envelope["task_envelope_v2"] = await self._sign_envelope(envelope, state.task_id)
+
+            # Commit before dispatch. No await may separate changing the lane
+            # queues from returning to the caller, even for very fast runners.
+            ready = await asyncio.to_thread(
+                manager.mark_task_enqueued_for_project, ctx, task_type, episode, **run
             )
-        )
-        manager.update_progress_for_project(
-            ctx,
-            task_type,
-            episode,
-            beat_num=beat_num,
-            scope=scope,
-            progress=0.0,
-            current_task="任务已进入队列",
-            metadata=metadata,
-            status="queued",
-            expected_task_id=state.task_id,
-        )
+            if ready and await get_cancellation_store().is_cancel_requested(
+                project_id=ctx.project_id,
+                task_type=task_type,
+                episode=episode,
+                beat_num=beat_num,
+                scope=scope,
+                task_id=state.task_id,
+            ):
+                # An in-memory cancellation can arrive after the DB commit,
+                # before there is a lane entry for the cancel handler to remove.
+                await asyncio.to_thread(
+                    manager.cancel_queued_task_for_project, ctx, task_type, episode, **run
+                )
+            elif ready:
+                self._submit_lane_job(
+                    _InlineLaneJob(envelope, ctx, manager, state.task_id, metadata)
+                )
+        except asyncio.CancelledError as exc:
+            # A cancelled HTTP request can still own a freshly committed slot.
+            # Only withdraw that run, never a duplicate caller's reservation.
+            rollback = _state_write(
+                manager.cancel_queued_task_for_project, ctx, task_type, episode, **run
+            )
+            await wait_for_task_completion(rollback, exc)
+            raise
+        except Exception as exc:
+            error = "inline task submission failed"
+            details = metadata
+            if isinstance(exc, (AuthzError, InvalidTaskEnvelope)):
+                error, details = str(exc), {"error_code": exc.code}
+            elif isinstance(exc, GlobalLaneQueueLimitExceeded):
+                error = f"{lane_name} lane queue is full"
+            failure = _state_write(
+                manager.fail_task_for_project,
+                ctx,
+                task_type,
+                episode,
+                **run,
+                error=error,
+                metadata=details,
+            )
+            _, cancellation = await wait_for_task_completion(failure)
+            if cancellation is not None:
+                raise cancellation
+            raise
         return QueuedTask(task_state=state, backend="inline")
+
+    async def _sign_envelope(self, envelope: dict[str, Any], task_id: str) -> dict[str, Any]:
+        authz_failure: AuthzError | None = None
+        try:
+            signed = await self._producer.sign_top_level(
+                user_id=envelope["requester_user_id"],
+                root_task_id=task_id,
+                task_type=envelope["task_type"],
+                project_id=envelope["project_id"],
+                payload={
+                    key: envelope[key]
+                    for key in ("episode", "beat_num", "scope", "queue_kind", "payload")
+                },
+            )
+            if signed is not None:
+                return signed.to_dict()
+        except AuthzError as exc:
+            authz_failure = exc
+        except Exception:
+            pass
+        if authz_failure is not None:
+            raise detach_authz_error(authz_failure) from None
+        raise InvalidTaskEnvelope from None
 
     @staticmethod
     def remember_video_history_ticket(ctx, run_task_id: str, job_id: str) -> None:
@@ -294,16 +325,6 @@ class InlineTaskBackend:
             self._start_lane_job(lane, job)
             return
         if len(lane.queued) >= lane.queue_limit:
-            job.manager.fail_task_for_project(
-                job.ctx,
-                str(job.envelope["task_type"]),
-                int(job.envelope.get("episode") or 0),
-                beat_num=job.envelope.get("beat_num"),
-                scope=job.envelope.get("scope"),
-                error=f"{queue_kind} lane queue is full",
-                metadata=job.metadata,
-                expected_task_id=job.run_task_id,
-            )
             raise GlobalLaneQueueLimitExceeded(
                 project_id=job.project_id,
                 queue_kind=queue_kind,
@@ -383,7 +404,8 @@ class InlineTaskBackend:
             ) as exc:
                 consumer_failure = exc
         if consumer_failure is not None:
-            job.manager.fail_task_for_project(
+            failure = _state_write(
+                job.manager.fail_task_for_project,
                 job.ctx,
                 str(job.envelope.get("task_type") or ""),
                 int(job.envelope.get("episode") or 0),
@@ -393,6 +415,9 @@ class InlineTaskBackend:
                 metadata={"error_code": consumer_failure.code},
                 expected_task_id=job.run_task_id,
             )
+            _, cancellation = await wait_for_task_completion(failure)
+            if cancellation is not None:
+                raise cancellation
             return
 
         def run_in_lane_thread():
@@ -469,21 +494,24 @@ class InlineTaskBackend:
             scope=task_state.scope,
         )
         self._remove_queued_task(task_state.task_id)
-        get_task_manager().update_progress_for_project(
-            ctx,
-            task_state.task_type,
-            task_state.episode,
-            beat_num=task_state.beat_num,
-            scope=task_state.scope,
-            progress=task_state.progress,
-            current_task="任务已取消",
-            status="cancelled",
-            expected_task_id=task_state.task_id,
-        )
-        # taskkill/killpg 是阻塞调用(Windows 上可达秒级),不得占事件循环
-        await asyncio.get_running_loop().run_in_executor(
-            None, kill_task_processes, task_state.task_id
-        )
+
+        def cancel_and_stop():
+            get_task_manager().update_progress_for_project(
+                ctx,
+                task_state.task_type,
+                task_state.episode,
+                beat_num=task_state.beat_num,
+                scope=task_state.scope,
+                progress=task_state.progress,
+                current_task="任务已取消",
+                status="cancelled",
+                expected_task_id=task_state.task_id,
+            )
+            kill_task_processes(task_state.task_id)
+
+        _, cancellation = await wait_for_task_completion(_state_write(cancel_and_stop))
+        if cancellation is not None:
+            raise cancellation
         return {
             "ok": True,
             "status": "cancelled",

@@ -535,6 +535,27 @@ def test_save_canvas_rejects_dangerous_empty_autosave(tmp_path: Path) -> None:
     assert not list((canvas_file.parent / "_history").glob("default.rev*.json"))
 
 
+def test_save_canvas_measures_the_single_utf8_encoding(tmp_path: Path, monkeypatch) -> None:
+    payload = {"revision": 1, "nodes": [{"id": "画布", "data": {"text": "图" * 400}}], "edges": []}
+    expected = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    monkeypatch.setattr(canvas_store, "CANVAS_PAYLOAD_SIZE_LIMIT_BYTES", len(expected) - 1)
+    original = canvas_store._encode_json
+    encodings = []
+
+    def record_encoding(value):
+        if value is payload:
+            encodings.append(value)
+        return original(value)
+
+    monkeypatch.setattr(canvas_store, "_encode_json", record_encoding)
+    result = canvas_store.save_canvas(
+        tmp_path, "default", base_revision=None, build_payload=lambda _: payload
+    )
+    assert encodings == [payload]
+    assert canvas_store.canvas_path(tmp_path, "default").read_bytes() == expected
+    assert result.response_cache["warning"]["actual_kb"] == (len(expected) + 1023) // 1024
+
+
 def test_save_canvas_warns_for_oversized_payload_but_writes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

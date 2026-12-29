@@ -1293,7 +1293,8 @@ def generated_user_api(production_api, monkeypatch, tmp_path):
         async def list_characters(self):
             return []
 
-    async def store(ctx):
+    async def store(ctx, *, load_graph_state=True):
+        assert load_graph_state is False
         return EmptyStore()
 
     monkeypatch.setattr(freezone, "make_sqlite_store_for_context", store)
@@ -1522,6 +1523,8 @@ def test_generated_user_voice_concurrent_upload(generated_user_api):
 
 def test_candidate_reused_across_character_and_canvas(generated_user_api, monkeypatch):
     import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
     from novelvideo.api.routes import characters
     from novelvideo.models import NovelCharacter
     from novelvideo.sqlite_store import SQLiteStore
@@ -1538,17 +1541,11 @@ def test_candidate_reused_across_character_and_canvas(generated_user_api, monkey
         try:
             await store.add_character(NovelCharacter(name="hero"))
 
+            @asynccontextmanager
             async def resolve(*args, **kwargs):
-                return (
-                    s.ctx,
-                    "owner",
-                    "demo",
-                    s.ctx.output_dir,
-                    str(s.ctx.output_dir),
-                    store,
-                )
+                yield SimpleNamespace(ctx=s.ctx, project_dir=s.ctx.output_dir), store
 
-            monkeypatch.setattr(characters, "_resolve_character_project", resolve)
+            monkeypatch.setattr(characters, "_character_project_scope", resolve)
             monkeypatch.setattr(
                 characters, "VoiceDesignStorage", contract().VoiceDesignStorage
             )

@@ -95,7 +95,7 @@ async def test_list_grids_uses_local_paths_for_cache_busting(monkeypatch, tmp_pa
     async def fake_store(*_args, **_kwargs):
         return Store()
 
-    monkeypatch.setattr(generation, "make_sqlite_store_for_context", fake_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store_for_context", fake_store)
     monkeypatch.setattr(generation, "make_static_url_for_context", static_url)
 
     payload = await generation.list_grids("project-id", 1, user={"username": "admin"})

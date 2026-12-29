@@ -38,23 +38,23 @@ describe("useTasks polling", () => {
     useTaskCenterStore.getState().reset();
   });
 
-  it("does not poll when the task center owns the same connected project", async () => {
+  it.each(["connected", "polling", "failed"] as const)("does not poll when TaskCenter owns the project (%s)", async (health) => {
     let requestCount = 0;
     server.use(
       http.get("*/api/v1/projects/demo/tasks", () => {
         requestCount += 1;
-        return HttpResponse.json({ ok: true, data: [] });
+        return HttpResponse.json({ ok: true, data: [sampleTask({ status: "running" })] });
       }),
     );
 
     useTaskCenterStore.getState().setProject("demo");
-    useTaskCenterStore.getState().setHealth("connected");
+    useTaskCenterStore.getState().setHealth(health);
 
     renderHook(() => useTasks({ project: "demo" }), { wrapper });
 
     await vi.waitFor(() => expect(requestCount).toBe(1));
 
-    await vi.advanceTimersByTimeAsync(6000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 
     expect(requestCount).toBe(1);
   });
@@ -78,7 +78,7 @@ describe("useTasks polling", () => {
 
     await vi.waitFor(() => expect(requestCount).toBe(1));
 
-    await vi.advanceTimersByTimeAsync(2500);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
 
     expect(requestCount).toBeGreaterThan(1);
   });

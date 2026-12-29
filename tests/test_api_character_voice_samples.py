@@ -5,6 +5,7 @@ import base64
 import hashlib
 import io
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -54,9 +55,6 @@ def _patch_project(
     store.state_dir = str(project_dir / "state")
     ctx = SimpleNamespace(project_id="proj_demo", output_dir=project_dir, is_home_node=True)
 
-    # 打在解析层，不打 ``_resolve_character_project``：角色列表和 identities 两条读取
-    # 路径走的是 ``_character_project_scope``，只打裸版本会打空。塞在这一层，两条路上
-    # 的 ``async with`` / ``try/finally`` 跑的都是真代码。
     async def fake_resolve_project_scope(project: str, user: dict, *, required_role: str = "viewer"):
         return SimpleNamespace(
             ctx=ctx,
@@ -72,9 +70,6 @@ def _patch_project(
         return store
 
     monkeypatch.setattr(module, "resolve_project_scope", fake_resolve_project_scope)
-    # 裸 helper 用 ``characters`` 上 import 进来的名字；scope 里的
-    # ``sqlite_store_for_context_scope`` 是在 ``deps`` 上按模块全局解析工厂的。两处都要打。
-    monkeypatch.setattr(module, "make_sqlite_store_for_context", fake_make_store_for_context)
     monkeypatch.setattr(deps, "make_sqlite_store_for_context", fake_make_store_for_context)
     monkeypatch.setattr(
         module,
@@ -816,10 +811,11 @@ async def generated_api(tmp_path, monkeypatch):
     await store.add_character(NovelCharacter(name="hero"))
     await store.add_character(NovelCharacter(name="other"))
 
+    @asynccontextmanager
     async def resolve(*args, **kwargs):
-        return ctx, "user", "demo", ctx.output_dir, str(ctx.output_dir), store
+        yield SimpleNamespace(ctx=ctx, project_dir=ctx.output_dir), store
 
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve)
+    monkeypatch.setattr(characters, "_character_project_scope", resolve)
     monkeypatch.setattr(
         characters,
         "make_static_url_for_context",
@@ -1128,10 +1124,11 @@ def _voice_worker(
         await store.initialize()
         await store.load_graph_state()
 
+        @asynccontextmanager
         async def resolve(*args, **kwargs):
-            return ctx, "user", "demo", ctx.output_dir, str(ctx.output_dir), store
+            yield SimpleNamespace(ctx=ctx, project_dir=ctx.output_dir), store
 
-        characters._resolve_character_project = resolve
+        characters._character_project_scope = resolve
         characters.make_static_url_for_context = lambda ctx, rel, local_path=None: (
             "/static/" + rel
         )
@@ -1359,27 +1356,28 @@ async def test_generated_save_scopes_permissions_and_candidate_owner(
 
     env = generated_api
     body = save_body(env.candidate())
-    original = env.characters._resolve_character_project
+    original = env.characters._character_project_scope
     for status, expected in [
         (403, "voice_design_forbidden"),
         (404, "project_not_found"),
     ]:
 
-        async def denied(project, user, *, required_role="editor"):
+        def denied(project, user, *, required_role="editor"):
             assert required_role == "editor"
             raise HTTPException(status, "private details")
 
-        monkeypatch.setattr(env.characters, "_resolve_character_project", denied)
+        monkeypatch.setattr(env.characters, "_character_project_scope", denied)
         response = await env.client.post(voice_url(), json=body)
         assert response.status_code == status and response.json()["code"] == expected
         assert "private details" not in response.text
 
+    @asynccontextmanager
     async def foreign(*args, **kwargs):
-        result = list(await original(*args, **kwargs))
-        result[0] = replace(env.ctx, requester_user_id="someone-else")
-        return tuple(result)
+        async with original(*args, **kwargs) as (resolved, store):
+            resolved.ctx = replace(env.ctx, requester_user_id="someone-else")
+            yield resolved, store
 
-    monkeypatch.setattr(env.characters, "_resolve_character_project", foreign)
+    monkeypatch.setattr(env.characters, "_character_project_scope", foreign)
     response = await env.client.post(voice_url(), json=body)
     assert (
         response.status_code == 404 and response.json()["code"] == "candidate_not_found"

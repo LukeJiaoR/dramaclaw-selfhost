@@ -22,6 +22,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { server } from "@/__mocks__/msw/server";
+import { awaitTaskCompletion } from "@/api/tasks";
 import { sampleTask } from "@/__mocks__/msw/handlers/tasks";
 import { queryKeys } from "@/lib/query-keys";
 import { useTasks } from "@/lib/queries/tasks";
@@ -97,9 +98,11 @@ afterEach(() => {
 function Harness({
   children,
   queryClient,
+  projectId = "demo",
 }: {
   children?: React.ReactNode;
   queryClient?: QueryClient;
+  projectId?: string;
 }) {
   const qc =
     queryClient ??
@@ -107,7 +110,7 @@ function Harness({
   return (
     <QueryClientProvider client={qc}>
       <I18nextProvider i18n={i18n}>
-        <TaskCenterProvider projectId="demo">{children ?? <div />}</TaskCenterProvider>
+        <TaskCenterProvider projectId={projectId}>{children ?? <div />}</TaskCenterProvider>
       </I18nextProvider>
     </QueryClientProvider>
   );
@@ -185,6 +188,148 @@ describe("TaskCenterProvider", () => {
       expect(MockEventSource.instances.length).toBe(1);
     });
     expect(calls).toBe(1);
+  });
+
+  it("reconciles the GET-to-SSE gap once, including removals, waiters and historical rows", async () => {
+    const running = sampleTask({ task_key: "run" });
+    const finished = { ...running, status: "completed" as const, completed_at: new Date().toISOString() };
+    const history = sampleTask({ task_key: "history", status: "completed", completed_at: finished.completed_at });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    const { toast } = await import("sonner");
+    const success = vi.spyOn(toast, "success");
+    let calls = 0;
+    server.use(http.get("*/api/v1/projects/demo/tasks", () => {
+      const data = ++calls === 1
+        ? [running, sampleTask({ task_key: "removed" })]
+        : [finished, history];
+      return HttpResponse.json({ ok: true, data });
+    }));
+
+    render(<Harness queryClient={qc} />);
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const stream = MockEventSource.instances[0];
+    expect(stream.url).toContain("snapshot=false");
+    const waiting = awaitTaskCompletion("run", "demo");
+    stream.dispatch("heartbeat", {});
+
+    await vi.waitFor(() => expect(useTaskCenterStore.getState().tasks.get("run")?.status).toBe("completed"));
+    await expect(waiting).resolves.toMatchObject({ status: "completed" });
+    expect(useTaskCenterStore.getState().tasks.has("removed")).toBe(false);
+    expect(qc.getQueryData(queryKeys.tasks("demo"))).toEqual({ ok: true, data: [finished, history] });
+
+    stream.dispatch("task_updated", finished);
+    stream.dispatch("task_updated", running);
+    stream.dispatch("heartbeat", {});
+    expect(useTaskCenterStore.getState().tasks.get("run")?.status).toBe("completed");
+    expect(success).toHaveBeenCalledOnce();
+    expect(calls).toBe(2);
+    success.mockRestore();
+  });
+
+  it("retries a cancelled handshake read on the next heartbeat without periodic GETs afterwards", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const run = sampleTask({ task_key: "lost" });
+    let calls = 0;
+    server.use(http.get("*/api/v1/projects/demo/tasks", () => {
+      calls++;
+      return HttpResponse.json({ ok: true, data: calls === 1 ? [run] : [] });
+    }));
+    render(<Harness queryClient={qc} />);
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const es = MockEventSource.instances[0];
+    const spy = vi.spyOn(qc, "fetchQuery").mockRejectedValueOnce(new CancelledError());
+    await act(async () => { es.dispatch("heartbeat", {}); });
+    expect(useTaskCenterStore.getState().tasks.has("lost")).toBe(true);
+    es.dispatch("heartbeat", {});
+    await vi.waitFor(() => expect(useTaskCenterStore.getState().tasks.size).toBe(0));
+    es.dispatch("heartbeat", {});
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(calls).toBe(2);
+  });
+
+  it("preserves SSE inserts, updates and deletes when an older reconciliation GET finishes", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const running = sampleTask({ task_key: "run" });
+    const removed = sampleTask({ task_key: "removed" });
+    const inserted = sampleTask({ task_key: "added" });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    server.use(http.get("*/api/v1/projects/demo/tasks", async () => {
+      if (++calls > 1) await gate;
+      return HttpResponse.json({ ok: true, data: [running, removed] });
+    }));
+
+    render(<Harness queryClient={qc} />);
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const stream = MockEventSource.instances[0];
+    stream.dispatch("heartbeat", {});
+    await vi.waitFor(() => expect(calls).toBe(2));
+    const updated = { ...running, progress: 0.95 };
+    stream.dispatch("task_updated", inserted);
+    stream.dispatch("task_updated", updated);
+    stream.dispatch("deleted", { task_key: removed.task_key });
+    release();
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    expect(Array.from(useTaskCenterStore.getState().tasks.values())).toEqual([updated, inserted]);
+    expect(qc.getQueryData(queryKeys.tasks("demo"))).toEqual({ ok: true, data: [updated, inserted] });
+  });
+
+  it("repairs the first reconnect without reporting a different run as the old run's completion", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const run = sampleTask({ task_key: "k", task_id: "old" });
+    const next = { ...run, task_id: "new", status: "completed" as const };
+    let active = run;
+    server.use(http.get("*/api/v1/projects/demo/tasks", () =>
+      HttpResponse.json({ ok: true, data: [active] }),
+    ));
+    const { toast } = await import("sonner");
+    const success = vi.spyOn(toast, "success");
+    render(<Harness queryClient={qc} />);
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    MockEventSource.instances[0].dispatch("heartbeat", {});
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    vi.useFakeTimers();
+    try {
+      MockEventSource.instances[0].triggerError();
+      await vi.advanceTimersByTimeAsync(1_100);
+      active = next;
+      MockEventSource.instances[1].dispatch("heartbeat", {});
+      await vi.waitFor(() => expect(useTaskCenterStore.getState().tasks.get("k")).toEqual(next));
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      success.mockRestore();
+    }
+  });
+
+  it("ignores a delayed baseline response and closed stream after switching projects", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const other = sampleTask({ task_key: "new", project_id: "other" });
+    server.use(
+      http.get("*/api/v1/projects/demo/tasks", async () => {
+        if (++calls > 1) await gate;
+        return HttpResponse.json({ ok: true, data: [sampleTask({ task_key: "old" })] });
+      }),
+      http.get("*/api/v1/projects/other/tasks", () =>
+        HttpResponse.json({ ok: true, data: [other] }),
+      ),
+    );
+    const { rerender } = render(<Harness queryClient={qc} />);
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const stream = MockEventSource.instances[0];
+    stream.dispatch("heartbeat", {});
+    await vi.waitFor(() => expect(calls).toBe(2));
+    rerender(<Harness queryClient={qc} projectId="other" />);
+    await vi.waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
+    stream.dispatch("task_updated", sampleTask({ task_key: "late" }));
+    stream.dispatch("deleted", { task_key: "new" });
+    release();
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    expect(Array.from(useTaskCenterStore.getState().tasks.values())).toEqual([other]);
   });
 
   it("keeps the project task query cache across transient provider unmounts", async () => {

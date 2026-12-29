@@ -12,7 +12,7 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-import { openTaskStream } from "@/api/tasks";
+import { createStreamClient } from "@/task-center/stream-client";
 import { useTaskStream } from "@/hooks/use-task-stream";
 import { SESSION_EXPIRED_EVENT } from "@/lib/session-expiry";
 import { useAuthStore } from "@/stores/auth-store";
@@ -62,11 +62,15 @@ beforeEach(() => {
 });
 
 describe("session-expired stream teardown", () => {
-  it("closes the freezone task stream immediately", () => {
-    const handle = openTaskStream({
-      projectId: "demo",
-      onTask: vi.fn(),
+  it("closes the project stream shared by task center and canvas immediately", () => {
+    const handle = createStreamClient({
+      streamPath: "/api/v1/projects/demo/tasks/stream",
+      onEvent: vi.fn(),
+      onDelete: vi.fn(),
+      onHealth: vi.fn(),
+      snapshotQueryParam: true,
     });
+    handle.start();
     const stream = MockEventSource.instances[0];
 
     window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));

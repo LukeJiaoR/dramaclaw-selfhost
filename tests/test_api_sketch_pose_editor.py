@@ -43,12 +43,14 @@ def _client(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_project)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
 
     async def fake_store_for_context(*_args, **_kwargs):
-        return await generation.make_sqlite_store("alice", "demo")
+        from novelvideo.api import deps
 
-    monkeypatch.setattr(generation, "make_sqlite_store_for_context", fake_store_for_context)
+        return await deps.make_sqlite_store("alice", "demo")
+
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store_for_context", fake_store_for_context)
     monkeypatch.setattr(
         generation,
         "make_static_url_for_context",

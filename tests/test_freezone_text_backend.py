@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -27,19 +28,51 @@ from novelvideo.freezone.text_node import (
     generate_freezone_story_script_with_vision,
     translate_freezone_text,
 )
+from novelvideo.project_context import ProjectContext
 
 
 def _patch_project_resolution(
-    monkeypatch: pytest.MonkeyPatch,
-    project_dir: Path,
-    *,
-    username: str = "admin",
-):
-    async def _fake_resolve(project: str, user: dict, *, required_role: str = "editor"):
-        del user, required_role
-        return None, username, project, project_dir, str(project_dir)
+    monkeypatch: pytest.MonkeyPatch, project_dir: Path,
+) -> dict:
+    ctx = ProjectContext(
+        project_id="58",
+        project_name="demo",
+        owner_type="user",
+        owner_id="admin",
+        owner_username="admin",
+        requester_user_id="admin",
+        requester_username="admin",
+        requester_principals=(("user", "admin"),),
+        effective_role="editor",
+        home_node_id="home",
+        output_dir=project_dir,
+        state_dir=project_dir.parent / "state",
+        runtime_dir=project_dir.parent / "runtime",
+        is_home_node=True,
+    )
+    payload = {}
 
-    monkeypatch.setattr(freezone_routes, "_resolve_freezone_project", _fake_resolve)
+    async def resolve(*, project_id, user, required_role):
+        assert project_id == ctx.project_id
+        assert user["username"] == ctx.owner_username
+        return ctx
+
+    async def enqueue(project_ctx, **kwargs):
+        assert project_ctx is ctx
+        assert kwargs["product_surface"] == "freezone"
+        assert kwargs["queue_kind"] == "default"
+        assert kwargs["scope"] == kwargs["payload"]["job_id"]
+        assert not payload, "duplicate enqueue"
+        payload.update(kwargs["payload"])
+        return SimpleNamespace(
+            task_state=SimpleNamespace(task_id="queued-id"), backend="inline", queue="default"
+        )
+
+    monkeypatch.setattr(freezone_routes, "resolve_project_context", resolve)
+    monkeypatch.setattr(
+        freezone_routes, "get_task_backend", lambda: SimpleNamespace(enqueue_project_task=enqueue)
+    )
+    return payload
 
 
 def test_build_freezone_translation_task_mentions_languages_and_node_type() -> None:
@@ -205,17 +238,7 @@ async def test_freezone_text_translate_route_returns_task_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_dir = tmp_path / "project"
-    _patch_project_resolution(monkeypatch, project_dir)
-    captured: dict[str, object] = {}
-
-    def _fake_start_text_translate_task(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        freezone_routes,
-        "_start_freezone_text_translate_task",
-        _fake_start_text_translate_task,
-    )
+    captured = _patch_project_resolution(monkeypatch, project_dir)
 
     result = await freezone_routes.freezone_text_translate(
         project="58",
@@ -227,6 +250,7 @@ async def test_freezone_text_translate_route_returns_task_id(
     )
 
     assert result["ok"] is True
+    assert result["data"]["task_id"] == "queued-id"
     assert result["data"]["task_type"] == "freezone_text_translate"
     assert captured["text"] == "电影感特写，雨夜街头"
     assert captured["node_type"] == "image"
@@ -238,15 +262,7 @@ async def test_freezone_text_generate_route_returns_task_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_dir = tmp_path / "project"
-    _patch_project_resolution(monkeypatch, project_dir)
-    captured: dict[str, object] = {}
-
-    def _fake_start_text_generate_task(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        freezone_routes, "_start_freezone_text_generate_task", _fake_start_text_generate_task
-    )
+    captured = _patch_project_resolution(monkeypatch, project_dir)
 
     result = await freezone_routes.freezone_text_generate(
         project="58",
@@ -259,6 +275,7 @@ async def test_freezone_text_generate_route_returns_task_id(
     )
 
     assert result["ok"] is True
+    assert result["data"]["task_id"] == "queued-id"
     assert result["data"]["task_type"] == "freezone_text_generate"
     assert captured["prompt"] == "写一段雨夜重逢的短故事"
     assert captured["canvas_id"] == "canvas_a"
@@ -275,17 +292,7 @@ async def test_freezone_image_reverse_prompt_route_returns_task_id(
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(b"fake")
 
-    _patch_project_resolution(monkeypatch, project_dir)
-    captured: dict[str, object] = {}
-
-    def _fake_start_image_reverse_prompt_task(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        freezone_routes,
-        "_start_freezone_image_reverse_prompt_task",
-        _fake_start_image_reverse_prompt_task,
-    )
+    captured = _patch_project_resolution(monkeypatch, project_dir)
 
     result = await freezone_routes.freezone_image_reverse_prompt(
         project="58",
@@ -296,8 +303,9 @@ async def test_freezone_image_reverse_prompt_route_returns_task_id(
     )
 
     assert result["ok"] is True
+    assert result["data"]["task_id"] == "queued-id"
     assert result["data"]["task_type"] == "freezone_image_reverse_prompt"
-    assert captured["source_path"] == source
+    assert captured["source_path"] == source.as_posix()
 
 
 @pytest.mark.asyncio
@@ -306,17 +314,7 @@ async def test_freezone_story_script_route_uses_source_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project_dir = tmp_path / "project"
-    _patch_project_resolution(monkeypatch, project_dir)
-    captured: dict[str, object] = {}
-
-    def _fake_start_story_script_task(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        freezone_routes,
-        "_start_freezone_story_script_task",
-        _fake_start_story_script_task,
-    )
+    captured = _patch_project_resolution(monkeypatch, project_dir)
 
     result = await freezone_routes.freezone_story_script_generate(
         project="58",
@@ -327,6 +325,7 @@ async def test_freezone_story_script_route_uses_source_text(
     )
 
     assert result["ok"] is True
+    assert result["data"]["task_id"] == "queued-id"
     assert result["data"]["task_type"] == "freezone_story_script"
     assert captured["source_text"] == "沈昭昭在深夜办公室醒来。"
     assert captured["prompt"] == "根据我上传的剧本生成一个完整的故事脚本"
@@ -343,21 +342,11 @@ async def test_freezone_story_script_route_reads_source_url_file(
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text("沈昭昭在深夜办公室醒来。", encoding="utf-8")
 
-    _patch_project_resolution(monkeypatch, project_dir)
+    captured = _patch_project_resolution(monkeypatch, project_dir)
     monkeypatch.setattr(
         freezone_routes,
         "resolve_static_url_to_path",
         lambda *_args, **_kwargs: source,
-    )
-    captured: dict[str, object] = {}
-
-    def _fake_start_story_script_task(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        freezone_routes,
-        "_start_freezone_story_script_task",
-        _fake_start_story_script_task,
     )
 
     result = await freezone_routes.freezone_story_script_generate(
@@ -369,6 +358,7 @@ async def test_freezone_story_script_route_reads_source_url_file(
     )
 
     assert result["ok"] is True
+    assert result["data"]["task_id"] == "queued-id"
     assert result["data"]["task_type"] == "freezone_story_script"
     assert captured["source_text"] == "沈昭昭在深夜办公室醒来。"
 
@@ -410,21 +400,7 @@ async def test_freezone_story_script_route_enqueues_video_reference(
     video.parent.mkdir(parents=True, exist_ok=True)
     video.write_bytes(b"fake-mp4")
 
-    async def _fake_resolve(project: str, user: dict, *, required_role: str = "editor"):
-        del user, required_role
-        return object(), "admin", project, project_dir, str(project_dir)
-
-    monkeypatch.setattr(freezone_routes, "_resolve_freezone_project", _fake_resolve)
-    captured: dict[str, object] = {}
-
-    async def _fake_enqueue(**kwargs):
-        captured.update(kwargs)
-        return {"ok": True, "data": {"task_type": kwargs["task_type"]}}
-
-    monkeypatch.setattr(
-        freezone_routes, "_enqueue_freezone_background_job", _fake_enqueue
-    )
-
+    payload = _patch_project_resolution(monkeypatch, project_dir)
     result = await freezone_routes.freezone_story_script_generate(
         project="58",
         body=freezone_routes.FreezoneStoryScriptGenerateRequest(
@@ -436,7 +412,7 @@ async def test_freezone_story_script_route_enqueues_video_reference(
     )
 
     assert result["ok"] is True
-    payload = captured["payload"]
+    assert result["data"]["task_id"] == "queued-id"
     assert payload["video_path"] == video.as_posix()
     assert payload["duration_sec"] == 15.0
     assert payload["max_frames"] == 20
@@ -455,17 +431,7 @@ async def test_freezone_story_script_route_forwards_character_refs(
     portrait.parent.mkdir(parents=True, exist_ok=True)
     portrait.write_bytes(b"png")
 
-    _patch_project_resolution(monkeypatch, project_dir)
-    captured: dict[str, object] = {}
-
-    def _fake_start_story_script_task(**kwargs):
-        captured.update(kwargs)
-
-    monkeypatch.setattr(
-        freezone_routes,
-        "_start_freezone_story_script_task",
-        _fake_start_story_script_task,
-    )
+    captured = _patch_project_resolution(monkeypatch, project_dir)
 
     result = await freezone_routes.freezone_story_script_generate(
         project="58",
@@ -483,6 +449,7 @@ async def test_freezone_story_script_route_forwards_character_refs(
     )
 
     assert result["ok"] is True
+    assert result["data"]["task_id"] == "queued-id"
     assert captured["character_refs"][0]["name"] == "沈昭昭"
     assert captured["character_image_paths"] == [portrait.as_posix()]
 
@@ -743,7 +710,7 @@ async def test_freezone_story_script_job_result_returns_json_payload(
     out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     class FakeManager:
-        def get_task(self, *args, **kwargs):
+        def get_task_for_project(self, *args, **kwargs):
             return None
 
     _patch_project_resolution(monkeypatch, project_dir)
@@ -785,7 +752,7 @@ async def test_freezone_text_translate_job_result_returns_json_payload(
     out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     class FakeManager:
-        def get_task(self, *args, **kwargs):
+        def get_task_for_project(self, *args, **kwargs):
             return None
 
     _patch_project_resolution(monkeypatch, project_dir)
@@ -819,7 +786,7 @@ async def test_freezone_text_generate_job_result_returns_json_payload(
     out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     class FakeManager:
-        def get_task(self, *args, **kwargs):
+        def get_task_for_project(self, *args, **kwargs):
             return None
 
     _patch_project_resolution(monkeypatch, project_dir)
@@ -857,7 +824,7 @@ async def test_freezone_image_reverse_prompt_job_result_returns_json_payload(
     out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     class FakeManager:
-        def get_task(self, *args, **kwargs):
+        def get_task_for_project(self, *args, **kwargs):
             return None
 
     _patch_project_resolution(monkeypatch, project_dir)

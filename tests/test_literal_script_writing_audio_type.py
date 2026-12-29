@@ -275,16 +275,25 @@ def test_literal_locked_base_rejects_other_scene_candidate():
     assert "御花园" not in allowed
 
 
-def test_create_script_workflow_uses_narrated_audio_type_mode():
-    class _Store:
-        output_dir = ""
+@pytest.mark.parametrize(
+    "template,mode", [("narrated", "narrated"), ("drama", "literal")]
+)
+def test_script_workflow_compatibility_entry(template, mode):
+    from novelvideo.workflows import ScriptWritingWorkflow
 
+    store = SimpleNamespace(output_dir="demo")
     workflow = create_script_writing_workflow(
-        _Store(),
-        spine_template="narrated",
+        store,
+        visual_style="ink",
+        genre="drama",
+        story_setting="period",
+        spine_template=template,
     )
 
-    assert workflow.audio_type_mode == "narrated"
+    assert type(workflow) is ScriptWritingWorkflow is LiteralScriptWritingWorkflow
+    assert workflow.audio_type_mode == mode
+    assert workflow.cognee_store is workflow.sqlite_store is store
+    assert workflow.output_dir == "demo"
 
 
 @pytest.mark.asyncio

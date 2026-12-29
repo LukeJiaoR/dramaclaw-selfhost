@@ -41,8 +41,8 @@ def run_beat_video_prompt(
 async def _run_beat_video_prompt(
     envelope: dict[str, Any], ctx: ProjectContext
 ) -> dict[str, Any]:
-    from novelvideo.api.deps import make_sqlite_store_for_context
-    from novelvideo.api.routes.scripts import _generate_and_save_beat_video_prompt
+    from novelvideo.api.deps import sqlite_store_for_context_scope
+    from novelvideo.services.beat_video_prompt import generate_and_save_beat_video_prompt
 
     payload = envelope.get("payload") or {}
     episode = int(envelope.get("episode") or payload.get("episode") or 0)
@@ -70,15 +70,15 @@ async def _run_beat_video_prompt(
             beatNum=beat_num,
         ),
     )
-    store = await make_sqlite_store_for_context(ctx)
-    try:
-        data = await _generate_and_save_beat_video_prompt(
+    async with sqlite_store_for_context_scope(ctx) as store:
+        data = await generate_and_save_beat_video_prompt(
             store=store,
             output_dir=output_dir,
             project_name=ctx.project_name,
             episode_num=episode,
             beat_num=beat_num,
             language=language,
+            expected_version=payload.get("expected_version"),
         )
         update_progress(
             0.95,
@@ -94,8 +94,6 @@ async def _run_beat_video_prompt(
             "field": data["field"],
             "prompt": data["prompt"],
         }
-    finally:
-        await store.close()
 
 
 async def _run_script_writer(
@@ -140,8 +138,8 @@ async def _run_script_writer_scoped(
         output_dir=output_dir,
         state_dir=str(ctx.state_dir),
     )
-    await store.initialize()
     try:
+        await store.initialize()
         project_config = load_project_config_from_state_dir(
             ctx.state_dir,
             username=ctx.owner_username,

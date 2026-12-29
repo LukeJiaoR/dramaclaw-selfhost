@@ -415,7 +415,8 @@ async def test_freezone_audio_references_use_requester_account_voices(
         async def list_characters(self):
             return []
 
-    async def fake_store(_ctx):
+    async def fake_store(_ctx, *, load_graph_state):
+        assert load_graph_state is False
         return Store()
 
     def fake_list_user_audio_voices(username: str):
@@ -513,7 +514,8 @@ async def test_audio_references_exclude_user_voice_directory(
         async def close(self):
             return None
 
-    async def fake_store(_ctx):
+    async def fake_store(_ctx, *, load_graph_state):
+        assert load_graph_state is False
         return Store()
 
     monkeypatch.setattr(freezone_routes, "_resolve_freezone_project", fake_resolve)

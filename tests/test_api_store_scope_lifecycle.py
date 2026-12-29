@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -153,6 +154,33 @@ async def test_context_scope_closes_on_normal_exit(deps_module, monkeypatch, tmp
     async with deps_module.sqlite_store_for_context_scope(_ctx(tmp_path)) as store:
         assert store.close_calls == 0
 
+    assert store.close_calls == 1
+
+
+@pytest.mark.parametrize("use_context", [True, False])
+@pytest.mark.parametrize("kind", ["sqlite", "cognee"])
+async def test_resolution_scope_owns_store_through_cancellation(
+    deps_module, monkeypatch, tmp_path, use_context, kind
+):
+    ctx = _ctx(tmp_path) if use_context else None
+    resolution = SimpleNamespace(ctx=ctx, username="alice", project_name="demo")
+    store = _FakeStore()
+    calls = []
+
+    async def open_store(*args, **kwargs):
+        calls.append((args, kwargs))
+        return store
+
+    monkeypatch.setattr(deps_module, f"make_{kind}_store_for_context", open_store)
+    monkeypatch.setattr(deps_module, f"make_{kind}_store", open_store)
+    scope = getattr(deps_module, f"{kind}_store_for_resolution_scope")
+    options = {"load_graph_state": False} if kind == "sqlite" else {}
+    with pytest.raises(asyncio.CancelledError):
+        async with scope(resolution, **options) as opened:
+            assert opened is store
+            raise asyncio.CancelledError
+
+    assert calls == [((ctx,) if use_context else ("alice", "demo"), options)]
     assert store.close_calls == 1
 
 

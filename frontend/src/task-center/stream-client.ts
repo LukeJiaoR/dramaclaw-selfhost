@@ -8,8 +8,8 @@ export interface StreamClientOptions {
   onEvent: (task: TaskState, source: "live" | "snapshot") => void;
   onDelete: (taskKey: string) => void;
   onHealth: (h: StreamHealth) => void;
-  /** Fires when FSM enters `connected` after a reconnect — provider uses this to rehydrate via GET /tasks. */
-  onReconnected?: () => void;
+  /** The server emits the first heartbeat immediately after establishing its comparison baseline. */
+  onHeartbeat?: (first: boolean) => void;
   /** Called when FSM enters `polling` — provider should start GET /tasks fallback. */
   onPollingStart?: () => void;
   onPollingStop?: () => void;
@@ -55,10 +55,8 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
-  let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
   let polling = false;
   let closed = false;
-  let wasDisconnected = false;
   let everConnected = false;
   let unrecoverableFired = false;
   let regionSwitchHandler: (() => void) | null = null;
@@ -71,12 +69,6 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
   const useSnapshotParam = opts.snapshotQueryParam ?? false;
   const maxInitialFailures = opts.maxInitialFailures ?? DEFAULT_MAX_INITIAL_FAILURES;
 
-  // When the provider passes snapshotQueryParam=true, the server is told NOT to
-  // replay tasks on connect — so every incoming event is live. Only arm the
-  // snapshot-suppression window when the server is actually sending a snapshot
-  // (initial connect w/o the param, or reconnect where server replays state).
-  let pendingSnapshotWindow = !useSnapshotParam;
-
   function resetWatchdog() {
     if (watchdogTimer) clearTimeout(watchdogTimer);
     watchdogTimer = setTimeout(() => {
@@ -88,10 +80,8 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
   function clearTimers() {
     if (reconnectTimer) clearTimeout(reconnectTimer);
     if (watchdogTimer) clearTimeout(watchdogTimer);
-    if (snapshotTimer) clearTimeout(snapshotTimer);
     reconnectTimer = null;
     watchdogTimer = null;
-    snapshotTimer = null;
   }
 
   function stopForSessionLoss() {
@@ -152,18 +142,6 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
       opts.onPollingStop?.();
     }
     opts.onHealth("connected");
-    if (wasDisconnected) {
-      wasDisconnected = false;
-      opts.onReconnected?.();
-      // On reconnect, server may replay state regardless of the original param,
-      // so briefly treat new events as snapshot until first heartbeat OR 500ms.
-      pendingSnapshotWindow = true;
-      if (snapshotTimer) clearTimeout(snapshotTimer);
-      snapshotTimer = setTimeout(() => {
-        pendingSnapshotWindow = false;
-        snapshotTimer = null;
-      }, 500);
-    }
     resetWatchdog();
   }
 
@@ -186,17 +164,21 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
     if (useSnapshotParam) params.set("snapshot", "false");
     const qs = params.toString();
     const url = qs ? `${opts.streamPath}?${qs}` : opts.streamPath;
-    es = new EventSource(url, { withCredentials: true });
-    es.addEventListener("task_updated", (e) => {
+    const connection = new EventSource(url, { withCredentials: true });
+    es = connection;
+    let firstHeartbeat = true;
+    connection.addEventListener("task_updated", (e) => {
+      if (es !== connection) return;
       try {
         const task = JSON.parse((e as MessageEvent).data) as TaskState;
-        opts.onEvent(task, pendingSnapshotWindow ? "snapshot" : "live");
+        opts.onEvent(task, !useSnapshotParam && firstHeartbeat ? "snapshot" : "live");
       } catch (err) {
         console.error("[stream-client] task_updated parse failed", err);
       }
       handleStreamHealthy();
     });
-    es.addEventListener("deleted", (e) => {
+    connection.addEventListener("deleted", (e) => {
+      if (es !== connection) return;
       try {
         const payload = JSON.parse((e as MessageEvent).data) as { task_key: string };
         opts.onDelete(payload.task_key);
@@ -205,11 +187,14 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
       }
       handleStreamHealthy();
     });
-    es.addEventListener("heartbeat", () => {
-      pendingSnapshotWindow = false;
+    connection.addEventListener("heartbeat", () => {
+      if (es !== connection) return;
       handleStreamHealthy();
+      opts.onHeartbeat?.(firstHeartbeat);
+      firstHeartbeat = false;
     });
-    es.onerror = () => {
+    connection.onerror = () => {
+      if (es !== connection) return;
       handleFailure("eventsource error");
     };
     resetWatchdog();
@@ -232,7 +217,6 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
       es.close();
       es = null;
     }
-    wasDisconnected = true;
     reconnectAttempt += 1;
 
     // Cold-start failure budget: if we have never once connected and we've
@@ -250,12 +234,12 @@ export function createStreamClient(opts: StreamClientOptions): StreamClient {
       return;
     }
 
-    // pendingSnapshotWindow is re-armed in handleStreamHealthy() on the next
-    // successful connect, with a timer we can cancel on close(). Don't set it here.
-    if (reconnectAttempt >= FAILED_CYCLES_BEFORE_POLLING && !polling) {
-      polling = true;
+    if (reconnectAttempt >= FAILED_CYCLES_BEFORE_POLLING) {
+      if (!polling) {
+        polling = true;
+        opts.onPollingStart?.();
+      }
       opts.onHealth("polling");
-      opts.onPollingStart?.();
     } else {
       opts.onHealth("reconnecting");
     }

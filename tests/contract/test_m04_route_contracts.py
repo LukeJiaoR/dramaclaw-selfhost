@@ -265,14 +265,10 @@ def m04_client_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         assert project_id == _PROJECT
         return ctx
 
-    async def resolve_character_project(project: str, user: dict, *, required_role: str = "editor"):
-        assert project == _PROJECT
-        return ctx, "alice", _PROJECT, project_dir, str(project_dir), store
-
     async def make_store_for_context(_ctx, **_kwargs):
         return store
 
-    async def make_store(_username: str, _project: str):
+    async def make_store(_username: str, _project: str, **_kwargs):
         return store
 
     def static_url(_ctx, rel_path: str, local_path=None):
@@ -282,17 +278,9 @@ def m04_client_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(module, "resolve_project_scope", resolve_project_scope)
     monkeypatch.setattr(projects, "resolve_project_context", resolve_project_context)
     monkeypatch.setattr(generation, "_resolve_generation_project", resolve_project_scope)
-    monkeypatch.setattr(characters, "_resolve_character_project", resolve_character_project)
-    monkeypatch.setattr(characters, "make_sqlite_store_for_context", make_store_for_context)
-    # 打在 ``deps`` 上：角色列表 / identities 走 ``_character_project_scope``，里头的
-    # ``sqlite_store_for_context_scope`` 是按 ``deps`` 模块全局解析工厂的，打 route
-    # 模块够不着——同时也把 scope 的 ``finally: close()`` 纳进了这条合同的覆盖面。
     monkeypatch.setattr(deps, "make_sqlite_store_for_context", make_store_for_context)
-    monkeypatch.setattr(props, "make_sqlite_store_for_context", make_store_for_context)
-    monkeypatch.setattr(props, "make_sqlite_store", make_store)
+    monkeypatch.setattr(deps, "make_sqlite_store", make_store)
     monkeypatch.setattr(projects, "make_sqlite_store_for_context", make_store_for_context)
-    monkeypatch.setattr(generation, "make_sqlite_store_for_context", make_store_for_context)
-    monkeypatch.setattr(generation, "make_sqlite_store", make_store)
     monkeypatch.setattr(generation, "get_state_dir", lambda *_: str(state_dir))
     for module in (characters, props, projects):
         monkeypatch.setattr(module, "make_static_url_for_context", static_url)

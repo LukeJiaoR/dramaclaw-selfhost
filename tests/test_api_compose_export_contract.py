@@ -22,9 +22,10 @@ def _client(monkeypatch, tmp_path) -> TestClient:
     from novelvideo.api.routes import generation
     from novelvideo.api.deps import ProjectResolution
 
-    async def fake_make_sqlite_store(username, project):
+    async def fake_make_sqlite_store(username, project, *, load_graph_state):
         assert username == "alice"
         assert project == "demo"
+        assert not load_graph_state
         return _FakeStore()
 
     async def fake_resolve_project_scope(project, user, *, required_role="viewer"):
@@ -42,7 +43,7 @@ def _client(monkeypatch, tmp_path) -> TestClient:
     app.include_router(generation.router)
     app.dependency_overrides[generation.get_api_user] = lambda: {"username": "alice"}
     monkeypatch.setattr(generation, "resolve_project_scope", fake_resolve_project_scope)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     return TestClient(app)
 
 

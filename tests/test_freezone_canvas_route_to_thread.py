@@ -1,10 +1,10 @@
-"""HTTP 路径上的画布保存必须通过异步适配器移出事件循环。
+"""HTTP 路径上的画布存储操作必须通过异步适配器移出事件循环。
 
 `save_canvas` 会同步等待当前配置的画布写互斥并执行同步文件 I/O。四个异步 HTTP
 handler 必须 `await canvas_store.save_canvas_async(...)`，不得直接调用同步的
 `save_canvas`；互斥的等待算法和作用范围由注入的端口实现决定，不属于本模块契约。
 
-两条用例分工：
+保存路径用例分工：
 
 1. `test_put_canvas_keeps_the_event_loop_alive_while_lock_is_held` —— 真锁争用
    ＋ 真 handler，证 `:11639` 那处确实走了线程。心跳探针沿用
@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
 from novelvideo.api.routes import freezone as freezone_routes
 from novelvideo.api.schemas import CanvasPayload
@@ -169,6 +170,77 @@ async def test_put_canvas_keeps_the_event_loop_alive_while_lock_is_held(
     assert json.loads(canvas_file.read_text(encoding="utf-8"))["nodes"] == [
         {"id": "saved_off_loop"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("route", "operations"),
+    [
+        ("list_canvases", ("ensure_default_canvas", "list_canvases")),
+        ("get_canvas_revision", ("ensure_default_canvas", "read_canvas")),
+        ("get_canvas", ("ensure_default_canvas", "read_canvas")),
+        ("list_canvas_history", ("list_canvas_history",)),
+        ("init_freezone", ("ensure_default_canvas",)),
+    ],
+)
+async def test_canvas_metadata_runs_off_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, operations: tuple[str, ...]
+) -> None:
+    _seed_canvas(_patch_freezone_project(monkeypatch, tmp_path))
+    loop_thread = threading.get_ident()
+    calls = []
+
+    def track(operation):
+        def wrapped(*args, **kwargs):
+            assert threading.get_ident() != loop_thread
+            calls.append(operation.__name__)
+            return operation(*args, **kwargs)
+
+        return wrapped
+
+    store = freezone_routes.canvas_store
+    for name in operations:
+        monkeypatch.setattr(store, name, track(getattr(store, name)))
+
+    kwargs = {} if route in {"list_canvases", "init_freezone"} else {"canvas_id": "default"}
+    response = await getattr(freezone_routes, route)(
+        project="proj_freezone", user={"username": "admin", "id": "owner_1"}, **kwargs
+    )
+    assert response["ok"] is True
+    assert calls == list(operations)
+
+
+@pytest.mark.parametrize(
+    ("route", "operation"),
+    [
+        ("restore_canvas_history", "restore_canvas_version"),
+        ("delete_canvas", "soft_delete_canvas"),
+    ],
+)
+async def test_canvas_mutations_translate_worker_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, operation: str
+) -> None:
+    _patch_freezone_project(monkeypatch, tmp_path)
+    loop_thread = threading.get_ident()
+
+    async def archive(*args, **kwargs):
+        pass
+
+    def corrupt(*args, **kwargs):
+        assert threading.get_ident() != loop_thread
+        raise freezone_routes.canvas_store.CanvasCorruptError("invalid canvas")
+
+    monkeypatch.setattr(freezone_routes.chat_service, "archive_codex_canvas_threads", archive)
+    monkeypatch.setattr(freezone_routes.canvas_store, operation, corrupt)
+    kwargs = {"body": {"history_id": "backup", "base_revision": 1}} if route == "restore_canvas_history" else {}
+    with pytest.raises(HTTPException) as error:
+        await getattr(freezone_routes, route)(
+            project="proj_freezone",
+            canvas_id="default",
+            user={"username": "admin", "id": "owner_1"},
+            **kwargs,
+        )
+    assert error.value.status_code == 500
+    assert error.value.detail == "invalid canvas"
 
 
 def test_freezone_routes_never_call_save_canvas_synchronously() -> None:

@@ -12,11 +12,10 @@ from fastapi import APIRouter, Depends, Query
 from novelvideo.api.asset_metadata import newest_updated_at, tree_updated_at, utc_iso
 from novelvideo.api.auth import get_api_user
 from novelvideo.api.deps import (
-    may_run_asset_repair,
-    make_sqlite_store,
-    make_sqlite_store_for_context,
     make_static_url_for_context,
+    may_run_asset_repair,
     resolve_project_scope,
+    sqlite_store_for_resolution_scope,
 )
 from novelvideo.api.schemas import PropCreate, PropReferenceGenerateRequest, PropUpdate
 from novelvideo.models import NovelProp, build_prop_menu
@@ -171,10 +170,6 @@ def _rename_prop_asset_dir(project_dir: Path, old_name: str, new_name: str) -> N
     move_asset_dir(project_dir / "assets" / "props", old_name, new_name)
 
 
-async def _require_prop(store: SQLiteStore, name: str) -> NovelProp | None:
-    return await store.get_prop(name)
-
-
 async def _heal_path_unsafe_prop_names(store: SQLiteStore, project_dir: Path) -> dict[str, str]:
     """修好库里名字带斜杠的存量道具，原名转成别名。
 
@@ -198,16 +193,17 @@ async def list_props(
     user: dict = Depends(get_api_user),
 ):
     resolved = await resolve_project_scope(project, user, required_role="viewer")
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx, load_graph_state=False)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
     project_dir = resolved.project_dir
-    if may_run_asset_repair(resolved.ctx):
-        await _heal_path_unsafe_prop_names(store, project_dir)
-    props = await store.list_props()
-    global_names = {prop.name for prop in props}
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        if may_run_asset_repair(resolved.ctx):
+            await _heal_path_unsafe_prop_names(store, project_dir)
+        props = await store.list_props()
+        local_payloads = []
+        if scope in {"local", "all"}:
+            local_payloads = await _local_episode_prop_payloads(
+                store=store, global_prop_names={prop.name for prop in props}
+            )
+
     data: list[dict[str, Any]] = []
     if scope in {"global", "all"}:
         global_payloads = await asyncio.to_thread(
@@ -223,8 +219,7 @@ async def list_props(
             ]
         )
         data.extend(global_payloads)
-    if scope in {"local", "all"}:
-        data.extend(await _local_episode_prop_payloads(store=store, global_prop_names=global_names))
+    data.extend(local_payloads)
     return {
         "ok": True,
         "data": data,
@@ -238,30 +233,26 @@ async def create_prop(
     user: dict = Depends(get_api_user),
 ):
     resolved = await resolve_project_scope(project, user, required_role="editor")
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
     project_dir = resolved.project_dir
     # 在查重之前消毒，否则两个只差斜杠的名字会双双通过查重、后写的静默覆盖先写的。
     name = path_safe_asset_name(str(body.name or "").strip())
     if not name:
         return {"ok": False, "error": "Prop name is required"}
-    existing = await store.get_prop(name)
-    if existing is not None:
-        return {"ok": False, "error": f"Prop '{name}' already exists"}
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        existing = await store.get_prop(name)
+        if existing is not None:
+            return {"ok": False, "error": f"Prop '{name}' already exists"}
 
-    prop = NovelProp(
-        name=name,
-        aliases=body.aliases,
-        prop_type=body.prop_type,
-        visual_prompt=body.visual_prompt,
-        description=body.description,
-        owner=body.owner,
-        notes=body.notes,
-    )
-    await store.add_prop(prop)
+        prop = NovelProp(
+            name=name,
+            aliases=body.aliases,
+            prop_type=body.prop_type,
+            visual_prompt=body.visual_prompt,
+            description=body.description,
+            owner=body.owner,
+            notes=body.notes,
+        )
+        await store.add_prop(prop)
     return {
         "ok": True,
         "data": _prop_payload(prop, ctx=resolved.ctx, project_dir=project_dir),
@@ -276,34 +267,30 @@ async def update_prop(
     user: dict = Depends(get_api_user),
 ):
     resolved = await resolve_project_scope(project, user, required_role="editor")
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    project_dir = resolved.project_dir
-    prop = await _require_prop(store, name)
-    if prop is None:
-        return {"ok": False, "error": f"Prop '{name}' not found"}
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        project_dir = resolved.project_dir
+        prop = await store.get_prop(name)
+        if prop is None:
+            return {"ok": False, "error": f"Prop '{name}' not found"}
 
-    updates = body.model_dump(exclude_unset=True, exclude_none=True)
-    # 在挪目录之前消毒：store.rename_prop 里也会消毒，但目录迁移先于它执行，
-    # 不在这里统一就会出现「库里 a_b、盘上 a/b」的错位。
-    requested_name = path_safe_asset_name(str(updates.pop("name", "") or "").strip())
-    if requested_name and requested_name != prop.name:
-        if await store.get_prop(requested_name) is not None:
-            return {"ok": False, "error": f"Prop '{requested_name}' already exists"}
-        try:
-            _rename_prop_asset_dir(project_dir, prop.name, requested_name)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        renamed = await store.rename_prop(prop.name, requested_name)
-        if not renamed:
-            return {"ok": False, "error": f"Prop '{prop.name}' rename failed"}
-        prop = await _require_prop(store, requested_name) or prop
-    if updates:
-        await store.update_prop(prop.name, **updates)
-        prop = await _require_prop(store, prop.name) or prop
+        updates = body.model_dump(exclude_unset=True, exclude_none=True)
+        # 在挪目录之前消毒：store.rename_prop 里也会消毒，但目录迁移先于它执行，
+        # 不在这里统一就会出现「库里 a_b、盘上 a/b」的错位。
+        requested_name = path_safe_asset_name(str(updates.pop("name", "") or "").strip())
+        if requested_name and requested_name != prop.name:
+            if await store.get_prop(requested_name) is not None:
+                return {"ok": False, "error": f"Prop '{requested_name}' already exists"}
+            try:
+                _rename_prop_asset_dir(project_dir, prop.name, requested_name)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            renamed = await store.rename_prop(prop.name, requested_name)
+            if not renamed:
+                return {"ok": False, "error": f"Prop '{prop.name}' rename failed"}
+            prop = await store.get_prop(requested_name) or prop
+        if updates:
+            await store.update_prop(prop.name, **updates)
+            prop = await store.get_prop(prop.name) or prop
 
     return {
         "ok": True,
@@ -318,15 +305,11 @@ async def delete_prop(
     user: dict = Depends(get_api_user),
 ):
     resolved = await resolve_project_scope(project, user, required_role="editor")
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    prop = await _require_prop(store, name)
-    if prop is None:
-        return {"ok": False, "error": f"Prop '{name}' not found"}
-    deleted = await store.delete_prop(prop.name)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        prop = await store.get_prop(name)
+        if prop is None:
+            return {"ok": False, "error": f"Prop '{name}' not found"}
+        deleted = await store.delete_prop(prop.name)
     return {"ok": True, "data": {"deleted": deleted}}
 
 
@@ -342,14 +325,10 @@ async def generate_prop_reference(
     username = resolved.username
     project_name = resolved.project_name
     output_dir = resolved.output_dir
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
     style = (body.style if body else "") or _project_style(username, project_name)
     model = str(body.model if body else "").strip()
-    prop = await _require_prop(store, name)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        prop = await store.get_prop(name)
     if prop is None:
         return {"ok": False, "error": f"Prop '{name}' not found"}
     if not (prop.visual_prompt or prop.description or prop.name):

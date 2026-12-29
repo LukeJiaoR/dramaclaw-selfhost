@@ -9,7 +9,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from novelvideo.api import deps
 from novelvideo.project_context import ProjectContext
+from novelvideo.services import beat_video_prompt
 
 
 pytestmark = pytest.mark.m09
@@ -22,6 +24,21 @@ class DummySqliteStore:
     characters: list[dict] = field(default_factory=list)
     sketch_colors: dict[str, str] = field(default_factory=dict)
     source_text: str = ""
+    closed: bool = False
+    reads: int = 0
+
+    async def close(self):
+        self.closed = True
+
+    async def get_script_for_prompt(self, episode_number: int, beat_number: int):
+        self.reads += 1
+        return await self.get_script_as_dict(episode_number), "version-1"
+
+    async def save_generated_beat_prompt(
+        self, episode_number: int, beat_number: int, *, field, prompt, expected_version
+    ):
+        assert expected_version == "version-1"
+        return await self.update_beat_asset(episode_number, beat_number, **{field: prompt})
 
     async def get_script_as_dict(self, episode: int):
         return {"episode": episode, "beats": [dict(beat) for beat in self.beats]}
@@ -130,13 +147,13 @@ def _client(
         )
 
     monkeypatch.setattr(scripts, "resolve_project_scope", fake_resolve_project_scope)
-    monkeypatch.setattr(scripts, "make_sqlite_store", _make_sqlite_store)
+    monkeypatch.setattr(deps, "make_sqlite_store", _make_sqlite_store)
     monkeypatch.setattr(
-        scripts,
+        deps,
         "make_sqlite_store_for_context",
         lambda _ctx: _make_sqlite_store("admin", "demo"),
     )
-    monkeypatch.setattr(scripts, "make_cognee_store", _make_cognee_store)
+    monkeypatch.setattr(deps, "make_cognee_store", _make_cognee_store)
     if usage_meter is not None:
         monkeypatch.setattr(scripts, "get_usage_meter", lambda: usage_meter)
 
@@ -190,10 +207,12 @@ def test_generate_seedance2_prompt_updates_config_json(monkeypatch, tmp_path):
         seen.update(kwargs)
         beat = kwargs["beat"]
         beat["seedance2_config_json"] = saved_json
-        await kwargs["store"].update_beat_asset(
+        await kwargs["store"].save_generated_beat_prompt(
             episode_number=kwargs["episode"],
             beat_number=int(beat["beat_number"]),
-            seedance2_config_json=saved_json,
+            field="seedance2_config_json",
+            prompt=saved_json,
+            expected_version=kwargs["expected_version"],
         )
         return saved_json
 
@@ -272,10 +291,12 @@ def test_generate_seedance2_prompt_reserves_feature_credit_and_confirms(
     async def _generate_seedance2_prompt_for_panel(**kwargs):
         beat = kwargs["beat"]
         beat["seedance2_config_json"] = saved_json
-        await kwargs["store"].update_beat_asset(
+        await kwargs["store"].save_generated_beat_prompt(
             episode_number=kwargs["episode"],
             beat_number=int(beat["beat_number"]),
-            seedance2_config_json=saved_json,
+            field="seedance2_config_json",
+            prompt=saved_json,
+            expected_version=kwargs["expected_version"],
         )
         return saved_json
 
@@ -413,7 +434,6 @@ def test_generate_seedance2_prompt_requires_next_beat_for_first_last_mode(
 def test_generate_beat_video_prompt_updates_first_frame_video_prompt(
     monkeypatch, tmp_path
 ):
-    from novelvideo.api.routes import scripts
 
     seen = {}
 
@@ -422,7 +442,7 @@ def test_generate_beat_video_prompt_updates_first_frame_video_prompt(
         return "generated first frame motion prompt"
 
     monkeypatch.setattr(
-        scripts,
+        beat_video_prompt,
         "_generate_single_beat_video_prompt",
         _generate_single_beat_video_prompt,
     )
@@ -452,6 +472,7 @@ def test_generate_beat_video_prompt_updates_first_frame_video_prompt(
     assert response.status_code == 200
     payload = response.json()
     assert payload["ok"] is True
+    assert store.closed and store.reads == 1
     assert payload["data"]["field"] == "video_prompt"
     assert payload["data"]["prompt"] == "generated first frame motion prompt"
     assert payload["data"]["beat"]["video_prompt"] == "generated first frame motion prompt"
@@ -513,7 +534,7 @@ def test_generate_beat_video_prompt_enqueues_project_task_in_celery_mode(
 
     monkeypatch.setattr(scripts, "resolve_project_scope", fake_resolve_project_scope)
     monkeypatch.setattr(
-        scripts,
+        deps,
         "make_sqlite_store_for_context",
         fake_make_sqlite_store_for_context,
     )
@@ -539,6 +560,7 @@ def test_generate_beat_video_prompt_enqueues_project_task_in_celery_mode(
     assert payload["task_type"] == "beat_video_prompt"
     assert payload["task_id"] == "task_prompt_1"
     assert payload["task_key"].startswith("task:beat_video_prompt:project:proj_123:")
+    assert store.closed and store.reads == 1
     assert enqueued["ctx"] is ctx
     assert enqueued["task_type"] == "beat_video_prompt"
     assert enqueued["queue_kind"] == "default"
@@ -548,6 +570,7 @@ def test_generate_beat_video_prompt_enqueues_project_task_in_celery_mode(
         "episode": 1,
         "beat_num": 1,
         "field": "video_prompt",
+        "expected_version": "version-1",
         "language": "en",
         "output_dir": str(tmp_path),
         "display_name": "生成提示词 · EP1 / Beat 1",
@@ -602,7 +625,7 @@ def test_generate_beat_video_prompt_rejects_missing_media_before_enqueue(
 
     monkeypatch.setattr(scripts, "resolve_project_scope", fake_resolve_project_scope)
     monkeypatch.setattr(
-        scripts,
+        deps,
         "make_sqlite_store_for_context",
         fake_make_sqlite_store_for_context,
     )
@@ -636,7 +659,6 @@ async def test_generate_beat_video_prompt_does_not_save_fallback_on_agent_failur
     monkeypatch, tmp_path
 ):
     from novelvideo.agents import global_video_optimizer
-    from novelvideo.api.routes import scripts
     from novelvideo.utils.path_resolver import PathResolver
 
     sketch_path = PathResolver(str(tmp_path), 1).sketch(1)
@@ -673,7 +695,7 @@ async def test_generate_beat_video_prompt_does_not_save_fallback_on_agent_failur
     )
 
     with pytest.raises(RuntimeError, match="model unavailable"):
-        await scripts._generate_and_save_beat_video_prompt(
+        await beat_video_prompt.generate_and_save_beat_video_prompt(
             store=store,
             output_dir=tmp_path,
             episode_num=1,
@@ -691,7 +713,6 @@ async def test_generate_beat_video_prompt_uses_superpower_single_beat_optimizer(
     monkeypatch, tmp_path
 ):
     from novelvideo.agents import global_video_optimizer
-    from novelvideo.api.routes import scripts
     from novelvideo.utils.path_resolver import PathResolver
 
     sketch_path = PathResolver(str(tmp_path), 1).sketch(1)
@@ -752,7 +773,7 @@ async def test_generate_beat_video_prompt_uses_superpower_single_beat_optimizer(
         sketch_colors={"男主_青年": "#00ff00 GREEN"},
     )
 
-    result = await scripts._generate_and_save_beat_video_prompt(
+    result = await beat_video_prompt.generate_and_save_beat_video_prompt(
         store=store,
         output_dir=tmp_path,
         project_name="demo",
@@ -779,7 +800,6 @@ async def test_generate_beat_video_prompt_uses_superpower_single_beat_optimizer(
 
 
 def test_generate_beat_video_prompt_updates_keyframe_prompt(monkeypatch, tmp_path):
-    from novelvideo.api.routes import scripts
 
     seen = {}
 
@@ -788,7 +808,7 @@ def test_generate_beat_video_prompt_updates_keyframe_prompt(monkeypatch, tmp_pat
         return "generated first last frame prompt"
 
     monkeypatch.setattr(
-        scripts,
+        beat_video_prompt,
         "_generate_single_beat_keyframe_prompt",
         _generate_single_beat_keyframe_prompt,
     )
@@ -852,3 +872,40 @@ def test_generate_beat_video_prompt_requires_next_beat_for_keyframe(
         "error": "这是最后一个 Beat，无法生成首尾帧过渡提示词",
     }
     assert store.updates == []
+
+
+def test_seedance2_conflict_preserves_manual_prompt_and_settles_reservation(monkeypatch, tmp_path):
+    from novelvideo.seedance2_i2v import panel_service
+    from novelvideo.seedance2_i2v.prompt import Seedance2PromptGeneration
+
+    meter = DummyUsageMeter()
+    client, store = _client(
+        monkeypatch,
+        tmp_path,
+        [{"beat_number": 1, "seedance2_config_json": "{}"}],
+        ctx=_project_ctx(tmp_path),
+        usage_meter=meter,
+    )
+    manual = json.dumps({"final_prompt": "hand-edited"})
+
+    async def generate(**kwargs):
+        store.beats[0]["seedance2_config_json"] = manual
+        return Seedance2PromptGeneration(prompt="late model answer", used_ai=True, draft_prompt="")
+
+    async def reject_stale_write(**kwargs):
+        assert kwargs["field"] == "seedance2_config_json"
+        assert kwargs["expected_version"] == "version-1"
+        return False
+
+    monkeypatch.setattr(panel_service, "build_seedance2_project_assets", lambda **kwargs: [])
+    monkeypatch.setattr(panel_service, "generate_seedance2_prompt", generate)
+    monkeypatch.setattr(store, "save_generated_beat_prompt", reject_stale_write)
+    response = client.post("/projects/demo/episodes/1/beats/1/seedance2-prompt/generate", json={})
+    assert response.status_code == 409
+    assert response.json()["code"] == "BEAT_PROMPT_CONFLICT"
+    assert store.beats[0]["seedance2_config_json"] == manual
+    assert store.updates == []
+    assert store.closed and store.reads == 1
+    assert len(meter.interrupted_calls) == 1
+    assert meter.confirm_calls == []
+    assert meter.clear_count == 1

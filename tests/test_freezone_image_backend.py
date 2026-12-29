@@ -4,6 +4,7 @@ import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import unquote, urlsplit
 
 import pytest
@@ -2631,8 +2632,10 @@ async def test_get_canvas_refreshes_beat_preset_from_mainline_context(
         encoding="utf-8",
     )
 
+    close = AsyncMock()
+
     async def fake_make_sqlite_store_for_context(_ctx):
-        return SimpleNamespace(close=lambda: None)
+        return SimpleNamespace(close=close)
 
     async def fake_build_beat_preset_context(**kwargs):
         assert kwargs["episode"] == 1
@@ -2714,6 +2717,7 @@ async def test_get_canvas_refreshes_beat_preset_from_mainline_context(
         user={"username": "admin", "id": "owner_1"},
     )
 
+    close.assert_awaited_once_with()
     data = result["data"]
     assert data["revision"] == 7
     assert {node["id"] for node in data["nodes"]} == {
@@ -4906,6 +4910,66 @@ async def test_freezone_story_script_job_uses_model_visible_chars_for_billing(
     assert captured["payload"]["billing"] == {"billable_chars": 9}
 
 
+async def test_beat_lookup_closes_lightweight_store_for_missing_beat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _project_ctx(tmp_path)
+    store = _FakeContextBeatStore()
+    store.close = AsyncMock()
+    factory = AsyncMock(return_value=store)
+    monkeypatch.setattr(freezone_routes, "make_sqlite_store_for_context", factory)
+
+    with pytest.raises(HTTPException) as error:
+        await freezone_routes._beat_for_capture(ctx, 1, 99)
+    assert error.value.status_code == 404
+    factory.assert_awaited_once_with(ctx, load_graph_state=False)
+    store.close.assert_awaited_once_with()
+
+
+async def test_asset_sync_closes_store_when_scene_read_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _project_ctx(tmp_path)
+    monkeypatch.setattr(
+        freezone_routes,
+        "_resolve_freezone_project",
+        AsyncMock(return_value=(ctx, "admin", "demo", ctx.output_dir, str(ctx.output_dir))),
+    )
+    store = SimpleNamespace(
+        get_all_characters=lambda: [],
+        list_scenes=AsyncMock(side_effect=RuntimeError("scene read failed")),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(
+        freezone_routes, "make_sqlite_store_for_context", AsyncMock(return_value=store)
+    )
+
+    with pytest.raises(RuntimeError, match="scene read failed"):
+        await freezone_routes.freezone_sync_asset_library_from_mainline(
+            project=ctx.project_id, user={"username": "admin"}
+        )
+    store.close.assert_awaited_once_with()
+
+
+async def test_invalid_beat_filter_does_not_open_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _project_ctx(tmp_path)
+    monkeypatch.setattr(
+        freezone_routes,
+        "_resolve_freezone_project",
+        AsyncMock(return_value=(ctx, "admin", "demo", ctx.output_dir, str(ctx.output_dir))),
+    )
+    factory = AsyncMock()
+    monkeypatch.setattr(freezone_routes, "make_sqlite_store_for_context", factory)
+    with pytest.raises(HTTPException) as error:
+        await freezone_routes.list_freezone_beat_context_assets(
+            project=ctx.project_id, beat=8, user={"username": "admin"}
+        )
+    assert error.value.status_code == 400
+    factory.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_sketch_from_context_uses_beat_db_and_routes_to_gen_without_source(
     tmp_path: Path,
@@ -4917,7 +4981,7 @@ async def test_sketch_from_context_uses_beat_db_and_routes_to_gen_without_source
     async def fake_resolve_freezone_project(*_args, **_kwargs):
         return ctx, "admin", "demo", ctx.output_dir, str(ctx.output_dir)
 
-    async def fake_make_sqlite_store_for_context(_ctx):
+    async def fake_make_sqlite_store_for_context(_ctx, *, load_graph_state=True):
         return _FakeContextBeatStore()
 
     async def fake_enqueue_project_task(_ctx: ProjectContext, **kwargs):
@@ -4974,7 +5038,7 @@ async def test_frame_from_context_uses_sketch_as_base_and_optional_background_re
     async def fake_resolve_freezone_project(*_args, **_kwargs):
         return ctx, "admin", "demo", ctx.output_dir, str(ctx.output_dir)
 
-    async def fake_make_sqlite_store_for_context(_ctx):
+    async def fake_make_sqlite_store_for_context(_ctx, *, load_graph_state=True):
         return _FakeContextBeatStore()
 
     async def fake_enqueue_project_task(_ctx: ProjectContext, **kwargs):
@@ -5039,7 +5103,7 @@ async def test_frame_from_context_infers_landscape_from_sketch_and_medium_qualit
     async def fake_resolve_freezone_project(*_args, **_kwargs):
         return ctx, "admin", "demo", ctx.output_dir, str(ctx.output_dir)
 
-    async def fake_make_sqlite_store_for_context(_ctx):
+    async def fake_make_sqlite_store_for_context(_ctx, *, load_graph_state=True):
         return _FakeContextBeatStore()
 
     async def fake_enqueue_project_task(_ctx: ProjectContext, **kwargs):

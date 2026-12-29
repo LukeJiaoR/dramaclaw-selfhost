@@ -63,10 +63,6 @@ def _client(monkeypatch, tmp_path, store: _CharacterStore):
     project_dir.mkdir(parents=True)
     ctx = SimpleNamespace(project_id="proj_demo", output_dir=project_dir, is_home_node=True)
 
-    # 打在解析层而不是 ``_resolve_character_project`` 上：后者只是裸版本，读取路径
-    # 走的是 ``_character_project_scope``。把假货塞在这一层，两条路上的
-    # ``async with`` / ``try/finally`` 都是真代码在跑，``store.close()`` 才是被生产
-    # 代码调用的，用例里那些 ``close_calls`` 断言才有意义。
     async def fake_resolve_project_scope(project: str, user: dict, *, required_role: str = "viewer"):
         return SimpleNamespace(
             ctx=ctx,
@@ -83,10 +79,6 @@ def _client(monkeypatch, tmp_path, store: _CharacterStore):
         return store
 
     monkeypatch.setattr(characters, "resolve_project_scope", fake_resolve_project_scope)
-    # 两处都要打。裸 ``_resolve_character_project`` 用的是 ``characters`` 上 import
-    # 进来的名字；scope 里的 ``sqlite_store_for_context_scope`` 是在 ``deps`` 上按
-    # 模块全局解析工厂的，只打 route 模块会打空——本轮修的正是这个坑。
-    monkeypatch.setattr(characters, "make_sqlite_store_for_context", fake_make_store_for_context)
     monkeypatch.setattr(deps, "make_sqlite_store_for_context", fake_make_store_for_context)
     monkeypatch.setattr(
         characters,
@@ -361,12 +353,30 @@ def test_delete_character_route_removes_character(monkeypatch, tmp_path):
         "data": {"name": "秦昭", "deleted": True},
     }
     assert store.get_character("秦昭") is None
+    assert store.close_calls == 1
 
 
-# 角色页的两条实际读取路径：进页面打角色列表，选中角色打 identities。它们此前拿到的是
-# ``_resolve_character_project()`` 返回的裸 store，正常返回、"角色不存在" 的提前返回、
-# 中途抛错三条路都没人调 ``close()``——每个请求留下一条 aiosqlite 连接加一个后台线程，
-# 指望 GC 收既不及时也不保证。下面按这三条路各钉一条。
+def test_character_write_closes_store_on_missing_character(monkeypatch, tmp_path):
+    store = _CharacterStore([])
+    client = _client(monkeypatch, tmp_path, store)
+
+    response = client.post("/projects/demo/characters/秦昭/delete")
+    assert response.json()["ok"] is False
+    assert store.close_calls == 1
+
+
+def test_character_selection_never_opens_the_store(monkeypatch, tmp_path):
+    from novelvideo.api.routes import characters
+
+    store = _CharacterStore([])
+    client = _client(monkeypatch, tmp_path, store)
+    monkeypatch.setattr(characters, "_character_image_selection_payload", lambda *_: {})
+
+    response = client.get("/projects/demo/character-image-selection")
+    assert response.json()["ok"] is True
+    assert store.load_graph_state_flags == []
+
+
 def test_list_characters_closes_the_store_on_the_normal_path(monkeypatch, tmp_path):
     store = _CharacterStore([NovelCharacter(name="秦昭", role="主角")])
     client = _client(monkeypatch, tmp_path, store)

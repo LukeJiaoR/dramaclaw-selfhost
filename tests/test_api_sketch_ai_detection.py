@@ -143,12 +143,12 @@ def _client(
     from novelvideo.agents import global_video_optimizer
     from novelvideo.api.routes import generation
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
         assert username == "alice"
         assert project == "demo"
         return store
 
-    async def fake_make_sqlite_store_for_context(context):
+    async def fake_make_sqlite_store_for_context(context, *, load_graph_state=True):
         assert context is ctx
         return store
 
@@ -175,10 +175,9 @@ def _client(
         )
 
     monkeypatch.setattr(generation, "_resolve_generation_project", fake_resolve_generation_project)
-    monkeypatch.setattr(generation, "make_sqlite_store", fake_make_sqlite_store)
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", fake_make_sqlite_store)
     monkeypatch.setattr(
-        generation,
-        "make_sqlite_store_for_context",
+        "novelvideo.api.deps.make_sqlite_store_for_context",
         fake_make_sqlite_store_for_context,
     )
     if usage_meter is not None:

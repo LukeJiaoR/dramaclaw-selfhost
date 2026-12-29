@@ -29,8 +29,15 @@ from novelvideo.task_backend.limits import (
     project_user_lane_active_limit,
 )
 from novelvideo.task_backend.queues import QUEUE_KINDS
-from novelvideo.task_identity import project_task_state_key, task_state_key
-from novelvideo.task_state import TaskState, get_task_manager, parse_task_timestamp
+from novelvideo.task_state import (
+    TaskFingerprint,
+    TaskState,
+    TaskStateManager,
+    get_task_manager,
+    parse_task_timestamp,
+    read_project_task_changes,
+    task_key_for_state,
+)
 from novelvideo.utils.static_urls import project_static_url
 
 logger = logging.getLogger("novelvideo.api.tasks")
@@ -266,23 +273,6 @@ def _task_log_fields(entries: list | None) -> dict:
 
 def _serialize_task(t: TaskState, *, ctx: ProjectContext | None = None) -> dict:
     metadata = t.metadata if isinstance(t.metadata, dict) else {}
-    if t.project_id:
-        key = project_task_state_key(
-            task_type=t.task_type,
-            project_id=t.project_id,
-            episode=t.episode,
-            beat_num=t.beat_num,
-            scope=t.scope,
-        )
-    else:
-        key = task_state_key(
-            task_type=t.task_type,
-            username=t.username,
-            project=t.project,
-            episode=t.episode,
-            beat_num=t.beat_num,
-            scope=t.scope,
-        )
     task_type_label = _TASK_TYPE_LABELS.get(t.task_type, t.task_type)
     metadata_display_name = str(metadata.get("display_name") or "").strip()
     episode_label = f" · ep{t.episode}" if t.episode else ""
@@ -306,7 +296,7 @@ def _serialize_task(t: TaskState, *, ctx: ProjectContext | None = None) -> dict:
     return {
         **payload,
         "error_code": metadata.get("error_code"),
-        "task_key": key,
+        "task_key": task_key_for_state(t),
         "task_type_label": task_type_label,
         "display_name": display_name,
         # display_name 一律是中文：要么这里按 task_type 拼，要么调用方
@@ -335,9 +325,20 @@ async def list_project_tasks(project: str, user: dict = Depends(get_api_user)):
         user=user, project_id=project, required_role="viewer"
     )
     mgr = get_task_manager()
-    tasks = await run_in_threadpool(mgr.list_tasks_for_project, ctx)
-    tasks.sort(key=lambda task: task.updated_at or task.created_at or "", reverse=True)
-    return {"ok": True, "data": [_serialize_task(t, ctx=ctx) for t in tasks]}
+
+    def read_tasks() -> list[dict]:
+        rows = mgr.list_tasks_for_project(ctx)
+        # CE already returns newest first. Older extension managers may not.
+        if type(mgr) is not TaskStateManager:
+            rows = sorted(
+                rows,
+                key=lambda task: task.updated_at or task.created_at or "",
+                reverse=True,
+            )
+        # Result URL conversion can stat files, so keep it on the worker too.
+        return [_serialize_task(t, ctx=ctx) for t in rows]
+
+    return {"ok": True, "data": await run_in_threadpool(read_tasks)}
 
 
 @router.get("/projects/{project}/tasks/limits")
@@ -424,17 +425,43 @@ async def get_project_task(
         user=user, project_id=project, required_role="viewer"
     )
     mgr = get_task_manager()
-    task = await run_in_threadpool(
-        mgr.get_task_for_project,
-        ctx,
-        task_type,
-        episode,
-        beat_num=beat_num,
-        scope=scope,
-    )
-    if not task:
+
+    def read_task() -> dict | None:
+        task = mgr.get_task_for_project(
+            ctx, task_type, episode, beat_num=beat_num, scope=scope
+        )
+        return _serialize_task(task, ctx=ctx) if task else None
+
+    payload = await run_in_threadpool(read_task)
+    if payload is None:
         return {"ok": True, "data": None, "message": "Task not found"}
-    return {"ok": True, "data": _serialize_task(task, ctx=ctx)}
+    return {"ok": True, "data": payload}
+
+
+def _project_task_events(
+    manager: TaskStateManager,
+    ctx: ProjectContext,
+    previous: dict[str, TaskFingerprint] | None,
+) -> tuple[dict[str, TaskFingerprint], list[dict[str, str]]]:
+    """Read a consistent delta, then serialize changed rows outside the read transaction."""
+    current, changed = read_project_task_changes(manager, ctx, previous)
+    events = [
+        {
+            "event": "task_updated",
+            "data": json.dumps(_serialize_task(task, ctx=ctx), ensure_ascii=False),
+        }
+        for task in changed
+    ]
+    if previous:
+        events.extend(
+            {
+                "event": "deleted",
+                "data": json.dumps({"task_key": key}, ensure_ascii=False),
+            }
+            for key in previous
+            if key not in current
+        )
+    return current, events
 
 
 @router.get("/projects/{project}/tasks/stream")
@@ -459,24 +486,10 @@ async def stream_project_tasks(
 
     async def event_generator(shutdown: anyio.Event):
         mgr = get_task_manager()
-        last: dict[str, tuple[str, float, str]] = {}
-        last_heartbeat = asyncio.get_event_loop().time()
-        last_auth_check = last_heartbeat
-
-        for t in await run_in_threadpool(mgr.list_tasks_for_project, ctx):
-            payload = _serialize_task(t, ctx=ctx)
-            key = payload["task_key"]
-            last[key] = (t.status, round(t.progress, 3), t.updated_at)
-            if snapshot:
-                yield {
-                    "event": "task_updated",
-                    "data": json.dumps(payload, ensure_ascii=False),
-                }
-
-        yield {
-            "event": "heartbeat",
-            "data": json.dumps({"ts": last_heartbeat}, ensure_ascii=False),
-        }
+        # None establishes a silent baseline. An empty previous snapshot emits all rows.
+        last: dict[str, TaskFingerprint] | None = {} if snapshot else None
+        last_heartbeat = None
+        last_auth_check = asyncio.get_running_loop().time()
 
         while True:
             try:
@@ -493,30 +506,13 @@ async def stream_project_tasks(
                 }
                 return
 
-            tasks = await run_in_threadpool(mgr.list_tasks_for_project, ctx)
-            seen: set[str] = set()
-            for t in tasks:
-                payload = _serialize_task(t, ctx=ctx)
-                key = payload["task_key"]
-                seen.add(key)
-                fp = (t.status, round(t.progress, 3), t.updated_at)
-                if last.get(key) != fp:
-                    yield {
-                        "event": "task_updated",
-                        "data": json.dumps(payload, ensure_ascii=False),
-                    }
-                    last[key] = fp
+            last, events = await run_in_threadpool(_project_task_events, mgr, ctx, last)
+            for event in events:
+                yield event
 
-            for key in list(last.keys()):
-                if key not in seen:
-                    yield {
-                        "event": "deleted",
-                        "data": json.dumps({"task_key": key}, ensure_ascii=False),
-                    }
-                    del last[key]
-
-            now = asyncio.get_event_loop().time()
-            if now - last_heartbeat >= heartbeat_sec:
+            # The first heartbeat tells clients the stream baseline is established.
+            now = asyncio.get_running_loop().time()
+            if last_heartbeat is None or now - last_heartbeat >= heartbeat_sec:
                 yield {
                     "event": "heartbeat",
                     "data": json.dumps({"ts": now}, ensure_ascii=False),
@@ -546,8 +542,7 @@ async def stream_project_task(
     )
 
     async def event_generator(shutdown: anyio.Event):
-        last_progress = -1.0
-        last_task = ""
+        last = None
         last_auth_check = asyncio.get_event_loop().time()
         not_found_deadline = None
         while True:
@@ -593,12 +588,10 @@ async def stream_project_task(
             not_found_deadline = None
 
             effective_status = _effective_task_status(task)
-            changed = (task.progress != last_progress) or (
-                task.current_task != last_task
-            )
+            current = (task.task_id, effective_status, task.progress, task.current_task)
             is_terminal = effective_status in ("completed", "failed", "cancelled")
 
-            if changed or is_terminal:
+            if current != last or is_terminal:
                 payload = {
                     "status": effective_status,
                     "progress": round(task.progress, 3),
@@ -616,8 +609,7 @@ async def stream_project_task(
                     "event": effective_status,
                     "data": json.dumps(payload, ensure_ascii=False),
                 }
-                last_progress = task.progress
-                last_task = task.current_task
+                last = current
 
             if is_terminal:
                 return

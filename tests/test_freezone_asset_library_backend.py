@@ -1792,11 +1792,7 @@ def test_beat_sketch_preset_uses_marker_prompt_not_image_refs() -> None:
 
 
 def test_beat_preset_detected_refs_edge_into_frame_workflow() -> None:
-    """Phase 5: beat 的 detected_identities / detected_props 要有显式 propagating
-    edge 连到 ref_current_frame_1 (取代旧 workflow_background_sketch_to_frame),
-    跟后端 `_collect_mainline_typed_reference_urls` 实际取的图集合一致 ——
-    画布上看到的连线 = render slot 实际会用的 image refs。
-    """
+    """画布连线应把 beat 识别到的人物和道具作为参考图传给 ref_current_frame_1。"""
     context = {
         "scope": "beat",
         "episode": 1,

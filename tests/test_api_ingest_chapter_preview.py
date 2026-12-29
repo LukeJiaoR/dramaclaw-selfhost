@@ -1008,6 +1008,14 @@ async def test_start_ingest_rejects_existing_file_over_size_limit_before_parse(
     }
 
 
+def _patch_chapter_store(monkeypatch, text: str) -> None:
+    async def make_store(username: str, project: str, *, load_graph_state=True):
+        assert load_graph_state is False
+        return _NovelStore(text)
+
+    monkeypatch.setattr("novelvideo.api.deps.make_sqlite_store", make_store)
+
+
 @pytest.mark.asyncio
 async def test_detect_chapters_returns_content_and_total_chars(tmp_path, monkeypatch):
     from novelvideo.api.routes import episodes
@@ -1018,10 +1026,7 @@ async def test_detect_chapters_returns_content_and_total_chars(tmp_path, monkeyp
         _project_scope_resolver(tmp_path),
     )
 
-    async def make_store(username: str, project: str):
-        return _NovelStore(NOVEL_TEXT)
-
-    monkeypatch.setattr(episodes, "make_sqlite_store", make_store)
+    _patch_chapter_store(monkeypatch, NOVEL_TEXT)
 
     response = await episodes.detect_chapters(
         project="demo",
@@ -1057,10 +1062,7 @@ async def test_detect_chapters_skips_scene_preview_for_narrated_project(
         lambda _state_dir: {"spine_template": "narrated"},
     )
 
-    async def make_store(username: str, project: str):
-        return _NovelStore(screenplay)
-
-    monkeypatch.setattr(episodes, "make_sqlite_store", make_store)
+    _patch_chapter_store(monkeypatch, screenplay)
 
     response = await episodes.detect_chapters(
         project="demo",
@@ -1089,10 +1091,7 @@ async def test_detect_chapters_query_template_overrides_saved_project_type(
         lambda _state_dir: {"spine_template": "narrated"},
     )
 
-    async def make_store(username: str, project: str):
-        return _NovelStore(screenplay)
-
-    monkeypatch.setattr(episodes, "make_sqlite_store", make_store)
+    _patch_chapter_store(monkeypatch, screenplay)
 
     response = await episodes.detect_chapters(
         project="demo",
@@ -1117,10 +1116,7 @@ async def test_detect_chapters_backfills_existing_upload_source(tmp_path, monkey
         _project_scope_resolver(tmp_path),
     )
 
-    async def make_store(username: str, project: str):
-        return _NovelStore(NOVEL_TEXT)
-
-    monkeypatch.setattr(episodes, "make_sqlite_store", make_store)
+    _patch_chapter_store(monkeypatch, NOVEL_TEXT)
 
     response = await episodes.detect_chapters(
         project="demo",

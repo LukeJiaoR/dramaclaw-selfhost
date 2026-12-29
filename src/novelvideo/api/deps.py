@@ -9,7 +9,7 @@ import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncContextManager, AsyncIterator, Awaitable, TypeVar
 
 from fastapi import Depends, HTTPException
 
@@ -278,64 +278,67 @@ async def make_cognee_store_for_context(ctx: ProjectContext) -> "CogneeStore":
     return await _close_on_init_failure(store, store.initialize)
 
 
-async def _make_cognee_store_scope(username: str, project: str) -> AsyncIterator["CogneeStore"]:
-    store = await make_cognee_store(username, project)
+_Store = TypeVar("_Store")
+
+
+@asynccontextmanager
+async def owned_store_scope(factory_call: Awaitable[_Store]) -> AsyncIterator[_Store]:
+    """Own a freshly opened store for the duration of a request or operation.
+
+    The factory handles an interrupted initialization. Once it has returned,
+    this scope owns cleanup, including early returns and cancellation.
+    """
+    store = await factory_call
     try:
         yield store
     finally:
         close = getattr(store, "close", None)
-        if close:
+        if close is not None:
             await close()
 
 
-async def _make_sqlite_store_scope(
-    username: str,
-    project: str,
-    *,
-    load_graph_state: bool = True,
-) -> AsyncIterator["SQLiteStore"]:
-    store = (
-        await make_sqlite_store(username, project)
+def cognee_store_scope(username: str, project: str) -> AsyncContextManager["CogneeStore"]:
+    return owned_store_scope(make_cognee_store(username, project))
+
+
+def sqlite_store_scope(
+    username: str, project: str, *, load_graph_state: bool = True
+) -> AsyncContextManager["SQLiteStore"]:
+    return owned_store_scope(
+        make_sqlite_store(username, project)
         if load_graph_state
-        else await make_sqlite_store(
-            username,
-            project,
-            load_graph_state=False,
-        )
+        else make_sqlite_store(username, project, load_graph_state=False)
     )
-    try:
-        yield store
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
-async def _make_sqlite_store_for_context_scope(
-    ctx: ProjectContext,
-    *,
-    load_graph_state: bool = True,
-) -> AsyncIterator["SQLiteStore"]:
-    store = await make_sqlite_store_for_context(ctx, load_graph_state=load_graph_state)
-    try:
-        yield store
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
+def sqlite_store_for_context_scope(
+    ctx: ProjectContext, *, load_graph_state: bool = True
+) -> AsyncContextManager["SQLiteStore"]:
+    """Use load_graph_state=False for reads that do not access entity caches."""
+    return owned_store_scope(
+        make_sqlite_store_for_context(ctx)
+        if load_graph_state
+        else make_sqlite_store_for_context(ctx, load_graph_state=False)
+    )
 
 
-sqlite_store_scope = asynccontextmanager(_make_sqlite_store_scope)
-cognee_store_scope = asynccontextmanager(_make_cognee_store_scope)
+def sqlite_store_for_resolution_scope(
+    resolved: ProjectResolution, *, load_graph_state: bool = True
+) -> AsyncContextManager["SQLiteStore"]:
+    """Prefer the resolved project owner. Only legacy callers omit the context."""
+    if resolved.ctx is not None:
+        return sqlite_store_for_context_scope(resolved.ctx, load_graph_state=load_graph_state)
+    return sqlite_store_scope(
+        resolved.username, resolved.project_name, load_graph_state=load_graph_state
+    )
 
-#: ``async with`` 作用域版的 :func:`make_sqlite_store_for_context`。
-#:
-#: 裸 factory 把关闭的责任丢给每个调用点，路由里于是散落着一遍遍手抄的
-#: ``try/finally`` + ``getattr(store, "close", None)``——抄漏一处就是一条泄漏的
-#: SQLite 连接，而且是静默的。已解析出 ``ProjectContext`` 的读取路径应该用这个，
-#: 它同时透传 ``load_graph_state``：只读 beats 的路径传 ``False``，省掉三次整表
-#: 读出来的角色/分集/道具缓存水合。
-sqlite_store_for_context_scope = asynccontextmanager(_make_sqlite_store_for_context_scope)
+
+def cognee_store_for_resolution_scope(
+    resolved: ProjectResolution,
+) -> AsyncContextManager["CogneeStore"]:
+    if resolved.ctx is not None:
+        return owned_store_scope(make_cognee_store_for_context(resolved.ctx))
+    return cognee_store_scope(resolved.username, resolved.project_name)
 
 
 async def get_sqlite_store(
@@ -348,13 +351,8 @@ async def get_sqlite_store(
         project_id=project,
         required_role="viewer",
     )
-    store = await make_sqlite_store_for_context(ctx)
-    try:
+    async with sqlite_store_for_context_scope(ctx) as store:
         yield store
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 async def get_cognee_store(
@@ -367,13 +365,8 @@ async def get_cognee_store(
         project_id=project,
         required_role="viewer",
     )
-    store = await make_cognee_store_for_context(ctx)
-    try:
+    async with owned_store_scope(make_cognee_store_for_context(ctx)) as store:
         yield store
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 async def get_project_context_dependency(

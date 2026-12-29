@@ -1,11 +1,13 @@
 """画面/网格/视频生成端点。"""
 
-import json
 import io
+import json
 import logging
 import os
 import re
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +18,12 @@ from novelvideo.api.auth import get_api_user, require_scope
 from novelvideo.api.responses import TemporaryFileResponse
 from novelvideo.api.upload_workers import run_asset_upload_operation
 from novelvideo.api.deps import (
-    get_user_base_dir,
+    ProjectResolution,
     get_state_dir,
-    make_sqlite_store_for_context,
-    make_sqlite_store,
+    get_user_base_dir,
     make_static_url_for_context,
     resolve_project_scope,
+    sqlite_store_for_resolution_scope,
 )
 from novelvideo.api.schemas import (
     GlobalOptimizeRequest,
@@ -1318,56 +1320,53 @@ def _seedance2_voice_status_payload(
     }
 
 
+@asynccontextmanager
 async def _seedance2_panel_context(
     *,
     project: str,
     episode_num: int,
     beat_num: int,
     user: dict = Depends(get_api_user),
-) -> dict[str, Any]:
+) -> AsyncIterator[dict[str, Any]]:
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
     username = resolved.username
     project_name = resolved.project_name
     output_dir = Path(resolved.output_dir)
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
-    beat = next((item for item in beats if int(item.get("beat_number") or 0) == beat_num), None)
-    if not beat:
-        raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
+        beat = next((item for item in beats if int(item.get("beat_number") or 0) == beat_num), None)
+        if not beat:
+            raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
 
-    next_beat = next(
-        (item for item in beats if int(item.get("beat_number") or 0) == beat_num + 1),
-        None,
-    )
-    characters = store.get_all_characters()
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
-    language = await detect_episode_asset_language(
-        store,
-        episode_num,
-        fallback_text="\n".join(
-            str(item.get(field) or "")
-            for item in beats
-            for field in ("narration_segment", "dialogue", "visual_description")
-        ),
-    )
-    return {
-        "project_ctx": resolved.ctx,
-        "username": username,
-        "project_name": project_name,
-        "output_dir": output_dir,
-        "store": store,
-        "beats": beats,
-        "beat": beat,
-        "next_beat": next_beat,
-        "characters": characters,
-        "prop_menu": prop_menu,
-        "language": language,
-    }
+        next_beat = next(
+            (item for item in beats if int(item.get("beat_number") or 0) == beat_num + 1),
+            None,
+        )
+        characters = store.get_all_characters()
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        language = await detect_episode_asset_language(
+            store,
+            episode_num,
+            fallback_text="\n".join(
+                str(item.get(field) or "")
+                for item in beats
+                for field in ("narration_segment", "dialogue", "visual_description")
+            ),
+        )
+        yield {
+            "project_ctx": resolved.ctx,
+            "username": username,
+            "project_name": project_name,
+            "output_dir": output_dir,
+            "store": store,
+            "beats": beats,
+            "beat": beat,
+            "next_beat": next_beat,
+            "characters": characters,
+            "prop_menu": prop_menu,
+            "language": language,
+        }
 
 
 def _seedance2_status_response(
@@ -1478,18 +1477,18 @@ async def get_seedance2_beat_status(
     user: dict = Depends(get_api_user),
 ):
     """Return NiceGUI-aligned read-only Seedance 2.0 status for one Beat."""
-    ctx = await _seedance2_panel_context(
+    async with _seedance2_panel_context(
         project=project,
         episode_num=episode_num,
         beat_num=beat_num,
         user=user,
-    )
-    return _seedance2_status_response(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        ctx=ctx,
-    )
+    ) as ctx:
+        return _seedance2_status_response(
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/upload")
@@ -1501,33 +1500,33 @@ async def upload_seedance2_asset(
     user: dict = Depends(get_api_user),
 ):
     """Upload a manual Seedance 2.0 reference asset."""
-    ctx = await _seedance2_panel_context(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        user=user,
-    )
     from novelvideo.seedance2_i2v.panel_service import (
         save_seedance2_uploaded_file,
     )
 
-    target = await save_seedance2_uploaded_file(
-        store=ctx["store"],
-        episode=episode_num,
-        beat=ctx["beat"],
-        project_dir=ctx["output_dir"],
-        filename=file.filename or "seedance2_asset",
-        upload_stream=file.file,
-        content_type=file.content_type or "",
-    )
-    if target is None:
-        return {"ok": False, "error": "unsupported or empty Seedance2 reference asset"}
-    return _seedance2_status_response(
+    async with _seedance2_panel_context(
         project=project,
         episode_num=episode_num,
         beat_num=beat_num,
-        ctx=ctx,
-    )
+        user=user,
+    ) as ctx:
+        target = await save_seedance2_uploaded_file(
+            store=ctx["store"],
+            episode=episode_num,
+            beat=ctx["beat"],
+            project_dir=ctx["output_dir"],
+            filename=file.filename or "seedance2_asset",
+            upload_stream=file.file,
+            content_type=file.content_type or "",
+        )
+        if target is None:
+            return {"ok": False, "error": "unsupported or empty Seedance2 reference asset"}
+        return _seedance2_status_response(
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/delete")
@@ -1539,32 +1538,32 @@ async def delete_seedance2_asset(
     user: dict = Depends(get_api_user),
 ):
     """Remove a manually attached Seedance 2.0 reference asset."""
-    ctx = await _seedance2_panel_context(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        user=user,
-    )
     from novelvideo.seedance2_i2v.panel_service import (
         remove_seedance2_uploaded_asset,
     )
 
-    removed = await remove_seedance2_uploaded_asset(
-        store=ctx["store"],
-        episode=episode_num,
-        beat=ctx["beat"],
-        project_dir=ctx["output_dir"],
-        media_kind=body.media_kind,
-        path=body.path,
-    )
-    if not removed:
-        return {"ok": False, "error": "Seedance2 reference asset was not removed"}
-    return _seedance2_status_response(
+    async with _seedance2_panel_context(
         project=project,
         episode_num=episode_num,
         beat_num=beat_num,
-        ctx=ctx,
-    )
+        user=user,
+    ) as ctx:
+        removed = await remove_seedance2_uploaded_asset(
+            store=ctx["store"],
+            episode=episode_num,
+            beat=ctx["beat"],
+            project_dir=ctx["output_dir"],
+            media_kind=body.media_kind,
+            path=body.path,
+        )
+        if not removed:
+            return {"ok": False, "error": "Seedance2 reference asset was not removed"}
+        return _seedance2_status_response(
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/crop")
@@ -1576,33 +1575,33 @@ async def crop_seedance2_asset(
     user: dict = Depends(get_api_user),
 ):
     """Crop an existing Seedance 2.0 image reference into a manual reference."""
-    ctx = await _seedance2_panel_context(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        user=user,
-    )
     from novelvideo.seedance2_i2v.panel_service import (
         crop_seedance2_asset_to_reference,
     )
 
-    target = await crop_seedance2_asset_to_reference(
-        store=ctx["store"],
-        episode=episode_num,
-        beat=ctx["beat"],
-        project_dir=ctx["output_dir"],
-        asset_key=body.asset_key,
-        source_path=body.source_path,
-        crop_data=body.model_dump(),
-    )
-    if target is None:
-        return {"ok": False, "error": "Seedance2 reference crop failed"}
-    return _seedance2_status_response(
+    async with _seedance2_panel_context(
         project=project,
         episode_num=episode_num,
         beat_num=beat_num,
-        ctx=ctx,
-    )
+        user=user,
+    ) as ctx:
+        target = await crop_seedance2_asset_to_reference(
+            store=ctx["store"],
+            episode=episode_num,
+            beat=ctx["beat"],
+            project_dir=ctx["output_dir"],
+            asset_key=body.asset_key,
+            source_path=body.source_path,
+            crop_data=body.model_dump(),
+        )
+        if target is None:
+            return {"ok": False, "error": "Seedance2 reference crop failed"}
+        return _seedance2_status_response(
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/seedance2/assets/audio-trim")
@@ -1614,37 +1613,37 @@ async def trim_seedance2_audio_asset(
     user: dict = Depends(get_api_user),
 ):
     """Trim an existing Seedance 2.0 audio reference into a 3-5 second clip."""
-    ctx = await _seedance2_panel_context(
-        project=project,
-        episode_num=episode_num,
-        beat_num=beat_num,
-        user=user,
-    )
     from novelvideo.seedance2_i2v.panel_service import (
         trim_seedance2_audio_to_reference,
     )
 
-    try:
-        target = await trim_seedance2_audio_to_reference(
-            store=ctx["store"],
-            episode=episode_num,
-            beat=ctx["beat"],
-            project_dir=ctx["output_dir"],
-            asset_key=body.asset_key,
-            source_path=body.source_path,
-            start_seconds=body.start_seconds,
-            duration_seconds=body.duration_seconds,
-        )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    if target is None:
-        return {"ok": False, "error": "Seedance2 audio reference trim failed"}
-    return _seedance2_status_response(
+    async with _seedance2_panel_context(
         project=project,
         episode_num=episode_num,
         beat_num=beat_num,
-        ctx=ctx,
-    )
+        user=user,
+    ) as ctx:
+        try:
+            target = await trim_seedance2_audio_to_reference(
+                store=ctx["store"],
+                episode=episode_num,
+                beat=ctx["beat"],
+                project_dir=ctx["output_dir"],
+                asset_key=body.asset_key,
+                source_path=body.source_path,
+                start_seconds=body.start_seconds,
+                duration_seconds=body.duration_seconds,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if target is None:
+            return {"ok": False, "error": "Seedance2 audio reference trim failed"}
+        return _seedance2_status_response(
+            project=project,
+            episode_num=episode_num,
+            beat_num=beat_num,
+            ctx=ctx,
+        )
 
 
 def _api_video_backend_options() -> list[VideoBackendOption]:
@@ -1993,15 +1992,9 @@ async def compose_video(
     """合成成片。"""
     resolved = await _resolve_generation_project(project, user, required_role="editor")
     ctx = resolved.ctx
-    username = resolved.username
-    project_name = resolved.project_name
     output_dir = resolved.output_dir
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
     if not beats:
         return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
@@ -2121,70 +2114,67 @@ async def generate_sketches(
     proj_config = load_project_config(username, project_name)
     style = body.style or proj_config.get("visual_style", "chinese_period_drama")
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    # 提前验证 grid_index，避免异步任务内才报错
-    from novelvideo.generators.nanobanana_grid import (
-        get_sketch_nxn_modes,
-        sketch_grid_split,
-        sketch_scene_grid_split,
-    )
+        # 提前验证 grid_index，避免异步任务内才报错
+        from novelvideo.generators.nanobanana_grid import (
+            get_sketch_nxn_modes,
+            sketch_grid_split,
+            sketch_scene_grid_split,
+        )
 
-    use_scene_grouping = body.sketch_scene_grouping
-    if use_scene_grouping:
-        loc_plan = sketch_scene_grid_split(beats, aspect_ratio=body.aspect_ratio)
-        grid_plan = [(p["rows"], p["cols"]) for p in loc_plan]
-        billing_mode_keys = [str(p["mode_key"]) for p in loc_plan]
-    else:
-        loc_plan = None
-        grid_plan = sketch_grid_split(len(beats))
-        mode_by_shape = {
-            (rows, cols): mode_key
-            for _capacity, mode_key, rows, cols in get_sketch_nxn_modes(body.aspect_ratio)
-        }
-        billing_mode_keys = [mode_by_shape[(rows, cols)] for rows, cols in grid_plan]
+        use_scene_grouping = body.sketch_scene_grouping
+        if use_scene_grouping:
+            loc_plan = sketch_scene_grid_split(beats, aspect_ratio=body.aspect_ratio)
+            grid_plan = [(p["rows"], p["cols"]) for p in loc_plan]
+            billing_mode_keys = [str(p["mode_key"]) for p in loc_plan]
+        else:
+            loc_plan = None
+            grid_plan = sketch_grid_split(len(beats))
+            mode_by_shape = {
+                (rows, cols): mode_key
+                for _capacity, mode_key, rows, cols in get_sketch_nxn_modes(body.aspect_ratio)
+            }
+            billing_mode_keys = [mode_by_shape[(rows, cols)] for rows, cols in grid_plan]
 
-    generate_all_grids = body.grid_index == -1
-    if body.grid_index < -1 or body.grid_index >= len(grid_plan):
-        grid_labels = " + ".join(f"{r}x{c}" for r, c in grid_plan)
-        return {
-            "ok": False,
-            "error": (
-                f"grid_index={body.grid_index} 超出范围。"
-                f"共 {len(beats)} 个 beats，分割方案: {grid_labels}，"
-                f"有效 grid_index: 0~{len(grid_plan) - 1}"
-            ),
-        }
+        generate_all_grids = body.grid_index == -1
+        if body.grid_index < -1 or body.grid_index >= len(grid_plan):
+            grid_labels = " + ".join(f"{r}x{c}" for r, c in grid_plan)
+            return {
+                "ok": False,
+                "error": (
+                    f"grid_index={body.grid_index} 超出范围。"
+                    f"共 {len(beats)} 个 beats，分割方案: {grid_labels}，"
+                    f"有效 grid_index: 0~{len(grid_plan) - 1}"
+                ),
+            }
 
-    character_map = await _build_character_map(
-        store,
-        beats,
-        username,
-        project_name,
-        episode_num=episode_num,
-        use_detected_identities=False,
-    )
-    has_colors = any(
-        info.get("identity_sketch_colors") or info.get("sketch_color")
-        for info in character_map.values()
-    )
-    if not has_colors:
-        return {"ok": False, "error": "未检测到颜色分配，请先调用 assign-colors 接口"}
+        character_map = await _build_character_map(
+            store,
+            beats,
+            username,
+            project_name,
+            episode_num=episode_num,
+            use_detected_identities=False,
+        )
+        has_colors = any(
+            info.get("identity_sketch_colors") or info.get("sketch_color")
+            for info in character_map.values()
+        )
+        if not has_colors:
+            return {"ok": False, "error": "未检测到颜色分配，请先调用 assign-colors 接口"}
 
-    from novelvideo.utils.path_resolver import PathResolver
+        from novelvideo.utils.path_resolver import PathResolver
 
-    PathResolver(output_dir, episode_num).clean_sketches()
+        PathResolver(output_dir, episode_num).clean_sketches()
 
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        sketch_colors = store.get_sketch_colors(episode_num) or {}
     sketch_image_selection = _resolve_sketch_image_selection(
         proj_config,
         body.image_generation_selection,
@@ -2197,7 +2187,7 @@ async def generate_sketches(
         "sketch_scene_grouping": use_scene_grouping,
         "aspect_ratio": body.aspect_ratio,
         "image_generation_selection": sketch_image_selection,
-        "sketch_colors": store.get_sketch_colors(episode_num) or {},
+        "sketch_colors": sketch_colors,
         "prop_menu": prop_menu,
     }
 
@@ -2482,20 +2472,16 @@ async def audio_generation_billing_quote(
 ):
     """Quote the exact set of Beat audio model calls for an audio action."""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    mode = body.mode or "sync_changed"
-    beat_numbers, errors, billable_chars = await _audio_generation_plan(
-        store=store,
-        username=resolved.username,
-        project=resolved.project_name,
-        episode=episode_num,
-        beat_numbers=body.beat_numbers,
-        mode=mode,
-    )
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        mode = body.mode or "sync_changed"
+        beat_numbers, errors, billable_chars = await _audio_generation_plan(
+            store=store,
+            username=resolved.username,
+            project=resolved.project_name,
+            episode=episode_num,
+            beat_numbers=body.beat_numbers,
+            mode=mode,
+        )
     quantity = len(beat_numbers)
     if quantity <= 0:
         return {
@@ -2559,25 +2545,21 @@ async def generate_audio(
     project_name = resolved.project_name
     output_dir = resolved.output_dir
     state_dir = str(ctx.state_dir) if ctx else get_state_dir(username, project_name)
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    mode = body.mode or "sync_changed"
-    billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
-        store=store,
-        username=username,
-        project=project_name,
-        episode=episode_num,
-        beat_numbers=body.beat_numbers,
-        mode=mode,
-    )
+        mode = body.mode or "sync_changed"
+        billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
+            store=store,
+            username=username,
+            project=project_name,
+            episode=episode_num,
+            beat_numbers=body.beat_numbers,
+            mode=mode,
+        )
     if missing_voice:
         return _voice_prereq_error_response(missing_voice)
     if not billable_beat_numbers:
@@ -2655,12 +2637,8 @@ async def global_optimize_video_billing_quote(
 ):
     """Return the number of Beat prompt generations the batch action can run."""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
     beat_numbers = _global_optimize_billable_beat_numbers(
         output_dir=resolved.output_dir,
         episode_num=episode_num,
@@ -2728,41 +2706,35 @@ async def global_optimize_video(
     """
     resolved = await _resolve_generation_project(project, user, required_role="editor")
     ctx = resolved.ctx
-    username = resolved.username
-    project_name = resolved.project_name
     output_dir = resolved.output_dir
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    language = await detect_episode_asset_language(
-        store,
-        episode_num,
-        fallback_text="\n".join(
-            str(beat.get(field) or "")
-            for beat in beats
-            for field in ("narration_segment", "dialogue", "visual_description")
-        ),
-    )
+        language = await detect_episode_asset_language(
+            store,
+            episode_num,
+            fallback_text="\n".join(
+                str(beat.get(field) or "")
+                for beat in beats
+                for field in ("narration_segment", "dialogue", "visual_description")
+            ),
+        )
 
-    # 预检和报价必须使用同一统计口径。
-    billable_beat_numbers = _global_optimize_billable_beat_numbers(
-        output_dir=output_dir,
-        episode_num=episode_num,
-        beats=beats,
-    )
-    billable_beat_count = len(billable_beat_numbers)
-    if billable_beat_count <= 0:
-        return {"ok": False, "error": "没有草图，请先生成草图再执行全局优化"}
+        # 预检和报价必须使用同一统计口径。
+        billable_beat_numbers = _global_optimize_billable_beat_numbers(
+            output_dir=output_dir,
+            episode_num=episode_num,
+            beats=beats,
+        )
+        billable_beat_count = len(billable_beat_numbers)
+        if billable_beat_count <= 0:
+            return {"ok": False, "error": "没有草图，请先生成草图再执行全局优化"}
 
-    characters = store.get_all_characters()
+        characters = store.get_all_characters()
     char_list = [
         {
             "name": c.name,
@@ -2839,25 +2811,21 @@ async def regenerate_grid(
         body.image_generation_selection,
     )
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    # 验证 grid_index 范围
-    character_map = await _build_character_map(
-        store,
-        beats,
-        username,
-        project_name,
-        episode_num=episode_num,
-        use_detected_identities=True,
-    )
+        # 验证 grid_index 范围
+        character_map = await _build_character_map(
+            store,
+            beats,
+            username,
+            project_name,
+            episode_num=episode_num,
+            use_detected_identities=True,
+        )
 
     if body.character_grouping:
         from novelvideo.generators.nanobanana_grid import character_grid_split
@@ -2979,34 +2947,13 @@ async def regenerate_grid(
     return {"ok": False, "error": "网格重新生成需要 project context"}
 
 
-@router.post("/projects/{project}/episodes/{episode_num}/render/plan")
-async def render_plan(
-    project: str,
+async def _render_inputs(
+    store: Any,
+    resolved: ProjectResolution,
     episode_num: int,
-    body: RenderPlanRequest,
-    user: dict = Depends(get_api_user),
-):
-    """Return the server-authoritative render plan for selected beats."""
-    if _render_plan_feature_disabled():
-        return JSONResponse(
-            status_code=503,
-            content={
-                "ok": False,
-                "error": "feature_disabled",
-                "data": {"reason": "DISABLE_RENDER_PLAN_V2 is set"},
-            },
-        )
-
-    resolved = await _resolve_generation_project(project, user, required_role="editor")
-    ctx = resolved.ctx
-    username = resolved.username
-    project_name = resolved.project_name
-    output_dir = resolved.output_dir
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
+    body: RenderPlanRequest | RenderPlanExecuteRequest,
+) -> tuple[list[dict], list[int], list[dict], dict, dict] | JSONResponse:
+    """Use the same beat selection and validation for preview and dispatch."""
     all_beats = await store.get_beats_as_dicts(episode_num)
     if not all_beats:
         return JSONResponse(
@@ -3030,12 +2977,42 @@ async def render_plan(
     character_map = await _build_character_map(
         store,
         selected_beats,
-        username,
-        project_name,
+        resolved.username,
+        resolved.project_name,
         episode_num=episode_num,
         use_detected_identities=True,
     )
     sketch_colors = store.get_sketch_colors(episode_num) or {}
+    return all_beats, beat_indices, selected_beats, character_map, sketch_colors
+
+
+@router.post("/projects/{project}/episodes/{episode_num}/render/plan")
+async def render_plan(
+    project: str,
+    episode_num: int,
+    body: RenderPlanRequest,
+    user: dict = Depends(get_api_user),
+):
+    """Return the server-authoritative render plan for selected beats."""
+    if _render_plan_feature_disabled():
+        return JSONResponse(
+            status_code=503,
+            content={
+                "ok": False,
+                "error": "feature_disabled",
+                "data": {"reason": "DISABLE_RENDER_PLAN_V2 is set"},
+            },
+        )
+
+    resolved = await _resolve_generation_project(project, user, required_role="editor")
+    username = resolved.username
+    project_name = resolved.project_name
+    output_dir = resolved.output_dir
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        inputs = await _render_inputs(store, resolved, episode_num, body)
+        if isinstance(inputs, JSONResponse):
+            return inputs
+        _, _, selected_beats, character_map, sketch_colors = inputs
     project_config = load_project_config(username, project_name)
     render_image_selection = _resolve_render_image_selection(
         project_config,
@@ -3107,40 +3084,13 @@ async def render_execute(
     username = resolved.username
     project_name = resolved.project_name
     output_dir = resolved.output_dir
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    all_beats = await store.get_beats_as_dicts(episode_num)
-    if not all_beats:
-        return JSONResponse(
-            status_code=400,
-            content={"ok": False, "error": "no_beats", "data": {"episode": episode_num}},
-        )
-
-    beat_indices = normalize_beat_indices(body.beat_indices)
-    invalid = validate_beat_indices(all_beats, beat_indices)
-    if invalid:
-        return JSONResponse(
-            status_code=400,
-            content={"ok": False, "error": "invalid_beats", "data": {"invalid": invalid}},
-        )
-    selected_beats = pick_beats_by_number(all_beats, beat_indices)
-
-    detection_error = render_ai_detection_error(selected_beats)
-    if detection_error:
-        return JSONResponse(status_code=400, content={"ok": False, "error": detection_error})
-
-    character_map = await _build_character_map(
-        store,
-        selected_beats,
-        username,
-        project_name,
-        episode_num=episode_num,
-        use_detected_identities=True,
-    )
-    sketch_colors = store.get_sketch_colors(episode_num) or {}
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        inputs = await _render_inputs(store, resolved, episode_num, body)
+        if isinstance(inputs, JSONResponse):
+            return inputs
+        all_beats, beat_indices, selected_beats, character_map, sketch_colors = inputs
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, all_beats)
     project_config = load_project_config(username, project_name)
     render_image_selection = _resolve_render_image_selection(
         project_config,
@@ -3233,8 +3183,6 @@ async def render_execute(
     from novelvideo.task_identity import selection_scope
 
     style = project_config.get("visual_style") or "chinese_period_drama"
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, all_beats)
     base_config = {
         "beats": all_beats,
         "character_map": character_map,
@@ -3342,62 +3290,59 @@ async def regenerate_beats(
         body.image_generation_selection,
     )
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    # 验证 beat_indices
-    if not body.beat_indices:
-        return {"ok": False, "error": "beat_indices 不能为空"}
-    total_beats = len(beats)
-    invalid = [i for i in body.beat_indices if i < 1 or i > total_beats]
-    if invalid:
-        return {
-            "ok": False,
-            "error": f"beat_indices {invalid} 超出范围（共 {total_beats} 个 beats，有效: 1~{total_beats}）",
-        }
+        # 验证 beat_indices
+        if not body.beat_indices:
+            return {"ok": False, "error": "beat_indices 不能为空"}
+        total_beats = len(beats)
+        invalid = [i for i in body.beat_indices if i < 1 or i > total_beats]
+        if invalid:
+            return {
+                "ok": False,
+                "error": f"beat_indices {invalid} 超出范围（共 {total_beats} 个 beats，有效: 1~{total_beats}）",
+            }
 
-    selected_beats = pick_beats_by_number(beats, body.beat_indices)
-    detection_error = render_ai_detection_error(selected_beats)
-    if detection_error:
-        return {"ok": False, "error": detection_error}
+        selected_beats = pick_beats_by_number(beats, body.beat_indices)
+        detection_error = render_ai_detection_error(selected_beats)
+        if detection_error:
+            return {"ok": False, "error": detection_error}
 
-    sketch_paths = PathResolver(output_dir, episode_num)
-    missing_sketches = [
-        beat_num
-        for beat_num in body.beat_indices
-        if not sketch_paths.sketch(beat_num).is_file()
-    ]
-    if missing_sketches:
-        missing_labels = ", ".join(f"#{beat_num}" for beat_num in missing_sketches)
-        raise HTTPException(
-            422,
-            f"Render 前请先为 beat {missing_labels} 生成或上传草图。",
+        sketch_paths = PathResolver(output_dir, episode_num)
+        missing_sketches = [
+            beat_num
+            for beat_num in body.beat_indices
+            if not sketch_paths.sketch(beat_num).is_file()
+        ]
+        if missing_sketches:
+            missing_labels = ", ".join(f"#{beat_num}" for beat_num in missing_sketches)
+            raise HTTPException(
+                422,
+                f"Render 前请先为 beat {missing_labels} 生成或上传草图。",
+            )
+
+        character_map = await _build_character_map(
+            store,
+            selected_beats,
+            username,
+            project_name,
+            episode_num=episode_num,
+            use_detected_identities=True,
         )
 
-    character_map = await _build_character_map(
-        store,
-        selected_beats,
-        username,
-        project_name,
-        episode_num=episode_num,
-        use_detected_identities=True,
-    )
-
-    # The selected sketch is the source of truth for a single Render. The
-    # client mode remains a compatibility fallback for missing legacy assets.
-    mode_key = (
-        _single_render_mode_from_sketch(output_dir, episode_num, body.beat_indices)
-        or body.mode_key
-    )
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        # The selected sketch is the source of truth for a single Render. The
+        # client mode remains a compatibility fallback for missing legacy assets.
+        mode_key = (
+            _single_render_mode_from_sketch(output_dir, episode_num, body.beat_indices)
+            or body.mode_key
+        )
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        sketch_colors = store.get_sketch_colors(episode_num) or {}
     billing = _render_regen_billing_metadata(render_image_selection, mode_key)
     config = {
         "beats": beats,
@@ -3406,7 +3351,7 @@ async def regenerate_beats(
         "model": body.model,
         "image_generation_selection": render_image_selection,
         "selected_beat_numbers": body.beat_indices,
-        "sketch_colors": store.get_sketch_colors(episode_num) or {},
+        "sketch_colors": sketch_colors,
         "prop_menu": prop_menu,
         "sketch_aspect_padding": _resolve_render_bool_setting(
             proj_config,
@@ -3470,39 +3415,36 @@ async def regenerate_sketches(
     proj_config = load_project_config(username, project_name)
     style = body.style or proj_config.get("visual_style", "chinese_period_drama")
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    # 验证 beat_indices
-    if not body.beat_indices:
-        return {"ok": False, "error": "beat_indices 不能为空"}
-    total_beats = len(beats)
-    invalid = [i for i in body.beat_indices if i < 1 or i > total_beats]
-    if invalid:
-        return {
-            "ok": False,
-            "error": f"beat_indices {invalid} 超出范围（共 {total_beats} 个 beats，有效: 1~{total_beats}）",
-        }
+        # 验证 beat_indices
+        if not body.beat_indices:
+            return {"ok": False, "error": "beat_indices 不能为空"}
+        total_beats = len(beats)
+        invalid = [i for i in body.beat_indices if i < 1 or i > total_beats]
+        if invalid:
+            return {
+                "ok": False,
+                "error": f"beat_indices {invalid} 超出范围（共 {total_beats} 个 beats，有效: 1~{total_beats}）",
+            }
 
-    character_map = await _build_character_map(
-        store,
-        beats,
-        username,
-        project_name,
-        episode_num=episode_num,
-        use_detected_identities=False,
-    )
+        character_map = await _build_character_map(
+            store,
+            beats,
+            username,
+            project_name,
+            episode_num=episode_num,
+            use_detected_identities=False,
+        )
 
-    mode_key = body.mode_key
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        mode_key = body.mode_key
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        sketch_colors = store.get_sketch_colors(episode_num) or {}
     sketch_image_selection = _resolve_sketch_image_selection(
         proj_config,
         body.image_generation_selection,
@@ -3515,7 +3457,7 @@ async def regenerate_sketches(
         "model": body.model,
         "image_generation_selection": sketch_image_selection,
         "selected_beat_numbers": body.beat_indices,
-        "sketch_colors": store.get_sketch_colors(episode_num) or {},
+        "sketch_colors": sketch_colors,
         "prop_menu": prop_menu,
     }
 
@@ -3813,17 +3755,17 @@ def _director_control_frame_export_payload(
     return {"dir": target_dir.as_posix(), "paths": paths, "rel_paths": rel_paths, "urls": urls, "meta": meta}
 
 
-async def _episode_beat_from_resolution(
-    resolved,
+@asynccontextmanager
+async def _episode_beat_scope(
+    resolved: ProjectResolution,
     episode_num: int,
     beat_num: int,
-):
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    try:
+    *,
+    load_graph_state: bool = False,
+) -> AsyncIterator[tuple[Any, dict, list[dict]]]:
+    async with sqlite_store_for_resolution_scope(
+        resolved, load_graph_state=load_graph_state
+    ) as store:
         beats = await store.get_beats_as_dicts(int(episode_num))
         target = next(
             (
@@ -3835,12 +3777,7 @@ async def _episode_beat_from_resolution(
         )
         if target is None:
             raise HTTPException(status_code=404, detail=f"Beat {beat_num} not found")
-        return store, target
-    except Exception:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
-        raise
+        yield store, target, beats
 
 
 def _beat_scene_name(beat: dict[str, Any]) -> str:
@@ -3893,8 +3830,7 @@ async def get_beat_pano_background_manifest(
     """Return the typed 360 viewer manifest for Beat selected-background capture."""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (_, beat, _):
         scene_name = _beat_scene_name(beat)
         if not scene_name:
             return {"ok": False, "error": "当前 Beat 没有关联场景"}
@@ -3910,10 +3846,6 @@ async def get_beat_pano_background_manifest(
         if manifest is None:
             return {"ok": False, "error": "当前场景没有 360 全景资产"}
         return {"ok": True, "data": manifest.model_dump(exclude_none=True)}
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.get("/projects/{project}/director-stage/palette")
@@ -3936,12 +3868,12 @@ async def get_beat_director_stage_manifest(
     """Return the typed 3GS director-stage manifest for Beat-level capture."""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(
+        resolved, episode_num, beat_num, load_graph_state=True
+    ) as (store, beat, beats):
         scene_name = _beat_scene_name(beat)
         if not scene_name:
             return {"ok": False, "error": "当前 Beat 没有关联场景"}
-        beats = await store.get_beats_as_dicts(int(episode_num))
         sketch_colors = {}
         get_sketch_colors = getattr(store, "get_sketch_colors", None)
         if get_sketch_colors is not None:
@@ -3962,10 +3894,6 @@ async def get_beat_director_stage_manifest(
         if manifest is None:
             return {"ok": False, "error": "当前场景没有 3GS 资产"}
         return {"ok": True, "data": manifest.model_dump(exclude_none=True)}
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.get("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/director-stage/overlay")
@@ -3978,12 +3906,10 @@ async def get_beat_director_stage_overlay(
     """Load the current Beat 3GS overlay, or inherit the previous same-scene Beat."""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (_, beat, beats):
         scene_name = _beat_scene_name(beat)
         if not scene_name:
             return {"ok": False, "error": "当前 Beat 没有关联场景"}
-        beats = await store.get_beats_as_dicts(int(episode_num))
         return {
             "ok": True,
             "data": _director_overlay_status_payload(
@@ -3994,10 +3920,6 @@ async def get_beat_director_stage_overlay(
                 beats=list(beats),
             ),
         }
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/director-stage/overlay")
@@ -4011,8 +3933,7 @@ async def save_beat_director_stage_overlay(
     """Persist the current Beat 3GS overlay to director_blockings/epNNN/beat_MM.json."""
     resolved = await _resolve_generation_project(project, user, required_role="editor")
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (store, beat, _):
         scene_name = _beat_scene_name(beat)
         if not scene_name:
             return {"ok": False, "error": "当前 Beat 没有关联场景"}
@@ -4058,10 +3979,6 @@ async def save_beat_director_stage_overlay(
                 "same_scene_beats": _director_same_scene_beats(list(beats), scene_name),
             },
         }
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/director-stage/control-frame")
@@ -4075,8 +3992,7 @@ async def export_beat_director_stage_control_frame(
     """Persist Director Render control-frame PNG layers and frame_meta.json."""
     resolved = await _resolve_generation_project(project, user, required_role="editor")
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (_, beat, _):
         scene_name = _beat_scene_name(beat)
         if not scene_name:
             return {"ok": False, "error": "当前 Beat 没有关联场景"}
@@ -4092,10 +4008,6 @@ async def export_beat_director_stage_control_frame(
         except (ValueError, TypeError) as exc:
             return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
         return {"ok": True, "data": payload}
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.get("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/background-anchors")
@@ -4110,8 +4022,7 @@ async def get_beat_background_anchors(
     username = resolved.username
     project_name = resolved.project_name
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (_, beat, _):
         return {
             "ok": True,
             "data": _background_anchors_payload(
@@ -4124,10 +4035,6 @@ async def get_beat_background_anchors(
                 beat_num=beat_num,
             ),
         }
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.patch("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/background-anchor")
@@ -4148,8 +4055,7 @@ async def update_beat_background_anchor(
     username = resolved.username
     project_name = resolved.project_name
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (store, beat, _):
         try:
             payload = select_background_anchor(
                 project_dir=project_dir,
@@ -4173,10 +4079,6 @@ async def update_beat_background_anchor(
             )
 
         return {"ok": True, "data": payload}
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/background-anchor/crop")
@@ -4192,8 +4094,7 @@ async def crop_beat_background_anchor(
     username = resolved.username
     project_name = resolved.project_name
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (store, beat, _):
         try:
             payload = crop_background_anchor_to_selected(
                 project_dir=project_dir,
@@ -4225,10 +4126,6 @@ async def crop_beat_background_anchor(
             )
 
         return {"ok": True, "data": payload}
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/background-anchor/upload")
@@ -4251,8 +4148,7 @@ async def upload_beat_background_anchor(
     username = resolved.username
     project_name = resolved.project_name
     project_dir = resolved.project_dir
-    store, beat = await _episode_beat_from_resolution(resolved, episode_num, beat_num)
-    try:
+    async with _episode_beat_scope(resolved, episode_num, beat_num) as (store, beat, _):
         try:
             image = await _read_uploaded_rgb_image(file)
         except Exception as exc:
@@ -4281,10 +4177,6 @@ async def upload_beat_background_anchor(
             )
 
         return {"ok": True, "data": payload}
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            await close()
 
 
 @router.get("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/director-control-frame")
@@ -4425,8 +4317,6 @@ async def get_sketch_pose_editor(
     )
 
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
-    username = resolved.username
-    project_name = resolved.project_name
     project_dir = resolved.project_dir
     sketch_path = _canonical_sketch_path(project_dir, episode_num, beat_num)
     if not sketch_path.exists():
@@ -4435,20 +4325,16 @@ async def get_sketch_pose_editor(
             content={"ok": False, "error": f"Beat {beat_num} 缺少当前草图"},
         )
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
-    beat = next((b for b in beats if int(b.get("beat_number", 0) or 0) == beat_num), None)
-    if beat is None:
-        return JSONResponse(
-            status_code=404,
-            content={"ok": False, "error": f"Beat {beat_num} 不存在"},
-        )
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
+        beat = next((b for b in beats if int(b.get("beat_number", 0) or 0) == beat_num), None)
+        if beat is None:
+            return JSONResponse(
+                status_code=404,
+                content={"ok": False, "error": f"Beat {beat_num} 不存在"},
+            )
 
-    sketch_colors = store.get_sketch_colors(episode_num) or {}
+        sketch_colors = store.get_sketch_colors(episode_num) or {}
     candidates = build_pose_candidates(beat, sketch_colors)
     if not candidates:
         candidates = build_all_episode_candidates(sketch_colors)
@@ -4623,36 +4509,32 @@ async def generate_missing_manual_sketches(
     output_dir = resolved.output_dir
     sketches_dir = project_dir / "sketches" / f"ep{episode_num:03d}"
 
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
-    if not beats:
-        return {"ok": False, "error": f"第 {episode_num} 集没有 beats"}
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
+        if not beats:
+            return {"ok": False, "error": f"第 {episode_num} 集没有 beats"}
 
-    storyboard_beats = storyboard_beats_for_manual_sketches(beats)
-    segments = missing_manual_shot_segments(storyboard_beats, sketches_dir)
-    if not segments:
-        return {
-            "ok": True,
-            "data": {"dispatched": 0, "scopes": [], "segments": []},
-            "message": "没有缺草图的手工分镜",
-        }
+        storyboard_beats = storyboard_beats_for_manual_sketches(beats)
+        segments = missing_manual_shot_segments(storyboard_beats, sketches_dir)
+        if not segments:
+            return {
+                "ok": True,
+                "data": {"dispatched": 0, "scopes": [], "segments": []},
+                "message": "没有缺草图的手工分镜",
+            }
 
-    proj_config = load_project_config(username, project_name)
-    style = proj_config.get("visual_style", "chinese_period_drama")
-    sketch_image_selection = _resolve_sketch_image_selection(proj_config)
-    character_map = await _build_character_map(
-        store,
-        beats,
-        username,
-        project_name,
-        episode_num=episode_num,
-        use_detected_identities=False,
-    )
-    sketch_colors = store.get_sketch_colors(episode_num) or {}
+        proj_config = load_project_config(username, project_name)
+        style = proj_config.get("visual_style", "chinese_period_drama")
+        sketch_image_selection = _resolve_sketch_image_selection(proj_config)
+        character_map = await _build_character_map(
+            store,
+            beats,
+            username,
+            project_name,
+            episode_num=episode_num,
+            use_detected_identities=False,
+        )
+        sketch_colors = store.get_sketch_colors(episode_num) or {}
 
     dispatched_scopes: list[str] = []
     dispatched_segments: list[list[int]] = []
@@ -4729,32 +4611,18 @@ async def generate_missing_manual_sketches(
     }
 
 
-@router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/video")
-async def generate_single_video(
-    project: str,
+async def _prepare_single_video_submission(
+    store: Any,
+    resolved: ProjectResolution,
     episode_num: int,
     beat_num: int,
     body: SingleVideoRequest,
-    user: dict = Depends(get_api_user),
-):
-    """单 Beat 视频再生。"""
-    resolved = await _resolve_generation_project(project, user, required_role="editor")
-    from novelvideo.config import resolve_newapi_video_backend_alias
-
-    video_backend = resolve_newapi_video_backend_alias(body.video_backend)
-    if is_retired_video_backend(video_backend):
-        return {"ok": False, "error": "所选视频模型已下线，请选择其他视频模型。"}
-    ctx = resolved.ctx
+    video_backend: str,
+) -> dict[str, Any]:
+    """Build and validate a single-video request while the project store is open."""
     username = resolved.username
     project_name = resolved.project_name
     output_dir = resolved.output_dir
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-
-    # 加载 beat 数据
     beats = await store.get_beats_as_dicts(episode_num)
     beat = next((b for b in beats if b.get("beat_number") == beat_num), None)
     if not beat:
@@ -4998,6 +4866,31 @@ async def generate_single_video(
         resolution=billing_resolution,
         duration=video_duration,
     )
+    return {"ok": True, "config": config, "billing": billing}
+
+
+@router.post("/projects/{project}/episodes/{episode_num}/beats/{beat_num}/video")
+async def generate_single_video(
+    project: str,
+    episode_num: int,
+    beat_num: int,
+    body: SingleVideoRequest,
+    user: dict = Depends(get_api_user),
+):
+    """单 Beat 视频再生。"""
+    resolved = await _resolve_generation_project(project, user, required_role="editor")
+    from novelvideo.config import resolve_newapi_video_backend_alias
+
+    video_backend = resolve_newapi_video_backend_alias(body.video_backend)
+    if is_retired_video_backend(video_backend):
+        return {"ok": False, "error": "所选视频模型已下线，请选择其他视频模型。"}
+    ctx = resolved.ctx
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        submission = await _prepare_single_video_submission(
+            store, resolved, episode_num, beat_num, body, video_backend
+        )
+    if not submission["ok"]:
+        return submission
 
     if ctx is not None:
         from novelvideo.generators.video_generator import parse_newapi_video_backend
@@ -5010,9 +4903,9 @@ async def generate_single_video(
             episode=episode_num,
             beat_num=beat_num,
             payload={
-                "config": config,
-                "output_dir": output_dir,
-                "billing": billing,
+                "config": submission["config"],
+                "output_dir": resolved.output_dir,
+                "billing": submission["billing"],
                 **({"video_submission_version": 1} if parse_newapi_video_backend(video_backend) else {}),
                 **({"batch_id": body.batch_id} if body.batch_id else {}),
                 **({"batch_size": body.batch_size} if body.batch_size else {}),
@@ -5122,8 +5015,6 @@ async def select_video_pool(
 async def list_grids(project: str, episode_num: int, user: dict = Depends(get_api_user)):
     """查看网格预览和图片池。"""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
-    username = resolved.username
-    project_name = resolved.project_name
     project_dir = resolved.project_dir
 
     from novelvideo.generators.pool_indexer import (
@@ -5137,12 +5028,8 @@ async def list_grids(project: str, episode_num: int, user: dict = Depends(get_ap
     if not pool:
         return {"ok": True, "data": None}
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    script_data = await store.get_script_as_dict(episode_num) or {}
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        script_data = await store.get_script_as_dict(episode_num) or {}
     sketch_colors = script_data.get("sketch_colors", {}) or {}
     script_mt = None
     beat_hashes: dict[int, str] = {}
@@ -5229,8 +5116,6 @@ async def get_beat_sketch_candidates(
 ):
     """Return sketch pool candidates for a beat without treating them as the current sketch."""
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
-    username = resolved.username
-    project_name = resolved.project_name
     project_dir = resolved.project_dir
 
     from novelvideo.generators.pool_indexer import (
@@ -5262,12 +5147,8 @@ async def get_beat_sketch_candidates(
             },
         }
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    script_data = await store.get_script_as_dict(episode_num) or {}
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        script_data = await store.get_script_as_dict(episode_num) or {}
     sketch_colors = script_data.get("sketch_colors", {}) or {}
     beat_hashes: dict[int, str] = {}
     for beat in script_data.get("beats", []) or []:
@@ -5341,8 +5222,6 @@ async def select_pool_image(
     import shutil
 
     resolved = await _resolve_generation_project(project, user, required_role="editor")
-    username = resolved.username
-    project_name = resolved.project_name
     project_dir = resolved.project_dir
 
     from novelvideo.generators.pool_indexer import (
@@ -5362,12 +5241,8 @@ async def select_pool_image(
         return {"ok": False, "error": f"Pool ID '{body.pool_id}' not found in pool index"}
 
     if pool_img and pool_img.type == "sketch":
-        store = (
-            await make_sqlite_store_for_context(resolved.ctx)
-            if resolved.ctx
-            else await make_sqlite_store(username, project_name)
-        )
-        script_data = await store.get_script_as_dict(episode_num) or {}
+        async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+            script_data = await store.get_script_as_dict(episode_num) or {}
         sketch_colors = script_data.get("sketch_colors", {}) or {}
         beats = script_data.get("beats", [])
         script_mt = None
@@ -5533,29 +5408,25 @@ async def regenerate_beat_audio(
     project_name = resolved.project_name
     output_dir = resolved.output_dir
     state_dir = resolved.state_dir
-    store = (
-        await make_sqlite_store_for_context(ctx)
-        if ctx
-        else await make_sqlite_store(username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
-    beat = next((b for b in beats if b.get("beat_number") == beat_num), None)
-    if not beat:
-        # 按索引回退
-        if 1 <= beat_num <= len(beats):
-            beat = beats[beat_num - 1]
-        else:
-            return {"ok": False, "error": f"Beat {beat_num} not found"}
+        beat = next((b for b in beats if b.get("beat_number") == beat_num), None)
+        if not beat:
+            # 按索引回退
+            if 1 <= beat_num <= len(beats):
+                beat = beats[beat_num - 1]
+            else:
+                return {"ok": False, "error": f"Beat {beat_num} not found"}
 
-    billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
-        store=store,
-        username=username,
-        project=project_name,
-        episode=episode_num,
-        beat_numbers=[beat_num],
-        mode="redo_selected",
-    )
+        billable_beat_numbers, missing_voice, billable_chars = await _audio_generation_plan(
+            store=store,
+            username=username,
+            project=project_name,
+            episode=episode_num,
+            beat_numbers=[beat_num],
+            mode="redo_selected",
+        )
     if missing_voice:
         return _voice_prereq_error_response(missing_voice)
     if not billable_beat_numbers:
@@ -5614,12 +5485,8 @@ async def export_srt(project: str, episode_num: int, user: dict = Depends(get_ap
     project_dir = resolved.project_dir
 
     # 从图谱读取 beats
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, resolved.project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
     if not beats:
         return {"ok": False, "error": "No beats in script"}
@@ -5992,12 +5859,8 @@ async def export_zip(project: str, episode_num: int, user: dict = Depends(get_ap
     resolved = await _resolve_generation_project(project, user, required_role="viewer")
     project_name = resolved.project_name
     project_dir = resolved.project_dir
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(resolved.username, project_name)
-    )
-    beats = await store.get_beats_as_dicts(episode_num)
+    async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
 
     ep_tag = f"ep{episode_num:03d}"
     paths = PathResolver(str(project_dir), episode_num)
@@ -6086,70 +5949,63 @@ async def assign_sketch_colors(
     from novelvideo.generators.nanobanana_grid import _global_prop_marker_colors
 
     resolved = await _resolve_generation_project(project, user, required_role="editor")
-    username = resolved.username
-    project_name = resolved.project_name
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(username, project_name)
-    )
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    beats = await store.get_beats_as_dicts(episode_num)
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
+        characters = store.get_all_characters()
+        char_dicts = [
+            {
+                "name": c.name,
+                "identities": [
+                    {"identity_id": id_.identity_id, "identity_name": id_.identity_name}
+                    for id_ in (c.identities or [])
+                ],
+            }
+            for c in characters
+        ]
 
-    characters = store.get_all_characters()
-    char_dicts = [
-        {
-            "name": c.name,
-            "identities": [
-                {"identity_id": id_.identity_id, "identity_name": id_.identity_name}
-                for id_ in (c.identities or [])
-            ],
-        }
-        for c in characters
-    ]
+        previous_colors = dict(store.get_sketch_colors(episode_num) or {})
+        colors = EpisodeOptimizer.assign_sketch_colors(
+            char_dicts,
+            episode_beats=beats,
+            existing_colors=previous_colors,
+        )
 
-    previous_colors = dict(store.get_sketch_colors(episode_num) or {})
-    colors = EpisodeOptimizer.assign_sketch_colors(
-        char_dicts,
-        episode_beats=beats,
-        existing_colors=previous_colors,
-    )
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        runtime_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        previous_prop_marker_colors = _global_prop_marker_colors(
+            beats,
+            prop_menu=runtime_prop_menu,
+            sketch_colors=previous_colors,
+        )
+        prop_marker_colors = _global_prop_marker_colors(
+            beats,
+            prop_menu=runtime_prop_menu,
+            sketch_colors=colors,
+            assign_missing=True,
+        )
+        if not colors and not prop_marker_colors:
+            return {"ok": False, "error": "No identity or global prop markers found in beats"}
 
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    runtime_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
-    previous_prop_marker_colors = _global_prop_marker_colors(
-        beats,
-        prop_menu=runtime_prop_menu,
-        sketch_colors=previous_colors,
-    )
-    prop_marker_colors = _global_prop_marker_colors(
-        beats,
-        prop_menu=runtime_prop_menu,
-        sketch_colors=colors,
-        assign_missing=True,
-    )
-    if not colors and not prop_marker_colors:
-        return {"ok": False, "error": "No identity or global prop markers found in beats"}
-
-    try:
-        if colors:
-            await store.set_sketch_colors(episode_num, colors)
-        if prop_marker_colors and runtime_prop_menu:
-            for item in runtime_prop_menu:
-                if not isinstance(item, dict):
-                    continue
-                prop_id = str(item.get("prop_id") or item.get("name") or "").strip()
-                if prop_id in prop_marker_colors:
-                    item["marker_color"] = prop_marker_colors[prop_id]
-            # Marker colours are written back into the menu this request loaded
-            # earlier, so a whole-row write here discards whatever scene, prop
-            # or identity planning stored meanwhile.
-            await store.patch_episode(episode_num, prop_menu=runtime_prop_menu)
-    except Exception:
-        pass
+        try:
+            if colors:
+                await store.set_sketch_colors(episode_num, colors)
+            if prop_marker_colors and runtime_prop_menu:
+                for item in runtime_prop_menu:
+                    if not isinstance(item, dict):
+                        continue
+                    prop_id = str(item.get("prop_id") or item.get("name") or "").strip()
+                    if prop_id in prop_marker_colors:
+                        item["marker_color"] = prop_marker_colors[prop_id]
+                # Marker colours are written back into the menu this request loaded
+                # earlier, so a whole-row write here discards whatever scene, prop
+                # or identity planning stored meanwhile.
+                await store.patch_episode(episode_num, prop_menu=runtime_prop_menu)
+        except Exception:
+            pass
 
     previous_marker_colors = {
         **{f"identity:{key}": value for key, value in previous_colors.items()},
@@ -6200,39 +6056,33 @@ async def detect_sketch_identities(
     )
 
     resolved = await _resolve_generation_project(project, user, required_role="editor")
-    username = resolved.username
-    project_name = resolved.project_name
 
-    store = (
-        await make_sqlite_store_for_context(resolved.ctx)
-        if resolved.ctx
-        else await make_sqlite_store(username, project_name)
-    )
+    async with sqlite_store_for_resolution_scope(resolved) as store:
+        beats = await store.get_beats_as_dicts(episode_num)
+        if not beats:
+            return {"ok": False, "error": f"No beats found for episode {episode_num}"}
 
-    beats = await store.get_beats_as_dicts(episode_num)
-    if not beats:
-        return {"ok": False, "error": f"No beats found for episode {episode_num}"}
-
-    color_map = dict(store.get_sketch_colors(episode_num) or {})
-    script_data_for_fallback = None
-    if not color_map:
-        try:
-            script_data_for_fallback = await store.get_script_as_dict(episode_num)
-            color_map = dict((script_data_for_fallback or {}).get("sketch_colors") or {})
-        except Exception:
-            script_data_for_fallback = None
-    if not color_map:
-        return {"ok": False, "error": "No sketch colors assigned. Call assign-colors first"}
-
-    episode_obj = _episode_from_store_or_none(store, episode_num)
-    runtime_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
-    if not runtime_prop_menu:
-        if script_data_for_fallback is None:
+        color_map = dict(store.get_sketch_colors(episode_num) or {})
+        script_data_for_fallback = None
+        if not color_map:
             try:
                 script_data_for_fallback = await store.get_script_as_dict(episode_num)
+                color_map = dict((script_data_for_fallback or {}).get("sketch_colors") or {})
             except Exception:
                 script_data_for_fallback = None
-        runtime_prop_menu = list((script_data_for_fallback or {}).get("prop_menu") or [])
+        if not color_map:
+            return {"ok": False, "error": "No sketch colors assigned. Call assign-colors first"}
+
+        episode_obj = _episode_from_store_or_none(store, episode_num)
+        runtime_prop_menu = await _runtime_prop_menu_with_global_props(store, episode_obj, beats)
+        if not runtime_prop_menu:
+            if script_data_for_fallback is None:
+                try:
+                    script_data_for_fallback = await store.get_script_as_dict(episode_num)
+                except Exception:
+                    script_data_for_fallback = None
+            runtime_prop_menu = list((script_data_for_fallback or {}).get("prop_menu") or [])
+        characters = store.get_all_characters()
     prop_color_map = _global_prop_marker_colors(
         beats,
         prop_menu=runtime_prop_menu,
@@ -6348,7 +6198,6 @@ async def detect_sketch_identities(
         for beat_number, _path in frame_items:
             detections.setdefault(beat_number, [])
 
-        characters = store.get_all_characters()
         identity_detections: dict[int, list[str]] = {}
         prop_detections: dict[int, list[str]] = {}
         allowed_prop_ids = set(prop_color_map)
@@ -6389,8 +6238,9 @@ async def detect_sketch_identities(
             prop_detections[beat_number] = det_props or [NO_PROP_MARKER]
 
         # 持久化
-        await store.set_beat_detected_identities(episode_num, identity_detections)
-        await store.set_beat_detected_props(episode_num, prop_detections)
+        async with sqlite_store_for_resolution_scope(resolved, load_graph_state=False) as store:
+            await store.set_beat_detected_identities(episode_num, identity_detections)
+            await store.set_beat_detected_props(episode_num, prop_detections)
 
     except Exception as e:
         if reservation_id:

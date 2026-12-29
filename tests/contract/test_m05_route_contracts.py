@@ -298,6 +298,7 @@ class _FakeTaskBackend:
 @pytest.fixture()
 def m05_client_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from novelvideo.api import auth as api_auth
+    from novelvideo.api import deps
     from novelvideo.api.deps import ProjectResolution
     from novelvideo.api.routes import episodes, generation, scenes
     from novelvideo.project_context import ProjectContext
@@ -355,9 +356,7 @@ def m05_client_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(scenes, "_resolve_scene_project", resolve_scene_project)
     monkeypatch.setattr(generation, "_resolve_generation_project", resolve_scope)
-    monkeypatch.setattr(
-        generation, "make_sqlite_store_for_context", make_store_for_context
-    )
+    monkeypatch.setattr(deps, "make_sqlite_store_for_context", make_store_for_context)
     monkeypatch.setattr(episodes, "resolve_project_scope", resolve_scope)
     monkeypatch.setattr(verification_routes, "resolve_project_scope", resolve_scope)
     monkeypatch.setattr(verification_routes, "get_task_backend", lambda: task_backend)

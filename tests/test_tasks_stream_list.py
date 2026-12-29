@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -258,6 +263,184 @@ async def test_project_stream_emits_heartbeat_immediately(tmp_path, monkeypatch)
     assert isinstance(first, dict)
     assert first.get("event") == "heartbeat"
     assert "ts" in json.loads(first["data"])
+
+
+@pytest.mark.asyncio
+async def test_project_stream_only_serializes_changes_and_detects_retry(
+    tmp_path, monkeypatch
+):
+    from novelvideo.api.routes import tasks
+    from novelvideo.task_state import TaskState
+
+    ctx = _ctx(tmp_path)
+    _install_fake_project_context(monkeypatch, ctx)
+    first = TaskState(
+        task_id="first",
+        task_type="single_video",
+        project_id=ctx.project_id,
+        episode=1,
+        beat_num=2,
+        scope="draft",
+        status="queued",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+    rows = [first, replace(first, beat_num=3, task_id="removed")]
+    _install_fake_task_manager(monkeypatch, tasks=rows)
+    serialized = []
+    serialize = tasks._serialize_task
+    loop_thread = threading.get_ident()
+
+    def track(task, *, ctx):
+        assert threading.get_ident() != loop_thread
+        serialized.append(task.task_id)
+        return serialize(task, ctx=ctx)
+
+    waits = 0
+
+    async def advance(_shutdown, _interval):
+        nonlocal waits
+        waits += 1
+        if waits == 2:
+            # Identical timestamp, status, progress and key; only the run changed.
+            rows[:] = [replace(first, task_id="retry")]
+        return waits == 3
+
+    monkeypatch.setattr(tasks, "_serialize_task", track)
+    monkeypatch.setattr(tasks, "wait_interval_or_shutdown", advance)
+    response = await tasks.stream_project_tasks(
+        ctx.project_id, None, interval=0.5, heartbeat_sec=60, snapshot=False, user={}
+    )
+    events = [event async for event in response.body_iterator]
+    assert [event["event"] for event in events] == [
+        "heartbeat",
+        "task_updated",
+        "deleted",
+    ]
+    assert serialized == ["retry"]
+    assert json.loads(events[1]["data"])["task_id"] == "retry"
+    assert json.loads(events[2]["data"]) == {
+        "task_key": "task:single_video:project:proj_123:1:3:draft"
+    }
+
+
+@pytest.mark.asyncio
+async def test_project_stream_batches_large_snapshots_in_list_order(
+    tmp_path, monkeypatch
+):
+    from novelvideo.api.routes import tasks
+    from novelvideo.task_state import TaskState, TaskStateManager, task_key_for_state
+
+    ctx = _ctx(tmp_path)
+    manager = TaskStateManager()
+    _install_fake_project_context(monkeypatch, ctx)
+    monkeypatch.setattr(tasks, "get_task_manager", lambda: manager)
+    connect = manager._connect_context
+
+    @contextmanager
+    def limited_connection(*args, **kwargs):
+        with connect(*args, **kwargs) as conn:
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+            yield conn
+
+    monkeypatch.setattr(manager, "_connect_context", limited_connection)
+    count = 1001
+    with connect(ctx) as conn:
+        for i in range(count):
+            timestamp = f"2026-01-01T00:00:00.{i:06d}Z"
+            task = TaskState(
+                task_id=str(i),
+                task_type="freezone_gen",
+                project_id=ctx.project_id,
+                scope=str(i),
+                status="queued",
+                created_at=timestamp,
+                updated_at=timestamp if i % 2 else "",
+            )
+            manager._save_on_connection(conn, task_key_for_state(task), task, None)
+
+    expected = [str(i) for i in reversed(range(count))]
+    listing = await tasks.list_project_tasks(ctx.project_id, user={})
+    assert [task["task_id"] for task in listing["data"]] == expected
+    baseline, initial = tasks._project_task_events(manager, ctx, {})
+    assert [json.loads(event["data"])["task_id"] for event in initial] == expected
+
+    with connect(ctx) as conn:
+        conn.execute("UPDATE task_states SET status = 'running' WHERE task_id != '0'")
+    _, changed = tasks._project_task_events(manager, ctx, baseline)
+    assert [json.loads(event["data"])["task_id"] for event in changed] == expected[:-1]
+
+
+@pytest.mark.asyncio
+async def test_project_stream_rechecks_auth_before_next_poll(tmp_path, monkeypatch):
+    from novelvideo.api.routes import tasks
+    from novelvideo.task_state import TaskState
+
+    ctx = _ctx(tmp_path)
+    _install_fake_project_context(monkeypatch, ctx)
+    task = TaskState(
+        task_id="first", task_type="script_writer", project_id=ctx.project_id
+    )
+    _install_fake_task_manager(monkeypatch, tasks=[task])
+
+    async def revoke(_shutdown, _interval):
+        if task.status == "completed":
+            return True
+        task.status = "completed"
+        monkeypatch.setattr(tasks, "_SSE_REVERIFY_INTERVAL_S", 0)
+        return False
+
+    monkeypatch.setattr(
+        tasks, "verify_credential_for_request", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(tasks, "wait_interval_or_shutdown", revoke)
+    response = await tasks.stream_project_tasks(
+        ctx.project_id, None, interval=0.5, heartbeat_sec=60, snapshot=True, user={}
+    )
+    events = [event async for event in response.body_iterator]
+    assert [event["event"] for event in events] == [
+        "task_updated",
+        "heartbeat",
+        "auth_revoked",
+    ]
+    assert json.loads(events[-1]["data"]) == {"reason": "unauthorized"}
+
+
+@pytest.mark.asyncio
+async def test_single_task_stream_detects_status_only_change(tmp_path, monkeypatch):
+    from novelvideo.api.routes import tasks
+    from novelvideo.task_state import TaskState
+
+    ctx = _ctx(tmp_path)
+    _install_fake_project_context(monkeypatch, ctx)
+    task = TaskState(
+        task_id="id",
+        task_type="script_writer",
+        project_id=ctx.project_id,
+        status="queued",
+    )
+    _install_fake_task_manager(monkeypatch, task=task)
+
+    async def advance(_shutdown, _interval):
+        if task.status == "running":
+            return True
+        task.status = "running"
+        return False
+
+    monkeypatch.setattr(tasks, "wait_interval_or_shutdown", advance)
+    response = await tasks.stream_project_task(
+        ctx.project_id,
+        task.task_type,
+        0,
+        None,
+        beat_num=None,
+        scope=None,
+        interval=0.5,
+        user={},
+    )
+    assert [event["event"] async for event in response.body_iterator] == [
+        "queued",
+        "running",
+    ]
 
 
 @pytest.mark.asyncio

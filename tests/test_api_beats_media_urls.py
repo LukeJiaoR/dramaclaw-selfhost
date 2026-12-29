@@ -43,7 +43,8 @@ def _client(monkeypatch, tmp_path):
                 }
             ]
 
-    async def fake_make_sqlite_store(username: str, project: str):
+    async def fake_make_sqlite_store(username: str, project: str, *, load_graph_state=True):
+        assert load_graph_state is False
         return FakeStore()
 
     # On ``deps``, not on the route module: ``/beats`` opens the store through

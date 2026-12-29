@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import threading
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -33,8 +34,12 @@ def voice_route(request, monkeypatch, tmp_path):
                 setattr(character, field, value)
         store = SimpleNamespace(get_character=lambda name: character,
                                 update_character=AsyncMock(side_effect=update))
-        monkeypatch.setattr(characters, '_resolve_character_project', AsyncMock(
-            return_value=(ctx, 'owner', 'demo', ctx.output_dir, str(ctx.output_dir), store)))
+
+        @asynccontextmanager
+        async def resolve(*args, **kwargs):
+            yield SimpleNamespace(ctx=ctx, project_dir=ctx.output_dir), store
+
+        monkeypatch.setattr(characters, '_character_project_scope', resolve)
         monkeypatch.setattr(characters, 'make_static_url_for_context',
                             lambda *args, **kwargs: '/static/voice')
         monkeypatch.setattr(characters, 'generate_voice_design_audio', generator)

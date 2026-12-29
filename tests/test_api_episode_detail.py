@@ -62,7 +62,10 @@ class _EpisodeStore:
             return self.episode
         return None
 
-    def get_all_episodes(self):
+    async def get_episode_from_graph(self, number: int):
+        return self.get_episode(number)
+
+    async def list_episodes(self):
         return [self.episode]
 
     async def update_episode(self, episode_number: int, **updates):
@@ -88,7 +91,11 @@ class _CogneeEpisodeStore:
     def __init__(self, episode: NovelEpisode):
         self.episode = episode
         self.loaded = False
+        self.close_calls = 0
         self.sqlite_store = _PropRecordingStore()
+
+    async def close(self):
+        self.close_calls += 1
 
     async def load_graph_state(self):
         self.loaded = True
@@ -176,15 +183,11 @@ def _patch_project_and_store(
             runtime_dir=str(project_dir),
         )
 
-    async def make_store(username: str, project: str):
+    async def make_store(username: str, project: str, *, load_graph_state=True):
+        assert load_graph_state is False
         return store
 
     monkeypatch.setattr(module, "resolve_project_scope", resolve_project_scope)
-    monkeypatch.setattr(module, "make_sqlite_store", make_store)
-    # 走 scope 的路由（``list_episodes``）拿到的是 ``deps.sqlite_store_scope``——它在
-    # 导入期就被 ``asynccontextmanager`` 包好了，内部按模块全局查 ``make_sqlite_store``。
-    # 只打路由模块那份名字，scope 会绕过假货去开真库。两处都打，且 scope 的
-    # ``try/finally`` 仍是真代码在跑，``close_calls`` 断言才作数。
     monkeypatch.setattr(deps, "make_sqlite_store", make_store)
 
 
@@ -194,6 +197,8 @@ def _patch_project_and_cognee_store(
     project_dir: Path,
     store: _CogneeEpisodeStore,
 ) -> None:
+    from novelvideo.api import deps
+
     async def resolve_project_scope(project: str, user: dict, required_role: str = "viewer"):
         return SimpleNamespace(
             ctx=None,
@@ -209,7 +214,7 @@ def _patch_project_and_cognee_store(
         return store
 
     monkeypatch.setattr(module, "resolve_project_scope", resolve_project_scope)
-    monkeypatch.setattr(module, "make_cognee_store", make_store)
+    monkeypatch.setattr(deps, "make_cognee_store", make_store)
     monkeypatch.setattr(module, "AssetCompiler", _FakeAssetCompiler, raising=False)
 
 
@@ -217,6 +222,8 @@ def _patch_celery_episode_asset_planner(
     monkeypatch: pytest.MonkeyPatch,
     module,
 ):
+    from novelvideo.api import deps
+
     ctx = SimpleNamespace(project_id="proj_123")
     calls: list[dict] = []
 
@@ -241,6 +248,7 @@ def _patch_celery_episode_asset_planner(
 
     async def fail_if_sync_store_is_used(*args, **kwargs):
         raise AssertionError("episode asset planning must enqueue a Celery task")
+
     monkeypatch.setattr(module, "resolve_project_scope", resolve_project_scope)
     monkeypatch.setattr(module, "get_task_backend", lambda: SimpleNamespace(enqueue_project_task=enqueue_project_task))
     monkeypatch.setattr(
@@ -248,7 +256,7 @@ def _patch_celery_episode_asset_planner(
         "get_task_manager",
         lambda: SimpleNamespace(get_task_for_project=lambda *_args, **_kwargs: None),
     )
-    monkeypatch.setattr(module, "make_cognee_store_for_context", fail_if_sync_store_is_used)
+    monkeypatch.setattr(deps, "make_cognee_store_for_context", fail_if_sync_store_is_used)
     monkeypatch.setattr(
         module,
         "_episode_asset_task_scope",
@@ -474,6 +482,7 @@ async def test_list_episodes_closes_the_store_on_the_context_branch(tmp_path, mo
         )
 
     async def make_store_for_context(_ctx, *, load_graph_state: bool = True):
+        assert load_graph_state is False
         return store
 
     monkeypatch.setattr(episodes, "resolve_project_scope", resolve_project_scope)
@@ -506,6 +515,7 @@ async def test_patch_episode_source_fields_persists_and_returns_detail(tmp_path,
     assert response["ok"] is True
     assert response["data"]["beat_source_text"] == "新分镜源文本"
     assert response["data"]["identity_default_map"] == {"秦": "秦_青年"}
+    assert store.close_calls == 1
     assert store.updates == [
         (
             1,
@@ -519,6 +529,7 @@ async def test_patch_episode_source_fields_persists_and_returns_detail(tmp_path,
 
 @pytest.mark.asyncio
 async def test_plan_episode_identities_enqueues_celery_task(monkeypatch, tmp_path):
+    from novelvideo.api import deps
     from novelvideo.api.routes import episodes
 
     save_project_config_in_state_dir(tmp_path, knowledge_pipeline="structured_v1")
@@ -559,9 +570,9 @@ async def test_plan_episode_identities_enqueues_celery_task(monkeypatch, tmp_pat
 
     monkeypatch.setattr(episodes, "resolve_project_scope", resolve_project_scope)
     monkeypatch.setattr(episodes, "get_task_backend", lambda: SimpleNamespace(enqueue_project_task=enqueue_project_task))
-    monkeypatch.setattr(episodes, "make_cognee_store", fail_if_sync_store_is_used)
+    monkeypatch.setattr(deps, "make_cognee_store_for_context", fail_if_sync_store_is_used)
     monkeypatch.setattr(
-        episodes,
+        deps,
         "make_sqlite_store_for_context",
         lambda _ctx: _async_value(ReadyCharacterStore()),
     )
@@ -600,6 +611,7 @@ async def _async_value(value):
 async def test_plan_episode_identities_rejects_empty_character_library_before_enqueue(
     monkeypatch, tmp_path,
 ):
+    from novelvideo.api import deps
     from novelvideo.api.routes import episodes
     from novelvideo.identity_prerequisites import (
         IDENTITY_CHARACTERS_REQUIRED_CODE,
@@ -631,7 +643,7 @@ async def test_plan_episode_identities_rejects_empty_character_library_before_en
     monkeypatch.setattr(episodes, "resolve_project_scope", resolve_project_scope)
     monkeypatch.setattr(episodes, "get_task_manager", IdleTaskManager)
     monkeypatch.setattr(
-        episodes,
+        deps,
         "make_sqlite_store_for_context",
         lambda _ctx: _async_value(EmptyCharacterStore()),
     )
@@ -658,6 +670,7 @@ async def test_plan_episode_identities_rejects_empty_character_library_before_en
 async def test_plan_episode_identities_rejects_active_character_build_before_enqueue(
     monkeypatch, tmp_path,
 ):
+    from novelvideo.api import deps
     from novelvideo.api.routes import episodes
     from novelvideo.identity_prerequisites import (
         IDENTITY_CHARACTERS_BUILDING_CODE,
@@ -688,7 +701,7 @@ async def test_plan_episode_identities_rejects_active_character_build_before_enq
 
     monkeypatch.setattr(episodes, "resolve_project_scope", resolve_project_scope)
     monkeypatch.setattr(episodes, "get_task_manager", BuildingTaskManager)
-    monkeypatch.setattr(episodes, "make_sqlite_store_for_context", reject_store_open)
+    monkeypatch.setattr(deps, "make_sqlite_store_for_context", reject_store_open)
     monkeypatch.setattr(
         episodes,
         "get_task_backend",
@@ -709,6 +722,28 @@ async def test_plan_episode_identities_rejects_active_character_build_before_enq
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("number", [1, 2], ids=["found", "missing"])
+async def test_plan_episode_identities_closes_legacy_store(tmp_path, monkeypatch, number):
+    from novelvideo.agents import identity_planner
+    from novelvideo.api.routes import episodes
+
+    save_project_config_in_state_dir(tmp_path, knowledge_pipeline="structured_v1")
+    store = _CogneeEpisodeStore(NovelEpisode(number=1, title="第一集"))
+    _patch_project_and_cognee_store(monkeypatch, episodes, tmp_path, store)
+    monkeypatch.setattr(identity_planner, "IdentityPlanner", _FakeIdentityPlanner)
+
+    result = await episodes.plan_episode_identities("demo", number, {"username": "admin"})
+
+    assert store.close_calls == 1
+    if number == 1:
+        assert result["ok"] is True
+        assert result["data"] == {"target_episode": 1}
+        assert store.episode.identity_ids == ["秦_青年"]
+    else:
+        assert result == {"ok": False, "error": "Episode 2 not found"}
+
+
+@pytest.mark.asyncio
 async def test_plan_episode_scenes_returns_updated_episode_detail(tmp_path, monkeypatch):
     from novelvideo.api.routes import episodes
 
@@ -724,6 +759,7 @@ async def test_plan_episode_scenes_returns_updated_episode_detail(tmp_path, monk
 
     assert response["ok"] is True
     assert store.loaded is True
+    assert store.close_calls == 1
     assert response["data"]["kind"] == "scene"
     assert response["data"]["new_count"] == 1
     assert response["data"]["total_count"] == 1
@@ -824,6 +860,7 @@ async def test_plan_episode_props_returns_updated_episode_detail(tmp_path, monke
 
     assert response["ok"] is True
     assert store.loaded is True
+    assert store.close_calls == 1
     assert response["data"]["kind"] == "prop"
     assert response["data"]["total_count"] == 1
     assert response["data"]["prop_menu"] == [

@@ -14,19 +14,15 @@ import { api, handleSessionExpired } from "@/lib/api";
 import { createEventBus } from "./event-bus";
 import { EventBusContext } from "./event-bus-context";
 import { createStreamClient } from "./stream-client";
-import { useTaskCenterStore } from "./store";
+import { isStaleTask, useTaskCenterStore } from "./store";
 import { TASK_TYPES } from "@/lib/task-types";
 import { isTerminal, displayLabel } from "./derivations";
 import { taskErrorMessage } from "./task-errors";
 import type { TaskState } from "./types";
 import type { OkResponse } from "@/types/api";
-import {
-  publishTaskSnapshot,
-  publishTaskState,
-} from "@/api/tasks";
+import { attachTaskCenter, publishTaskSnapshot, publishTaskState } from "@/api/tasks";
 
 const PRUNE_INTERVAL_MS = 5 * 60 * 1000;
-const POLLING_FALLBACK_INTERVAL_MS = 5000;
 // A terminal task whose completion is older than this is treated as a replay,
 // not a fresh transition — no toast, no auto-expand. Covers the case where
 // the user returns from a long idle / sleep and the stream replays or the
@@ -210,7 +206,6 @@ export function TaskCenterProvider({
   const username = useAuthStore((s) => s.username);
   const queryClient = useQueryClient();
   const bus = useMemo(createEventBus, []);
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeSessionRef = useRef<{ username: string; projectId: string } | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
@@ -258,34 +253,128 @@ export function TaskCenterProvider({
     let cancelled = false;
     let client: ReturnType<typeof createStreamClient> | null = null;
 
-    const hydrate = async (): Promise<void> => {
-      try {
-        const res = await queryClient.fetchQuery({
-          queryKey: queryKeys.tasks(projectId),
-          queryFn: () =>
-            api
-              .get(`api/v1/projects/${encodeURIComponent(projectId)}/tasks`)
-              .json<OkResponse<TaskState[]>>(),
-        });
-        if (!cancelled) {
-          useTaskCenterStore.getState().hydrate(res.data);
-          publishTaskSnapshot(res.data);
-        }
-      } catch (err) {
-        if (isHydrateCancelledError(err)) return;
-        console.error("[task-center] hydrate failed", err);
+    const queryKey = queryKeys.tasks(projectId);
+    let retrySnapshot = false;
+    let request: Promise<void> | null = null;
+    // Updates are scoped to a single HTTP request. A later snapshot may
+    // legitimately reuse a previously deleted key for another task.
+    let changes: Map<string, TaskState | null> | null = null;
+
+    const notify = (task: TaskState, prev: TaskState | null, source: "live" | "snapshot") => {
+      bus.emit({ type: "task_updated", task, previous: prev });
+
+      // Belt-and-suspenders: if the BE's completed_at is old, treat it
+      // as a replay even if we happened to observe it running once. A
+      // genuine transition will always be within a few seconds.
+      const completedAt = task.completed_at
+        ? Date.parse(task.completed_at)
+        : NaN;
+      const isFresh =
+        Number.isNaN(completedAt) ||
+        Date.now() - completedAt < TOAST_FRESHNESS_MS;
+      const sameRun = prev !== null && prev.task_id === task.task_id;
+      const sawRunning = sameRun && !isTerminal(prev);
+      const firstFreshObservation = isFresh && !sameRun;
+
+      // A newly submitted task has already reserved credits. A terminal
+      // transition confirms or refunds that reservation. Refresh the
+      // user-facing balance at those lifecycle boundaries without
+      // refetching on every progress update or historical snapshot row.
+      if ((source === "live" && !sameRun) || (sawRunning && isTerminal(task))) {
+        invalidateCreditQueries(queryClient);
+      }
+
+      // Invalidate asset queries for any genuinely-new completion, even
+      // when it arrives via a reconnect/hydration snapshot — otherwise an
+      // async planner finishing while the stream is down leaves the asset
+      // pages stale until a manual reload. Replays stay guarded: an old
+      // completed_at on a task we never saw running is skipped, and a
+      // duplicate terminal event for an already-terminal row is ignored.
+      if (firstFreshObservation || sawRunning) {
+        invalidateCompletedAssetQueries(queryClient, projectId, task);
+      }
+
+      // A catch-up GET can be the only observation of a real transition.
+      // Unseen historical rows and a different run reusing the key stay silent.
+      if (!sawRunning || !isFresh || !useTaskCenterStore.getState().isHydrated) return;
+
+      if (task.status === "completed") {
+        bus.emit({ type: "task_complete", task, previous: prev });
+        toast.success(
+          tRef.current("taskCenter.toast.completed", {
+            label: displayLabel(task, tRef.current),
+          }),
+        );
+      } else if (task.status === "failed") {
+        bus.emit({ type: "task_failed", task, previous: prev });
+        toast.error(
+          tRef.current("taskCenter.toast.failed", {
+            label: displayLabel(task, tRef.current),
+            error: taskErrorMessage(task, tRef.current),
+          }),
+        );
       }
     };
 
-    const startPolling = () => {
-      if (pollIntervalRef.current) return;
-      pollIntervalRef.current = setInterval(hydrate, POLLING_FALLBACK_INTERVAL_MS);
-    };
-    const stopPolling = () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
+    const readSnapshot = async (): Promise<void> => {
+      const duringRead = new Map<string, TaskState | null>();
+      changes = duringRead;
+      try {
+        const res = await queryClient.fetchQuery({
+          queryKey,
+          staleTime: 0, // Never satisfy a post-handshake read from the 30s app cache.
+          queryFn: ({ signal }) =>
+            api
+              .get(`api/v1/projects/${encodeURIComponent(projectId)}/tasks`, { signal, cache: "no-store" })
+              .json<OkResponse<TaskState[]>>(),
+        });
+        if (cancelled) return;
+        const previous = useTaskCenterStore.getState();
+        previous.hydrate(res.data, duringRead);
+        const current = useTaskCenterStore.getState().tasks;
+        const tasks = Array.from(current.values());
+        if (tasks.length !== res.data.length || tasks.some((row, i) => row !== res.data[i])) {
+          queryClient.setQueryData(queryKey, { ok: true, data: tasks });
+        }
+        publishTaskSnapshot(tasks, projectId);
+        retrySnapshot = false;
+        if (!previous.isHydrated) return;
+        for (const task of tasks) {
+          const prev = previous.tasks.get(task.task_key);
+          if (
+            prev?.task_id === task.task_id &&
+            prev.updated_at === task.updated_at &&
+            prev.status === task.status &&
+            prev.progress === task.progress
+          ) continue;
+          notify(task, prev ?? null, "snapshot");
+        }
+        for (const key of previous.tasks.keys()) {
+          if (!current.has(key)) bus.emit({ type: "task_removed", taskKey: key });
+        }
+      } catch (err) {
+        if (cancelled) return;
+        retrySnapshot = true;
+        if (!isHydrateCancelledError(err)) console.error("[task-center] hydrate failed", err);
+      } finally {
+        changes = null;
       }
+    };
+
+    const hydrate = (): Promise<void> => {
+      if (cancelled) return Promise.resolve();
+      request ??= readSnapshot().finally(() => {
+        request = null;
+      });
+      return request;
+    };
+
+    const monitor = attachTaskCenter(projectId, hydrate);
+    const reconcile = async () => {
+      // An older poll can have started before the SSE baseline. Wait for it
+      // before issuing the one read that must start *after* the handshake.
+      if (request || queryClient.isFetching({ queryKey, exact: true })) await hydrate();
+      await hydrate();
     };
 
     (async () => {
@@ -321,98 +410,38 @@ export function TaskCenterProvider({
           void hydrate();
         },
         onEvent: (task, source) => {
-          const prev = useTaskCenterStore.getState().upsert(task);
-          publishTaskState(task);
-
-          // Push-through cache update (not invalidate) to keep legacy `useTasks()` consumers
-          // in sync without hammering the backend.
-          queryClient.setQueryData<OkResponse<TaskState[]>>(
-            queryKeys.tasks(projectId),
-            (old) => {
-              const list = old?.data ?? [];
-              const idx = list.findIndex((x) => x.task_key === task.task_key);
-              const next =
-                idx >= 0
-                  ? [...list.slice(0, idx), task, ...list.slice(idx + 1)]
-                  : [...list, task];
-              return { ok: true as const, data: next };
-            },
-          );
-
-          bus.emit({ type: "task_updated", task, previous: prev });
-
-          // Belt-and-suspenders: if the BE's completed_at is old, treat it
-          // as a replay even if we happened to observe it running once. A
-          // genuine transition will always be within a few seconds.
-          const completedAt = task.completed_at
-            ? Date.parse(task.completed_at)
-            : NaN;
-          const isFresh =
-            Number.isNaN(completedAt) ||
-            Date.now() - completedAt < TOAST_FRESHNESS_MS;
-          const sawRunning = prev !== null && !isTerminal(prev);
-          const firstFreshObservation = isFresh && prev === null;
-
-          // A newly submitted task has already reserved credits. A terminal
-          // transition confirms or refunds that reservation. Refresh the
-          // user-facing balance at those lifecycle boundaries without
-          // refetching on every progress update or historical snapshot row.
-          if (
-            (source !== "snapshot" && prev === null)
-            || (sawRunning && isTerminal(task))
-          ) {
-            invalidateCreditQueries(queryClient);
-          }
-
-          // Invalidate asset queries for any genuinely-new completion, even
-          // when it arrives via a reconnect/hydration snapshot — otherwise an
-          // async planner finishing while the stream is down leaves the asset
-          // pages stale until a manual reload. Replays stay guarded: an old
-          // completed_at on a task we never saw running is skipped, and a
-          // duplicate terminal event for an already-terminal row is ignored.
-          if (firstFreshObservation || sawRunning) {
-            invalidateCompletedAssetQueries(queryClient, projectId, task);
-          }
-
-          if (source === "snapshot") return;
-          if (!useTaskCenterStore.getState().isHydrated) return;
-          if (!isFresh) return;
-
-          // Only toast on a *real* transition that happened in this session:
-          //   prev must exist AND have been non-terminal.
-          // Previous guard (`!wasTerminal` with prev=null → false) fired
-          // toasts for any first-time-seen terminal task, which is exactly
-          // what shows up after reconnect-replay or post-idle hydration.
-          if (!sawRunning) return;
-
-          if (task.status === "completed") {
-            bus.emit({ type: "task_complete", task, previous: prev });
-            toast.success(
-              tRef.current("taskCenter.toast.completed", {
-                label: displayLabel(task, tRef.current),
-              }),
-            );
-          } else if (task.status === "failed") {
-            bus.emit({ type: "task_failed", task, previous: prev });
-            toast.error(
-              tRef.current("taskCenter.toast.failed", {
-                label: displayLabel(task, tRef.current),
-                error: taskErrorMessage(task, tRef.current),
-              }),
-            );
-          }
+          if (cancelled || (task.project_id && task.project_id !== projectId)) return;
+          const store = useTaskCenterStore.getState();
+          if (isStaleTask(task, store.tasks.get(task.task_key))) return;
+          changes?.set(task.task_key, task);
+          const prev = store.upsert(task);
+          publishTaskState(task, projectId);
+          queryClient.setQueryData<OkResponse<TaskState[]>>(queryKey, (old) => {
+            const list = old?.data ?? [];
+            const idx = list.findIndex((x) => x.task_key === task.task_key);
+            const next = list.slice();
+            if (idx < 0) next.push(task);
+            else next[idx] = task;
+            return { ok: true, data: next };
+          });
+          notify(task, prev, source);
         },
         onDelete: (key) => {
+          if (cancelled) return;
+          changes?.set(key, null);
           useTaskCenterStore.getState().remove(key);
+          queryClient.setQueryData<OkResponse<TaskState[]>>(queryKey, (old) =>
+            old && { ...old, data: old.data.filter((task) => task.task_key !== key) },
+          );
           bus.emit({ type: "task_removed", taskKey: key });
-          queryClient.invalidateQueries({ queryKey: queryKeys.tasks(projectId) });
         },
         onHealth: (h) => useTaskCenterStore.getState().setHealth(h),
-        onReconnected: () => {
-          void hydrate();
+        onHeartbeat: (first) => {
+          if (first) void reconcile();
+          else if (retrySnapshot) void hydrate();
         },
-        onPollingStart: startPolling,
-        onPollingStop: stopPolling,
+        onPollingStart: monitor.startPolling,
+        onPollingStop: monitor.stopPolling,
       });
 
       client.start();
@@ -421,7 +450,7 @@ export function TaskCenterProvider({
     return () => {
       cancelled = true;
       client?.close();
-      stopPolling();
+      monitor.close();
       useTaskCenterStore.getState().reset();
     };
   }, [username, projectId, queryClient, bus]);
