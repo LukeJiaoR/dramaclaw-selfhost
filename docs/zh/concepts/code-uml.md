@@ -479,7 +479,7 @@ sequenceDiagram
     UI->>API: GET /projects/{project}/tasks
     API->>M: list_tasks_for_project()
     API-->>UI: 初始列表，publishTaskSnapshot()
-    UI->>API: GET tasks/stream?snapshot=false
+    UI->>API: GET /projects/{project}/tasks/stream?snapshot=false
     API->>M: read_project_task_changes() 建立比较基准
     API-->>UI: heartbeat
     UI->>API: 首次连接或重连后补拉任务列表
@@ -491,7 +491,7 @@ sequenceDiagram
             API-->>UI: 按变化发送 task_updated 或 deleted
         end
     and 剧集跟踪单任务时
-        EP->>API: GET tasks/{type}/{episode}/stream，可带 beat_num 和 scope
+        EP->>API: GET /projects/{project}/tasks/{type}/{episode}/stream，可带 beat_num 和 scope
         API->>M: get_task_for_project()
         API-->>EP: 按状态发送进度、日志和结果
         UI-->>EP: useTasks 读取同步后的项目列表
