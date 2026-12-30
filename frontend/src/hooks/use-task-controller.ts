@@ -196,12 +196,16 @@ export function useTaskController(
 
   // Discovery and log hydration must follow the same run. A selection-scoped
   // batch can otherwise supply logs for another run of the same task type.
+  const discovering = !entry.reconciled;
+  const activeScope = snapshot.activeScope ?? key.scope;
   const activeTask = useMemo(() => {
     if (!isOwner || !tasksRes) return;
     const tasks = tasksRes.data ?? [];
     if (snapshot.activeTaskId) {
       const exact = tasks.find((task) => task.task_id === snapshot.activeTaskId && isActive(task));
-      if (exact) return exact;
+      // Only the initial discovery can adopt another run. A missing row on
+      // a later tick must not pull another batch's logs into this entry.
+      if (exact || !discovering) return exact;
     }
     // Older callers can discover a run without knowing its ID or server scope.
     return tasks.find(
@@ -209,10 +213,13 @@ export function useTaskController(
         isActive(task) &&
         (task.task_type === key.taskType || alsoReconcile?.includes(task.task_type)) &&
         (key.beatNum === undefined || task.beat_num === key.beatNum) &&
-        (key.scope === undefined || task.scope === key.scope) &&
+        (activeScope === undefined || task.scope === activeScope) &&
         matchesCoverage(task),
     );
-  }, [isOwner, tasksRes, snapshot.activeTaskId, key.taskType, key.beatNum, key.scope, alsoReconcile, matchesCoverage]);
+  }, [
+    isOwner, tasksRes, snapshot.activeTaskId, discovering, key.taskType,
+    key.beatNum, activeScope, alsoReconcile, matchesCoverage,
+  ]);
 
   useEffect(() => {
     if (!isOwner || entry.reconciled || tasksRes === undefined) return;
@@ -328,7 +335,7 @@ export function useTaskController(
     // over the caller-supplied key.scope. Callers that trigger a regen from
     // the UI don't know the server-computed scope (e.g., selection_scope =
     // mode_key + sha1(beats)), so activeScope from reconcile is authoritative.
-    scope: snapshot.activeScope ?? key.scope,
+    scope: activeScope,
     enabled: isOwner && snapshot.started,
     invalidateKeys,
     showCompleteToast,

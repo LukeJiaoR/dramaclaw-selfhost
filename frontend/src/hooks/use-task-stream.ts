@@ -13,7 +13,7 @@ import {
 } from "@/lib/api-errors";
 import { SESSION_EXPIRED_EVENT } from "@/lib/session-expiry";
 import { p } from "@/lib/api-path";
-import { currentTaskText, taskLogLinesOf } from "@/task-center/derivations";
+import { currentTaskText, isTerminal, taskLogLinesOf } from "@/task-center/derivations";
 import { useTaskCenterStore } from "@/task-center/store";
 import { INITIAL_STREAM_STATE, type TaskStreamEvent, type TaskStreamState } from "@/types/task";
 
@@ -34,20 +34,19 @@ interface UseTaskStreamOptions {
 
 // The project stream and the per-task stream may finish in either order.
 // Defer generic notifications only for runs the project store already knows.
-function taskCenterTracks({ project, taskId, taskType, episode, beatNum, scope }: UseTaskStreamOptions): boolean {
+function findCenterTask({ project, taskId, taskType, episode, beatNum, scope }: UseTaskStreamOptions) {
   const center = useTaskCenterStore.getState();
-  if (!center.isHydrated || center.projectId !== project) return false;
+  if (!center.isHydrated || center.projectId !== project) return;
   for (const task of center.tasks.values()) {
     if (taskId) {
-      if (task.task_id === taskId) return true;
+      if (task.task_id === taskId) return task;
     } else if (
       task.task_type === taskType &&
       task.episode === episode &&
       (task.beat_num ?? undefined) === beatNum &&
       (task.scope ?? undefined) === scope
-    ) return true;
+    ) return task;
   }
-  return false;
 }
 
 export function useTaskStream(options: UseTaskStreamOptions): TaskStreamState {
@@ -129,6 +128,10 @@ export function useTaskStream(options: UseTaskStreamOptions): TaskStreamState {
 
     const es = new EventSource(subscription.url, { withCredentials: true });
     eventSourceRef.current = es;
+    // A caller without a run id may start while the same slot still holds
+    // the previous result. That historical row cannot notify for this run.
+    const initial = subscription.taskId ? undefined : findCenterTask(optionsRef.current);
+    const previousId = initial && isTerminal(initial) ? initial.task_id : null;
 
     const handleEvent = (e: MessageEvent) => {
       if (eventSourceRef.current !== es) return;
@@ -145,11 +148,14 @@ export function useTaskStream(options: UseTaskStreamOptions): TaskStreamState {
         };
         setLatest({ source: subscription, state });
 
+        if (!isTerminal(data)) return;
+        cleanup();
         const current = optionsRef.current;
+        const tracked = findCenterTask(current);
+        const centerNotifies = tracked && tracked.task_id !== previousId;
         if (data.status === "completed") {
-          cleanup();
           current.invalidateKeys?.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }));
-          if (current.showCompleteToast !== false && !taskCenterTracks(current)) {
+          if (current.showCompleteToast !== false && !centerNotifies) {
             // 用本地化后的那份，不是 data.current_task —— run_core 收尾时固定写
             // current_task="完成"，直接回显就是英文界面里的一处中文。currentTaskText
             // 已经把这个终态哨兵换成了状态词条；它为空（后端没给文案）时也要走词条，
@@ -157,11 +163,10 @@ export function useTaskStream(options: UseTaskStreamOptions): TaskStreamState {
             toast.success(currentTask || t("taskCenter.status.completed"));
           }
           current.onComplete?.(data.result);
-        } else if (data.status === "failed" || data.status === "cancelled") {
-          cleanup();
+        } else {
           const cancelled = data.status === "cancelled";
           const message = taskErrorMessage(data, cancelled ? "Task cancelled" : "Task failed");
-          if (cancelled || !taskCenterTracks(current)) toast.error(message);
+          if (cancelled || !centerNotifies) toast.error(message);
           current.onError?.(message);
         }
       } catch {

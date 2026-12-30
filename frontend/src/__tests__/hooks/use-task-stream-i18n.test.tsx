@@ -118,13 +118,13 @@ describe("useTaskStream 完成 toast", () => {
     expect(toast.success).toHaveBeenCalledOnce();
   });
 
-  it("同一位置的旧运行不能压掉新任务的独立完成提示", () => {
+  it.each(["new", undefined])("同一位置的旧运行不能压掉新任务的独立完成提示 (id=%s)", (taskId) => {
     const center = useTaskCenterStore.getState();
     center.setProject("demo");
     center.hydrate([sampleTask({ task_id: "previous", status: "completed" })]);
     center.markHydrated();
     renderHook(
-      () => useTaskStream({ taskType: "script_writer", project: "demo", episode: 1, taskId: "new" }),
+      () => useTaskStream({ taskType: "script_writer", project: "demo", episode: 1, taskId }),
       { wrapper },
     );
     act(() => MockEventSource.instances[0].emit("completed", { status: "completed", progress: 1 }));
