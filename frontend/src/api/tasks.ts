@@ -97,23 +97,6 @@ export async function getProjectTaskLimits(projectId: string): Promise<ProjectTa
   );
 }
 
-export async function getTaskByKey(
-  task_type: string,
-  projectId: string,
-  episode: number = 0,
-): Promise<TaskState | null> {
-  // SuperTale's per-task GET is keyed by (task_type, project_id, episode);
-  // for freezone we keep episode=0 and scope-search via the SSE stream
-  // for the specific job_id.
-  try {
-    return await apiCall<TaskState | null>(
-      `projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task_type)}/${episode}`,
-    );
-  } catch {
-    return null;
-  }
-}
-
 interface PendingResolver {
   promise: Promise<TaskState>;
   resolve: (task: TaskState) => void;

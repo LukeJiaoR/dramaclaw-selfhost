@@ -74,10 +74,8 @@ describe("per-store reset() actions", () => {
       .upsert(makeTask({ task_id: "t2", task_key: "k2", status: "completed" }));
     useTaskCenterStore.getState().setHealth("connected");
     useTaskCenterStore.getState().setProject("p1");
-    useTaskCenterStore.getState().setLastEventAt(999);
     useTaskCenterStore.getState().setSelected("t1");
     useTaskCenterStore.getState().setFilter("running");
-    useTaskCenterStore.getState().markAutoExpanded();
     useTaskCenterStore.getState().markHydrated();
 
     // Sanity — we actually populated the store.
@@ -86,9 +84,7 @@ describe("per-store reset() actions", () => {
     expect(useTaskCenterStore.getState().projectId).toBe("p1");
     expect(useTaskCenterStore.getState().selectedTaskKey).toBe("t1");
     expect(useTaskCenterStore.getState().filter).toBe("running");
-    expect(useTaskCenterStore.getState().autoExpandedThisSession).toBe(true);
     expect(useTaskCenterStore.getState().isHydrated).toBe(true);
-    expect(useTaskCenterStore.getState().lastEventAt).toBe(999);
 
     useTaskCenterStore.getState().reset();
 
@@ -97,10 +93,8 @@ describe("per-store reset() actions", () => {
     expect(s.tasks.size).toBe(0);
     expect(s.streamHealth).toBe("connecting");
     expect(s.projectId).toBeNull();
-    expect(s.lastEventAt).toBeNull();
     expect(s.selectedTaskKey).toBeNull();
     expect(s.filter).toBe("all");
-    expect(s.autoExpandedThisSession).toBe(false);
     expect(s.isHydrated).toBe(false);
   });
 });

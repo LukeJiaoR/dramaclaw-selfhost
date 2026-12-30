@@ -10,15 +10,12 @@ interface TaskCenterState {
   projectId: string | null;
   tasks: Map<string, TaskState>;
   streamHealth: StreamHealth;
-  lastEventAt: number | null;
   selectedTaskKey: string | null;
   filter: Filter;
-  autoExpandedThisSession: boolean;
   /**
    * True once the initial GET /tasks attempt has settled. A heartbeat
    * triggers reconciliation against the server's SSE baseline.
-   * Before this flips, provider MUST NOT fire toasts or auto-expand for any
-   * observed task (prevents false positives for preexisting terminal tasks).
+   * The initial snapshot must stay silent for preexisting terminal tasks.
    */
   isHydrated: boolean;
 
@@ -27,10 +24,8 @@ interface TaskCenterState {
   remove(taskKey: string): void;
   setProject(projectId: string | null): void;
   setHealth(h: StreamHealth): void;
-  setLastEventAt(ts: number): void;
   setSelected(k: string | null): void;
   setFilter(f: Filter): void;
-  markAutoExpanded(): void;
   markHydrated(): void;
   prune(now?: number): void;
   reset(): void;
@@ -51,10 +46,8 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
   projectId: null,
   tasks: new Map(),
   streamHealth: "connecting",
-  lastEventAt: null,
   selectedTaskKey: null,
   filter: "all",
-  autoExpandedThisSession: false,
   isHydrated: false,
 
   hydrate: (tasks, events) => {
@@ -92,10 +85,8 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
   },
   setProject: (projectId) => set({ projectId }),
   setHealth: (h) => set({ streamHealth: h }),
-  setLastEventAt: (ts) => set({ lastEventAt: ts }),
   setSelected: (k) => set({ selectedTaskKey: k }),
   setFilter: (f) => set({ filter: f }),
-  markAutoExpanded: () => set({ autoExpandedThisSession: true }),
   markHydrated: () => set({ isHydrated: true }),
   prune: (now = Date.now()) => {
     const existing = get().tasks;
@@ -116,10 +107,8 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
       projectId: null,
       tasks: new Map(),
       streamHealth: "connecting",
-      lastEventAt: null,
       selectedTaskKey: null,
       filter: "all",
-      autoExpandedThisSession: false,
       isHydrated: false,
     }),
 }));

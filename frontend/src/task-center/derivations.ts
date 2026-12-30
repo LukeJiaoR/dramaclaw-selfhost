@@ -14,9 +14,6 @@ export const isActive = (t: TaskState): boolean =>
   t.status === "starting" ||
   t.status === "running";
 
-export const ageMs = (t: TaskState, now: number = Date.now()): number =>
-  now - Date.parse(t.updated_at);
-
 function isInternalRunScope(scope: string | null | undefined): boolean {
   return /^scene_run_[a-z0-9]+$/i.test(scope ?? "") || /^prop_run_[a-z0-9]+$/i.test(scope ?? "");
 }

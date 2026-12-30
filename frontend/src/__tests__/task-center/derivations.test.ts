@@ -5,7 +5,6 @@ import { sampleTask } from "@/__mocks__/msw/handlers/tasks";
 import {
   isTerminal,
   isActive,
-  ageMs,
   currentTaskText,
   displayLabel,
   originDeepLink,
@@ -35,14 +34,6 @@ describe("isActive", () => {
   it("returns false for terminal", () => {
     expect(isActive(sampleTask({ status: "completed" }))).toBe(false);
     expect(isActive(sampleTask({ status: "failed" }))).toBe(false);
-  });
-});
-
-describe("ageMs", () => {
-  it("computes ms since updated_at", () => {
-    const task = sampleTask({ updated_at: "2026-04-18T14:33:12Z" });
-    const now = new Date("2026-04-18T14:33:42Z").getTime();
-    expect(ageMs(task, now)).toBe(30_000);
   });
 });
 

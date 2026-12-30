@@ -81,13 +81,11 @@ All episode routes are code-split via `.lazy.tsx`.
 
 ## Async tasks (SSE)
 
-Long-running operations (ingest, script, sketch, video, compose) follow this pattern:
+All paths below are relative to `/api/v1/projects/{project}`. Both event streams use session cookies.
 
-1. Mutation returns `TaskResponse { ok, task_type, message }`
-2. `useTaskStream` opens `EventSource` at `/api/v1/tasks/{type}/{project}/{episode}/stream?api_key=…`
-3. Server pushes named events (`pending` / `starting` / `running` / `completed` / `failed`) with progress + current task + result
-4. On terminal event: stream closes, target query keys invalidate, toast fires
-5. Pages use `useStageTask` (shared wrapper) for reconcile-on-mount, real cancellation via `DELETE /tasks/{type}/{project}/{episode}`, and the shared `<StageProgressPanel>` component
+- `TaskCenterProvider` reads `GET /tasks`, opens `/tasks/stream?snapshot=false` and refreshes the list after the first heartbeat on each connection. The store tracks a row by `task_key` and a run by `task_id`.
+- `useTaskController` shares one `useTaskStream` per scoped episode key. `useStageTask` also uses this stream for planning. The endpoint is `/tasks/{type}/{episode}/stream`. Both the stream and `DELETE /tasks/{type}/{episode}` accept `beat_num` and `scope`. The project list can supply a missed terminal event.
+- Canvas jobs persist their task key, type and job ID. `resumeNodeGeneration` checks the project list and rejoins `awaitTaskCompletion`. Waiters share project events and a polling timer, which continues while jobs are pending after the project view unmounts.
 
 ## Testing
 

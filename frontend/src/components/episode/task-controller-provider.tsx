@@ -55,8 +55,6 @@
  *      disconnects until another subscriber claims ownership on its next effect.
  *      This is a single-digit-millisecond gap; EventSource reconnect semantics
  *      handle it on the server side.
- *   2. `useCancelTask` does not forward `beat_num` / `scope` to the backend yet;
- *      scope-narrowed cancellation is a follow-up. Today's cancel is stage-wide.
  */
 
 import {
@@ -154,7 +152,7 @@ export interface TaskRegistryEntry {
   readonly serializedKey: string;
   // Current owner of the stream for this key (or null if unowned).
   ownerInstanceId: string | null;
-  // All active subscribers (including the owner). When 0, entry is removed.
+  // Active subscribers including the owner. Empty entries survive StrictMode remounts.
   readonly subscribers: Set<string>;
   // Whether the owner has already reconciled the /tasks list for this key.
   // Reconcile happens once and survives owner transfer, so a re-mount of the
