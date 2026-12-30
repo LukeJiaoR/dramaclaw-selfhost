@@ -68,6 +68,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { isActive } from "@/task-center/derivations";
 import { INITIAL_STREAM_STATE, type TaskStatus, type TaskStreamState } from "@/types/task";
 
 // ─── Public types ───────────────────────────────────────────────────────────
@@ -157,14 +158,6 @@ export interface TaskRegistryEntry {
 
 // ─── Serialization ──────────────────────────────────────────────────────────
 
-const ACTIVE_STATUSES: readonly TaskStatus[] = [
-  "submitting",
-  "queued",
-  "pending",
-  "starting",
-  "running",
-] as const;
-
 /**
  * Stable string representation of a TaskKey. Two keys produce the same string
  * iff they identify the same scoped task. Exported for tests.
@@ -174,7 +167,7 @@ export function serializeKey(k: TaskKey): string {
 }
 
 export function isActiveStatus(status: TaskStatus): boolean {
-  return ACTIVE_STATUSES.includes(status);
+  return isActive({ status });
 }
 
 // ─── Registry (mutable, ref-held) ───────────────────────────────────────────

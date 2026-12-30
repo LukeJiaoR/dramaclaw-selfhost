@@ -7,7 +7,7 @@ import type { TFn } from "@/lib/i18n-types";
 export const isTerminal = (t: Pick<TaskState, "status">): boolean =>
   t.status === "completed" || t.status === "failed" || t.status === "cancelled";
 
-export const isActive = (t: TaskState): boolean =>
+export const isActive = (t: Pick<TaskState, "status">): boolean =>
   t.status === "submitting" ||
   t.status === "queued" ||
   t.status === "pending" ||

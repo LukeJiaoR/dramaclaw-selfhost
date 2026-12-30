@@ -18,7 +18,7 @@ import { INITIAL_STREAM_STATE, type TaskStreamState } from "@/types/task";
 import { useTaskStream } from "@/hooks/use-task-stream";
 import { useCancelTask, useTasks } from "@/lib/queries/tasks";
 import { mergeTaskLogs } from "@/lib/script-feedback";
-import { currentTaskText, isTerminal, taskLogLinesOf } from "@/task-center/derivations";
+import { currentTaskText, isActive, isTerminal, taskLogLinesOf } from "@/task-center/derivations";
 import { taskBeatNumbers } from "@/lib/task-types";
 
 /**
@@ -194,37 +194,30 @@ export function useTaskController(
     forceRerender((n) => n + 1);
   }, []);
 
-  useEffect(() => {
-    if (!isOwner) return;
-    if (entry.reconciled) return;
-    if (tasksRes === undefined) return;
+  // Discovery and log hydration must follow the same run. A selection-scoped
+  // batch can otherwise supply logs for another run of the same task type.
+  const activeTask = useMemo(() => {
+    if (!isOwner || !tasksRes) return;
     const tasks = tasksRes.data ?? [];
-    const candidates = [key.taskType, ...(alsoReconcile ?? [])];
-    // Reconcile must filter by scope when the caller is scope-aware —
-    // otherwise a card keyed to `character_portrait:alice` could snap onto
-    // an active `character_portrait:bob` run and steal its SSE stream.
-    // `key.scope` undefined means "no scope filter" (legacy unscoped
-    // controllers); when defined, require an exact match on `task.scope`
-    // (nullish-normalized).
+    if (snapshot.activeTaskId) {
+      const exact = tasks.find((task) => task.task_id === snapshot.activeTaskId && isActive(task));
+      if (exact) return exact;
+    }
+    // Older callers can discover a run without knowing its ID or server scope.
+    return tasks.find(
+      (task) =>
+        isActive(task) &&
+        (task.task_type === key.taskType || alsoReconcile?.includes(task.task_type)) &&
+        (key.beatNum === undefined || task.beat_num === key.beatNum) &&
+        (key.scope === undefined || task.scope === key.scope) &&
+        matchesCoverage(task),
+    );
+  }, [isOwner, tasksRes, snapshot.activeTaskId, key.taskType, key.beatNum, key.scope, alsoReconcile, matchesCoverage]);
+
+  useEffect(() => {
+    if (!isOwner || entry.reconciled || tasksRes === undefined) return;
     const prev = entry.getSnapshot();
-    // When `start()` handed us the exact task id, prefer that row. Otherwise a
-    // concurrent run of the same type (e.g. a batch `sketch_regen` alongside
-    // this beat's) can win `find` and repoint this entry's scope and beat
-    // coverage onto someone else's run. Purely a preference — it never removes
-    // a match, so plain discovery (page reload, activeTaskId still null) is
-    // unaffected.
-    const match =
-      (prev.activeTaskId !== null
-        ? tasks.find((t) => t.task_id === prev.activeTaskId && isActiveStatus(t.status))
-        : undefined) ??
-      tasks.find(
-        (t) =>
-          candidates.includes(t.task_type) &&
-          (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-          (key.scope === undefined || (t.scope ?? null) === (key.scope ?? null)) &&
-          matchesCoverage(t) &&
-          isActiveStatus(t.status),
-      );
+    const match = activeTask;
     if (match) {
       // A silent row means "unknown", not "no beats" — but if it is the very
       // run `start()` just submitted, we already know its beats and must not
@@ -250,18 +243,7 @@ export function useTaskController(
       });
     }
     entry.reconciled = true;
-  }, [
-    isOwner,
-    entry,
-    tasksRes,
-    key.taskType,
-    key.project,
-    key.episode,
-    key.beatNum,
-    key.scope,
-    alsoReconcile,
-    matchesCoverage,
-  ]);
+  }, [isOwner, entry, tasksRes, activeTask]);
 
   // ─── Stream (owner-only) ─────────────────────────────────────────────────
   //
@@ -282,7 +264,7 @@ export function useTaskController(
     if (!current.started) return;
     const activeScope = current.activeScope ?? key.scope;
     const candidates = [current.activeTaskType, ...(alsoReconcile ?? [])];
-    const match = tasksRes.data.find(
+    const match = tasksRes.data?.find(
       (task) =>
         isTerminal(task) &&
         candidates.includes(task.task_type) &&
@@ -412,29 +394,8 @@ export function useTaskController(
   // per-task SSE endpoint sends. If neither source has logs, fall back to
   // currentTask so older task streams still show useful progress.
   useEffect(() => {
-    if (!isOwner) return;
-    const tasks = tasksRes?.data ?? [];
-    const candidates = [key.taskType, ...(alsoReconcile ?? [])];
-    const match = tasks.find(
-      (t) =>
-        candidates.includes(t.task_type) &&
-        (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-        (key.scope === undefined || (t.scope ?? null) === (key.scope ?? null)) &&
-        matchesCoverage(t) &&
-        isActiveStatus(t.status),
-    );
-    appendLogs(match ? taskLogLinesOf(match, t) : undefined);
-  }, [
-    t,
-    isOwner,
-    tasksRes,
-    key.taskType,
-    key.beatNum,
-    key.scope,
-    alsoReconcile,
-    appendLogs,
-    matchesCoverage,
-  ]);
+    if (activeTask) appendLogs(taskLogLinesOf(activeTask, t));
+  }, [activeTask, appendLogs, t]);
 
   useEffect(() => {
     appendLogs(snapshot.streamState.logs);

@@ -115,15 +115,17 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
 
 // ---- selectors ----
 
-const tasksArray = (s: TaskCenterState): TaskState[] => Array.from(s.tasks.values());
+type TaskRows = Pick<TaskCenterState, "tasks">;
 
-export const selectRunningTasks = (s: TaskCenterState): TaskState[] =>
+const tasksArray = (s: TaskRows): TaskState[] => Array.from(s.tasks.values());
+
+export const selectRunningTasks = (s: TaskRows): TaskState[] =>
   tasksArray(s).filter(isActiveTask);
 
-export const selectTerminalTasks = (s: TaskCenterState): TaskState[] =>
+export const selectTerminalTasks = (s: TaskRows): TaskState[] =>
   tasksArray(s).filter(isTerminal);
 
-export const selectLeadingRunning = (s: TaskCenterState): TaskState | null => {
+export const selectLeadingRunning = (s: TaskRows): TaskState | null => {
   const running = selectRunningTasks(s);
   if (!running.length) return null;
   return running.slice().sort((a, b) => {
@@ -135,7 +137,7 @@ export const selectLeadingRunning = (s: TaskCenterState): TaskState | null => {
 };
 
 export const selectLastCompletion = (
-  s: TaskCenterState,
+  s: TaskRows,
   windowMs: number = 5 * 60 * 1000,
   now: number = Date.now(),
 ): TaskState | null => {
@@ -149,7 +151,7 @@ export const selectLastCompletion = (
   );
 };
 
-export const selectFilteredTasks = (s: TaskCenterState): TaskState[] => {
+export const selectFilteredTasks = (s: Pick<TaskCenterState, "tasks" | "filter">): TaskState[] => {
   const arr = tasksArray(s);
   switch (s.filter) {
     case "running":
@@ -163,12 +165,12 @@ export const selectFilteredTasks = (s: TaskCenterState): TaskState[] => {
   }
 };
 
-export const selectCountByStatus = (s: TaskCenterState) => {
-  const arr = tasksArray(s);
-  return {
-    all: arr.length,
-    running: arr.filter(isActiveTask).length,
-    failed: arr.filter((t) => t.status === "failed").length,
-    done: arr.filter((t) => t.status === "completed").length,
-  };
+export const selectCountByStatus = ({ tasks }: TaskRows): Record<Filter, number> => {
+  const counts = { all: tasks.size, running: 0, failed: 0, done: 0 };
+  for (const task of tasks.values()) {
+    if (isActiveTask(task)) counts.running++;
+    else if (task.status === "failed") counts.failed++;
+    else if (task.status === "completed") counts.done++;
+  }
+  return counts;
 };

@@ -3,49 +3,17 @@
 import { useMemo, useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
-import { useTaskCenterStore, type Filter } from "@/task-center/store";
-import type { TaskState } from "@/task-center/types";
+import {
+  selectCountByStatus,
+  selectFilteredTasks,
+  useTaskCenterStore,
+  type Filter,
+} from "@/task-center/store";
 import { TaskRow } from "./task-row";
 import { EmptyState } from "./empty-state";
 import { cn } from "@/lib/utils";
 
 const FILTERS: Filter[] = ["all", "running", "failed", "done"];
-
-function filterTasks(arr: TaskState[], filter: Filter): TaskState[] {
-  switch (filter) {
-    case "running":
-      return arr.filter(
-        (t) =>
-          t.status === "submitting" ||
-          t.status === "queued" ||
-          t.status === "pending" ||
-          t.status === "starting" ||
-          t.status === "running",
-      );
-    case "failed":
-      return arr.filter((t) => t.status === "failed");
-    case "done":
-      return arr.filter((t) => t.status === "completed");
-    default:
-      return arr;
-  }
-}
-
-function countByStatus(arr: TaskState[]) {
-  return {
-    all: arr.length,
-    running: arr.filter(
-      (t) =>
-        t.status === "submitting" ||
-        t.status === "queued" ||
-        t.status === "pending" ||
-        t.status === "starting" ||
-        t.status === "running",
-    ).length,
-    failed: arr.filter((t) => t.status === "failed").length,
-    done: arr.filter((t) => t.status === "completed").length,
-  };
-}
 
 export function TaskList() {
   const { t } = useTranslation();
@@ -55,21 +23,18 @@ export function TaskList() {
   const setSelected = useTaskCenterStore((s) => s.setSelected);
   const selectedTaskKey = useTaskCenterStore((s) => s.selectedTaskKey);
 
-  const allTasks = useMemo(() => {
+  const counts = useMemo(() => selectCountByStatus({ tasks: tasksMap }), [tasksMap]);
+  const tasks = useMemo(() => {
     // Newest first. Prefer `updated_at` so a task that just advanced bubbles
     // up; fall back to `created_at` when updates haven't landed yet. Both
     // are ISO-8601 strings, so lexicographic compare is correct.
-    const arr = Array.from(tasksMap.values());
-    arr.sort((a, b) => {
+    return selectFilteredTasks({ tasks: tasksMap, filter }).sort((a, b) => {
       const ta = a.updated_at || a.created_at || "";
       const tb = b.updated_at || b.created_at || "";
       if (ta === tb) return 0;
       return ta < tb ? 1 : -1;
     });
-    return arr;
-  }, [tasksMap]);
-  const counts = useMemo(() => countByStatus(allTasks), [allTasks]);
-  const tasks = useMemo(() => filterTasks(allTasks, filter), [allTasks, filter]);
+  }, [tasksMap, filter]);
 
   const parentRef = useRef<HTMLDivElement>(null);
   const rowVirtualizer = useVirtualizer({

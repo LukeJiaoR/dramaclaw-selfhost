@@ -53,18 +53,9 @@ export function TaskStatusBar({ onOpenPikoStation }: TaskStatusBarProps) {
   // not allocate a fresh array and feed Zustand's equality check a new object,
   // which would loop (re-render → new array → store notifies → re-render …).
   const tasks = useTaskCenterStore((s) => s.tasks);
-  const running = useMemo(
-    () => selectRunningTasks({ tasks } as Parameters<typeof selectRunningTasks>[0]),
-    [tasks],
-  );
-  const leading = useMemo(
-    () => selectLeadingRunning({ tasks } as Parameters<typeof selectLeadingRunning>[0]),
-    [tasks],
-  );
-  const lastDone = useMemo(
-    () => selectLastCompletion({ tasks } as Parameters<typeof selectLastCompletion>[0]),
-    [tasks],
-  );
+  const running = useMemo(() => selectRunningTasks({ tasks }), [tasks]);
+  const leading = useMemo(() => selectLeadingRunning({ tasks }), [tasks]);
+  const lastDone = useMemo(() => selectLastCompletion({ tasks }), [tasks]);
   const health = useTaskCenterStore((s) => s.streamHealth);
   const panelOpen = useAppStore((s) => s.taskPanelOpen);
   const setOpen = useAppStore((s) => s.setTaskPanelOpen);

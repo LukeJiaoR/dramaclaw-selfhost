@@ -4,9 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { QueryKey } from "@tanstack/react-query";
 import { useCancelTask, useTasks } from "@/lib/queries/tasks";
 import { useTaskStream } from "@/hooks/use-task-stream";
-import type { TaskStatus } from "@/types/task";
-
-const ACTIVE_STATUSES: TaskStatus[] = ["submitting", "queued", "pending", "starting", "running"];
+import { isActive } from "@/task-center/derivations";
 
 const LOG_CAP = 200;
 
@@ -73,9 +71,7 @@ export function useStageTask(opts: UseStageTaskOptions): StageTask {
     const tasks = tasksRes.data ?? [];
     const candidates = [taskType, ...(alsoReconcile ?? [])];
     const match = tasks.find(
-      (t) =>
-        candidates.includes(t.task_type) &&
-        ACTIVE_STATUSES.includes(t.status),
+      (task) => candidates.includes(task.task_type) && isActive(task),
     );
     if (match) {
       setStarted(true);
