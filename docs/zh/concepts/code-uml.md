@@ -470,6 +470,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
+    participant EP as 剧集任务控制器
     participant UI as 任务中心
     participant API as routes/tasks.py
     participant M as TaskStateManager
@@ -489,6 +490,12 @@ sequenceDiagram
             M-->>API: 当前比较字段及变化任务的完整记录
             API-->>UI: 按变化发送 task_updated 或 deleted
         end
+    and 剧集跟踪单任务时
+        EP->>API: GET tasks/{type}/{episode}/stream，可带 beat_num 和 scope
+        API->>M: get_task_for_project()
+        API-->>EP: 按状态发送进度、日志和结果
+        UI-->>EP: useTasks 读取同步后的项目列表
+        Note over EP,UI: 任一路先确认终态就收尾，已跟踪任务由任务中心发通用提示
     and 用户另发取消请求时
         UI->>API: DELETE /projects/{project}/tasks/{task_type}/{episode}
         API->>M: get_task_for_project()
@@ -503,6 +510,8 @@ sequenceDiagram
 ```
 
 [任务中心](../../../frontend/src/task-center/provider.tsx) · [EventSource](../../../frontend/src/task-center/stream-client.ts) · [服务端事件与取消](../../../src/novelvideo/api/routes/tasks.py) · [执行中的取消检查](../../../src/novelvideo/task_backend/cancel.py)
+
+[剧集控制器](../../../frontend/src/hooks/use-task-controller.ts)按项目、集、类型、分镜、作用域和覆盖范围共享[单任务订阅](../../../frontend/src/hooks/use-task-stream.ts)。列表补到终态时，已有运行 ID 的订阅只接受同一 `task_id`。切换项目时立即清空单任务显示，关闭的连接不能再更新进度或触发回调。任务中心未跟踪该运行时，单任务订阅保留自己的提示。
 
 图中省略统一前缀 `/api/v1`。服务端在一次读事务内按轻量字段比较，再按批次读出有变化的任务。首次 HTTP 列表依旧返回完整快照。取消请求与 SSE 连接相互独立。正在运行的代码还需检查取消标记，取消本地任务不保证远端服务立刻停止。画布的 `awaitTaskCompletion()` 复用这条 SSE，并按项目共享 HTTP 轮询，见图 13。
 

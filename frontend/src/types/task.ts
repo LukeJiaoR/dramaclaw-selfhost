@@ -27,6 +27,24 @@ export interface Task {
   display_name?: string;
 }
 
+export interface TaskStreamState {
+  status: "idle" | TaskStatus;
+  progress: number;
+  currentTask: string;
+  result: unknown | null;
+  error: string | null;
+  logs: string[];
+}
+
+export const INITIAL_STREAM_STATE: TaskStreamState = {
+  status: "idle",
+  progress: 0,
+  currentTask: "",
+  result: null,
+  error: null,
+  logs: [],
+};
+
 export interface TaskStreamEvent {
   status: TaskStatus;
   progress: number;

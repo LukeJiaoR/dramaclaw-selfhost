@@ -4,7 +4,7 @@ import type { TaskLogEntry, TaskState, TaskStatus } from "./types";
 import { stageForTaskType } from "@/lib/episode-stage-registry";
 import type { TFn } from "@/lib/i18n-types";
 
-export const isTerminal = (t: TaskState): boolean =>
+export const isTerminal = (t: Pick<TaskState, "status">): boolean =>
   t.status === "completed" || t.status === "failed" || t.status === "cancelled";
 
 export const isActive = (t: TaskState): boolean =>
@@ -91,9 +91,7 @@ export const currentTaskText = (
 ): string => {
   const raw = String(t.current_task ?? "").trim();
   if (!raw) return "";
-  const terminal =
-    t.status === "completed" || t.status === "failed" || t.status === "cancelled";
-  if (terminal && TERMINAL_CURRENT_TASK_SENTINELS.has(raw.toLowerCase())) {
+  if (isTerminal(t) && TERMINAL_CURRENT_TASK_SENTINELS.has(raw.toLowerCase())) {
     return tFn(`taskCenter.status.${t.status}`);
   }
   // 后端给了 code 就按词条翻；没给的（历史任务、还没迁移的调用点）照旧回显

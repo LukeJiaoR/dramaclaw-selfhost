@@ -68,7 +68,7 @@ import {
   type ReactNode,
 } from "react";
 
-import type { TaskStatus } from "@/types/task";
+import { INITIAL_STREAM_STATE, type TaskStatus, type TaskStreamState } from "@/types/task";
 
 // ─── Public types ───────────────────────────────────────────────────────────
 
@@ -93,15 +93,6 @@ export interface TaskKey {
    * matches — same rule as `covers()`.
    */
   coversBeat?: number;
-}
-
-export interface TaskStreamState {
-  status: "idle" | TaskStatus;
-  progress: number;
-  currentTask: string;
-  result: unknown | null;
-  error: string | null;
-  logs: string[];
 }
 
 export interface TaskControllerSnapshot {
@@ -185,15 +176,6 @@ export function serializeKey(k: TaskKey): string {
 export function isActiveStatus(status: TaskStatus): boolean {
   return ACTIVE_STATUSES.includes(status);
 }
-
-const INITIAL_STREAM_STATE: TaskStreamState = {
-  status: "idle",
-  progress: 0,
-  currentTask: "",
-  result: null,
-  error: null,
-  logs: [],
-};
 
 // ─── Registry (mutable, ref-held) ───────────────────────────────────────────
 
