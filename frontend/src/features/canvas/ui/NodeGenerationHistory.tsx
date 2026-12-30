@@ -21,6 +21,7 @@ import type { TFn } from '@/lib/i18n-types';
 import { resolveMediaUrl } from '@/lib/media-url';
 import { ViewportLazyVideo } from '@/components/viewport-lazy-video';
 
+import { pickDirectorSogUrl } from '../domain/directorWorldSources';
 import { historyRecordOutputUrl, isCompletedGeneration as isCompleted } from '../domain/generationHistory';
 export { historyRecordOutputUrl } from '../domain/generationHistory';
 
@@ -37,110 +38,18 @@ export function historyRecordHtmlIdentity(
   return { artifactId, version };
 }
 
-/** 3GS 扩展名;命中即视为世界模型产物。 */
-const THREE_GS_EXT_RE = /\.(ply|sog|splat|ksplat|spz)(\?|#|$)/i;
-
-/**
- * 从一条记录的 `result` 里深挖出世界模型(3GS / 360 全景)的产物 URL。
- * 世界模型的 url 可能藏在 `sog_url` / `splat_url` / `scene_3gs_ply_fs` /
- * `master_ply_url` 等多种键(甚至嵌套)下,通用的 {@link historyRecordOutputUrl}
- * 只认扁平的 `ply_url`/`url` 会漏取。这里递归探测并优先压缩包(.sog → splat → ply)。
- * 与 ThreeDWorldNode 的 restore 取值逻辑保持一致,作为世界历史的单一真源。
- */
+/** A known world record may contain only a 360° panorama image. */
 export function historyRecordWorldUrl(
   record: FreezoneGenerationHistoryRecord,
 ): string | null {
-  const candidates: string[] = [];
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 4) return;
-    if (typeof value === 'string') {
-      if (THREE_GS_EXT_RE.test(value) || /scene_3gs|ply_fs|splat/i.test(value)) {
-        candidates.push(value);
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
-    }
-    if (value && typeof value === 'object') {
-      const obj = value as Record<string, unknown>;
-      const preferredKeys = [
-        'sog_url',
-        'sogUrl',
-        'splat_url',
-        'splatUrl',
-        'ply_url',
-        'plyUrl',
-        'master_ply_url',
-        'masterPlyUrl',
-        'scene_3gs_ply_fs',
-        'scene_3gs_master_ply_fs',
-        'output_url',
-        'asset_url',
-        'static_url',
-        'url',
-      ];
-      for (const key of preferredKeys) {
-        const v = obj[key];
-        if (typeof v === 'string' && v.length > 0) candidates.push(v);
-      }
-      for (const key in obj) {
-        if (!preferredKeys.includes(key)) visit(obj[key], depth + 1);
-      }
-    }
-  };
-  visit(record.result ?? {}, 0);
-  // 优先压缩 SOG / splat 包,其次旧的裸 PLY,再退回首个候选(可能是 360 全景图)。
-  const sog = candidates.find((c) => /\.sog(\?|#|$)/i.test(c));
-  if (sog) return sog;
-  const packaged = candidates.find((c) => /\.(ksplat|splat|spz)(\?|#|$)/i.test(c));
-  if (packaged) return packaged;
-  const ply = candidates.find((c) => /\.ply(\?|#|$)/i.test(c));
-  if (ply) return ply;
-  // 没有 3GS 扩展时,回退到通用输出 url(360 全景多是普通图片 url)。
-  return candidates[0] ?? historyRecordOutputUrl(record);
+  return pickDirectorSogUrl(record.result, 'assetHistory') ?? historyRecordOutputUrl(record);
 }
 
-/**
- * 严格判断「这是不是一条世界(3GS / 360→3GS)生成记录」并取其产物 URL。
- * 与 {@link historyRecordWorldUrl} 不同:这里**只**收集 result 里真正命中 3GS 标记
- * (`.ply/.sog/.splat/...` 扩展名,或 `scene_3gs/ply_fs/splat` 字样)的字符串,绝不
- * 无条件吞 `output_url/url` 这类通用键——所以普通图片/视频记录会返回 null。
- * 用于历史资产弹窗的分桶:image-to-3gs 记录的 `media_type` 后端并不可靠(常被标成
- * `image` 等),不能单凭 media_type 判世界,得像节点侧 `pickPlyUrlFromResult` 那样
- * 嗅探产物结构。返回值优先 .sog → splat 包 → 裸 .ply → 首个命中。
- */
+/** Mixed history includes ordinary images and videos. Require a 3GS marker. */
 export function historyRecordStrictWorldUrl(
   record: FreezoneGenerationHistoryRecord,
 ): string | null {
-  const candidates: string[] = [];
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 4) return;
-    if (typeof value === 'string') {
-      if (THREE_GS_EXT_RE.test(value) || /scene_3gs|ply_fs|splat/i.test(value)) {
-        candidates.push(value);
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
-    }
-    if (value && typeof value === 'object') {
-      for (const key of Object.keys(value as Record<string, unknown>)) {
-        visit((value as Record<string, unknown>)[key], depth + 1);
-      }
-    }
-  };
-  visit(record.result ?? {}, 0);
-  const sog = candidates.find((c) => /\.sog(\?|#|$)/i.test(c));
-  if (sog) return sog;
-  const packaged = candidates.find((c) => /\.(ksplat|splat|spz)(\?|#|$)/i.test(c));
-  if (packaged) return packaged;
-  const ply = candidates.find((c) => /\.ply(\?|#|$)/i.test(c));
-  if (ply) return ply;
-  return candidates[0] ?? null;
+  return pickDirectorSogUrl(record.result, 'strict');
 }
 
 /**

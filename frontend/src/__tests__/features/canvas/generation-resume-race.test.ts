@@ -199,6 +199,31 @@ describe("恢复路径：列表漏项不等于任务不存在", () => {
   });
 });
 
+describe("恢复路径：3D 结果只接受世界模型产物", () => {
+  it.each([
+    [{ files: ["raw.ply", "world.spz", { asset: "packed.sog?v=1" }] }, "packed.sog?v=1"],
+    [{ files: ["raw.ply", "compact.ksplat#latest"] }, "compact.ksplat#latest"],
+    [{ raw: { file: "/legacy.ply" } }, "/legacy.ply"],
+    [{ output_url: "/cover.png" }, null],
+  ] as const)("从 %j 恢复模型", async (result, expected) => {
+    const node = resumableNode({ generationTaskType: "freezone_image_to_3gs" });
+    node.type = CANVAS_NODE_TYPES.threeDWorld;
+    listTasks.mockResolvedValue([{ task_key: TASK_KEY }]);
+    awaitTaskCompletion.mockResolvedValue({ task_key: TASK_KEY, status: "completed", result });
+    const updateNodeData = vi.fn();
+    await resumeNodeGeneration({ node, projectId: "demo", updateNodeData });
+    expect(updateNodeData).toHaveBeenCalledOnce();
+    const patch = updateNodeData.mock.calls[0][1];
+    expect(patch).toMatchObject({ isGenerating: false, generationTaskKey: null });
+    if (expected === null) {
+      expect(patch).not.toHaveProperty("plyUrl");
+      expect(patch.errorMessage).toBeTruthy();
+    } else {
+      expect(patch.plyUrl).toBe(expected);
+    }
+  });
+});
+
 describe("恢复路径：文本任务按任务类型取回结果", () => {
   it("刷新后恢复图片批次全部候选并去重主图", async () => {
     listTasks.mockResolvedValue([{ task_key: TASK_KEY, status: "running" }]);

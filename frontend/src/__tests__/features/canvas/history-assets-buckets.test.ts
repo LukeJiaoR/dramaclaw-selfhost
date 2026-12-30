@@ -12,6 +12,7 @@ import {
   historyRecordInputImageUrl,
   historyRecordPreviewImageUrl,
   historyRecordStrictWorldUrl,
+  historyRecordWorldUrl,
 } from "@/features/canvas/ui/NodeGenerationHistory";
 import type { FreezoneGenerationHistoryRecord } from "@/api/ops";
 
@@ -29,6 +30,18 @@ function record(
 }
 
 describe("historyRecordStrictWorldUrl", () => {
+  it("keeps the panorama fallback exclusive to known world history", () => {
+    const pano = record({ result: { image_url: "/pano.png" } });
+    expect(historyRecordStrictWorldUrl(pano)).toBeNull();
+    expect(historyRecordWorldUrl(pano)).toBe("/pano.png");
+  });
+
+  it("prefers a published world URL over a same-format path in history", () => {
+    const rec = record({ result: { sog_path: "old.sog", output_url: "current.sog" } });
+    expect(historyRecordWorldUrl(rec)).toBe("current.sog");
+    expect(historyRecordStrictWorldUrl(rec)).toBe("old.sog");
+  });
+
   it("finds a nested .sog world asset", () => {
     expect(
       historyRecordStrictWorldUrl(

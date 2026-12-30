@@ -8,6 +8,7 @@ import {
   mergeDirectorStageManifestSources,
   mergeDirectorSavedSceneMaps,
   mergeDirectorWorldSources,
+  pickDirectorSogUrl,
   sourceFromImageTo3gsResult,
 } from "@/features/canvas/domain/directorWorldSources";
 import { CANVAS_NODE_TYPES, type CanvasNode } from "@/features/canvas/domain/canvasNodes";
@@ -23,6 +24,12 @@ function node(type: CanvasNode["type"], data: Record<string, unknown>): CanvasNo
 }
 
 describe("directorWorldSources", () => {
+  it("keeps legacy splat path precedence specific to node history", () => {
+    const result = { splatPath: "node.spz", output_url: "published.spz" };
+    expect(pickDirectorSogUrl(result, "nodeHistory")).toBe("node.spz");
+    expect(pickDirectorSogUrl(result)).toBe("published.spz");
+  });
+
   it("classifies legacy pano viewer nodes as raw pano360 sources", () => {
     const source = directorPanoSourceFromCanvasNode(
       node(CANVAS_NODE_TYPES.pano360Viewer, {

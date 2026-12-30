@@ -41,7 +41,7 @@ import {
   type FreezoneJobRef,
   type FreezoneGenerationHistoryRecord,
 } from '@/api/ops';
-import { awaitTaskCompletion, isTaskPollTimeoutError, type TaskState } from '@/api/tasks';
+import { awaitTaskCompletion, isTaskPollTimeoutError } from '@/api/tasks';
 import { notifyTaskStillRunning } from '@/features/canvas/application/errorDialog';
 import {
   publishNodeActionAccepted,
@@ -70,6 +70,7 @@ import {
   isPanoImageCanvasNode,
   mergeDirectorStageManifestSources,
   mergeDirectorSavedSceneMaps,
+  pickDirectorSogUrl,
 } from '@/features/canvas/domain/directorWorldSources';
 import { setDirectorWorldSceneSaveHandler } from '@/features/canvas/domain/directorWorldSceneSaveRegistry';
 import {
@@ -144,65 +145,6 @@ function nodeLabel(node: CanvasNode): string {
   const dn = (node.data as { displayName?: unknown }).displayName;
   if (typeof dn === 'string' && dn.trim().length > 0) return dn;
   return node.type ?? i18n.t('node.threeDWorld.upstreamNodeFallback');
-}
-
-function pickPlyUrlFromResult(result: TaskState['result'] | undefined): string | null {
-  if (!result) return null;
-  const candidates: string[] = [];
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 4) return;
-    if (typeof value === 'string') {
-      if (/\.(ply|sog|splat|ksplat|spz)(\?|#|$)/i.test(value) || /scene_3gs|ply_fs|splat/i.test(value)) {
-        candidates.push(value);
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
-    }
-    if (value && typeof value === 'object') {
-      const obj = value as Record<string, unknown>;
-      const preferredKeys = [
-        'sog_url',
-        'sogUrl',
-        'sog_path',
-        'sogPath',
-        'splat_url',
-        'splatUrl',
-        'splat_path',
-        'splatPath',
-        'ply_url',
-        'plyUrl',
-        'master_ply_url',
-        'masterPlyUrl',
-        'scene_3gs_ply_fs',
-        'scene_3gs_master_ply_fs',
-        'output_url',
-        'asset_url',
-        'static_url',
-        'url',
-      ];
-      for (const key of preferredKeys) {
-        const v = obj[key];
-        if (typeof v === 'string' && v.length > 0) {
-          candidates.push(v);
-        }
-      }
-      for (const key in obj) {
-        if (!preferredKeys.includes(key)) visit(obj[key], depth + 1);
-      }
-    }
-  };
-  visit(result, 0);
-  // Prefer compressed SOG / splat packages, then legacy raw PLY.
-  const sog = candidates.find((c) => /\.sog(\?|#|$)/i.test(c));
-  if (sog) return sog;
-  const packaged = candidates.find((c) => /\.(ksplat|splat|spz)(\?|#|$)/i.test(c));
-  if (packaged) return packaged;
-  const ply = candidates.find((c) => /\.ply(\?|#|$)/i.test(c));
-  if (ply) return ply;
-  return candidates[0] ?? null;
 }
 
 function resolveNodeDimension(value: number | undefined, fallback: number): number {
@@ -771,7 +713,7 @@ function HistoryPanel({
         onRestore={onRestore}
         onRefresh={onRefresh}
         isActive={(record) => {
-          const plyUrl = pickPlyUrlFromResult(record.result);
+          const plyUrl = pickDirectorSogUrl(record.result, 'nodeHistory');
           return Boolean(plyUrl) && plyUrl === currentPlyUrl;
         }}
         fallbackThumbnailUrl={previewThumbnailUrl}
@@ -836,7 +778,7 @@ export const ThreeDWorldNode = memo(({ id, data, selected, width, height }: Thre
     (record: FreezoneGenerationHistoryRecord) => {
       // 3GS results nest the PLY url under various keys — reuse the same
       // extractor the live submit path uses.
-      const plyUrl = pickPlyUrlFromResult(record.result);
+      const plyUrl = pickDirectorSogUrl(record.result, 'nodeHistory');
       if (!plyUrl) return;
       updateNodeData(id, {
         plyUrl,

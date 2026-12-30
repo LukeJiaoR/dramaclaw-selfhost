@@ -586,7 +586,13 @@ sequenceDiagram
         G-->>J: 写入输出文件
         J-->>T: runner 整理结果并写回
     and 页面等待
-        UI->>FE: awaitTaskCompletion(task_key)
+        alt 提交后等待
+            UI->>FE: awaitTaskCompletion(task_key, projectId)
+        else 刷新后恢复
+            UI->>FE: Canvas 调用 resumeNodeGeneration()
+            FE->>A: listTasks(projectId) 核对持久化的 task_key
+            FE->>FE: 任务存在或请求失败时复用 awaitTaskCompletion()
+        end
         par 复用项目事件流
             A-->>TC: SSE task_updated
             TC->>FE: publishTaskState(task, projectId)
@@ -615,6 +621,8 @@ sequenceDiagram
 [图片网关](../../../frontend/src/features/canvas/infrastructure/freezoneAiGateway.ts) · [提交与取结果](../../../frontend/src/api/ops.ts) · [轮询器](../../../frontend/src/api/tasks.ts) · [画布路由](../../../src/novelvideo/api/routes/freezone.py) · [任务封装](../../../src/novelvideo/task_backend/runners/freezone.py) · [媒体作业](../../../src/novelvideo/freezone/jobs.py) · [图片生成](../../../src/novelvideo/generators/nanobanana_grid.py)
 
 同名的 `run_freezone_gen` 分属两个文件。任务注册表指向 `runners/freezone.py` 中的同步入口，内部再调 `freezone/jobs.py` 中的异步函数。轮询器长时间读不到活动时会抛出 `TaskPollTimeoutError`，仅表明页面停止跟踪，仍需用原任务键核对服务端结果。
+
+[画布恢复](../../../frontend/src/features/canvas/application/resumeGeneration.ts)只在连续三次成功读取列表都缺少任务时判定记录消失。刷新后清理失效的内存作业 ID，保留后端任务句柄。服务端接管的节点和当前会话自行保存的 HTML 任务跳过恢复。3D 节点恢复和历史分类都用[世界模型结果解析](../../../frontend/src/features/canvas/domain/directorWorldSources.ts)的严格模式，只有已知类型的历史记录可以回退到通用素材地址。
 
 ## 14 服务端工作流
 
