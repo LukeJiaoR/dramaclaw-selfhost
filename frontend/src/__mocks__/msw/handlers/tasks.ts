@@ -6,9 +6,8 @@ import type { TaskState } from "@/task-center/types";
 let _sampleTaskSeq = 0;
 export const sampleTask = (overrides: Partial<TaskState> = {}): TaskState => ({
   task_key: "task:script_writer:alice:demo:1",
-  // Each call gets a distinct task_id by default so tests exercising the
-  // store's task_id-keyed Map don't accidentally collapse multiple tasks
-  // into a single entry. Callers can still override explicitly.
+  // Each call starts a distinct run. Reuse task_id for updates to the same
+  // run and supply distinct task_key values for concurrent rows.
   task_id: `uuid-${++_sampleTaskSeq}`,
   task_type: "script_writer",
   username: "alice",

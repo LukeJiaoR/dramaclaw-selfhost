@@ -25,21 +25,6 @@ function task(taskKey: string, status: TaskState["status"]): Partial<TaskState> 
   return { task_key: taskKey, task_type: "freezone_video_generate", status };
 }
 
-class MockEventSource {
-  static instances: MockEventSource[] = [];
-  readyState = 1;
-  onerror: ((event: Event) => void) | null = null;
-
-  constructor(public readonly url: string) {
-    MockEventSource.instances.push(this);
-  }
-
-  addEventListener() {}
-  close() {
-    this.readyState = 2;
-  }
-}
-
 /** Drive the 4s shared poller forward without waiting in real time. */
 async function advance(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
@@ -52,9 +37,6 @@ async function advance(ms: number): Promise<void> {
 let tasks: typeof import("@/api/tasks");
 
 beforeEach(async () => {
-  MockEventSource.instances.length = 0;
-  // @ts-expect-error test EventSource replacement
-  globalThis.EventSource = MockEventSource;
   listTasksMock.mockReset();
   serverReports([]);
   vi.useFakeTimers();

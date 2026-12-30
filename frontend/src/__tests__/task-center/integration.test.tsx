@@ -21,6 +21,8 @@ vi.mock("@/lib/api", () => ({
 import { server } from "@/__mocks__/msw/server";
 import { sampleTask } from "@/__mocks__/msw/handlers/tasks";
 import { TaskCenterProvider } from "@/task-center/provider";
+import { TaskControllerProvider } from "@/components/episode/task-controller-provider";
+import { useTaskController } from "@/hooks/use-task-controller";
 import { useTaskCenterStore } from "@/task-center/store";
 import { useAppStore } from "@/stores/app-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -133,7 +135,6 @@ describe("task-center integration (AC-1 + AC-2)", () => {
     });
     const t1 = performance.now();
     expect(t1 - t0).toBeLessThan(100);
-    // Store keys by task_id now.
     expect(useTaskCenterStore.getState().tasks.get("a")!.progress).toBe(0.5);
   });
 
@@ -189,6 +190,54 @@ describe("task-center integration (AC-1 + AC-2)", () => {
     const t1 = performance.now();
     expect(es.readyState).toBe(2);
     expect(t1 - t0).toBeLessThan(50);
+  });
+
+  it.each(["project", "episode"])("settles once when the %s stream finishes first", async (first) => {
+    const running = sampleTask({ task_key: "key", task_id: "run", scope: "script:v2" });
+    const done = { ...running, status: "completed", progress: 1, result: { beats: 2 } };
+    server.use(http.get("*/api/v1/projects/demo/tasks", () =>
+      HttpResponse.json({ ok: true, data: [running] }),
+    ));
+    const onComplete = vi.fn();
+    const { toast } = await import("sonner");
+    const success = vi.spyOn(toast, "success");
+    function Episode() {
+      const { stream } = useTaskController({
+        key: { taskType: running.task_type, project: "demo", episode: 1 },
+        onComplete,
+      });
+      return <output>{stream.status}</output>;
+    }
+
+    try {
+      const view = render(
+        <Harness qc={makeQC()}>
+          <TaskControllerProvider project="demo" episode={1}>
+            <Episode />
+          </TaskControllerProvider>
+        </Harness>,
+      );
+      await waitFor(() => expect(MockEventSource.instances).toHaveLength(2));
+      const project = MockEventSource.instances.find((s) => s.url.endsWith("/tasks/stream?snapshot=false"))!;
+      const episode = MockEventSource.instances.find((s) => s.url.endsWith("/tasks/script_writer/1/stream?scope=script%3Av2"))!;
+      act(() => episode.dispatch("running", { status: "running", progress: 0.3 }));
+      expect(view.getByRole("status")).toHaveTextContent("running");
+      const finishProject = () => project.dispatch("task_updated", done);
+      const finishEpisode = () => episode.dispatch("completed", {
+        status: done.status, progress: done.progress, result: done.result,
+      });
+      act(first === "episode" ? finishEpisode : finishProject);
+      await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+      act(first === "episode" ? finishProject : finishEpisode);
+      expect(episode.readyState).toBe(2);
+      expect(view.getByRole("status")).toHaveTextContent("completed");
+      expect(onComplete).toHaveBeenCalledOnce();
+      expect(onComplete).toHaveBeenCalledWith(done.result);
+      expect(success).toHaveBeenCalledOnce();
+      view.unmount();
+    } finally {
+      success.mockRestore();
+    }
   });
 
   it("AC-2: useTaskSubscribe fires onComplete exactly once for matching live events", async () => {

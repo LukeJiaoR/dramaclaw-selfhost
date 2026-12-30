@@ -8,9 +8,9 @@
  * 硬编码回退到 "Task completed"，中文界面同样是错的。
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import i18next from "i18next";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("sonner", () => ({
@@ -21,6 +21,8 @@ import { toast } from "sonner";
 
 import { useTaskStream } from "@/hooks/use-task-stream";
 import { useAuthStore } from "@/stores/auth-store";
+import { useTaskCenterStore } from "@/task-center/store";
+import { sampleTask } from "@/__mocks__/msw/handlers/tasks";
 
 import { enTranslation } from "../helpers/i18n-fixtures";
 
@@ -58,9 +60,9 @@ class MockEventSource {
 }
 
 function wrapper({ children }: { children: ReactNode }) {
-  const queryClient = new QueryClient({
+  const [queryClient] = useState(() => new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  });
+  }));
   return (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
@@ -80,20 +82,55 @@ function mountStream() {
 
 beforeEach(() => {
   MockEventSource.instances.length = 0;
-  // @ts-expect-error test EventSource replacement
-  globalThis.EventSource = MockEventSource;
+  vi.stubGlobal("EventSource", MockEventSource);
   useAuthStore.setState({ username: "alice", role: "admin" });
   vi.mocked(toast.success).mockClear();
   i18next.addResourceBundle("en", "translation", enTranslation, true, true);
 });
 
 afterEach(async () => {
+  cleanup();
+  vi.unstubAllGlobals();
+  useTaskCenterStore.getState().reset();
   await act(async () => {
     await i18next.changeLanguage("zh");
   });
 });
 
 describe("useTaskStream 完成 toast", () => {
+  it("切换项目后清空进度，忽略旧连接的迟到事件", () => {
+    const onComplete = vi.fn();
+    const { result, rerender } = renderHook(
+      (project: string) => useTaskStream({ taskType: "ingest_fast", project, episode: 0, onComplete }),
+      { wrapper, initialProps: "first" },
+    );
+    const old = MockEventSource.instances[0];
+    act(() => old.emit("running", { status: "running", progress: 0.8, logs: ["first"] }));
+    expect(result.current.progress).toBe(0.8);
+    rerender("next");
+    expect(result.current).toMatchObject({ status: "idle", progress: 0, logs: [] });
+    const next = MockEventSource.instances[1];
+    act(() => old.emit("completed", { status: "completed", progress: 1 }));
+    expect(next.readyState).toBe(1);
+    expect(onComplete).not.toHaveBeenCalled();
+    act(() => next.emit("completed", { status: "completed", progress: 1 }));
+    expect(onComplete).toHaveBeenCalledOnce();
+    expect(toast.success).toHaveBeenCalledOnce();
+  });
+
+  it.each(["new", undefined])("同一位置的旧运行不能压掉新任务的独立完成提示 (id=%s)", (taskId) => {
+    const center = useTaskCenterStore.getState();
+    center.setProject("demo");
+    center.hydrate([sampleTask({ task_id: "previous", status: "completed" })]);
+    center.markHydrated();
+    renderHook(
+      () => useTaskStream({ taskType: "script_writer", project: "demo", episode: 1, taskId }),
+      { wrapper },
+    );
+    act(() => MockEventSource.instances[0].emit("completed", { status: "completed", progress: 1 }));
+    expect(toast.success).toHaveBeenCalledOnce();
+  });
+
   it("英文界面下不回显后端的「完成」哨兵，用状态词条", async () => {
     await act(async () => {
       await i18next.changeLanguage("en");

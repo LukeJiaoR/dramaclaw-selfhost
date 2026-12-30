@@ -55,8 +55,6 @@
  *      disconnects until another subscriber claims ownership on its next effect.
  *      This is a single-digit-millisecond gap; EventSource reconnect semantics
  *      handle it on the server side.
- *   2. `useCancelTask` does not forward `beat_num` / `scope` to the backend yet;
- *      scope-narrowed cancellation is a follow-up. Today's cancel is stage-wide.
  */
 
 import {
@@ -70,7 +68,8 @@ import {
   type ReactNode,
 } from "react";
 
-import type { TaskStatus } from "@/types/task";
+import { isActive } from "@/task-center/derivations";
+import { INITIAL_STREAM_STATE, type TaskStatus, type TaskStreamState } from "@/types/task";
 
 // ─── Public types ───────────────────────────────────────────────────────────
 
@@ -95,15 +94,6 @@ export interface TaskKey {
    * matches — same rule as `covers()`.
    */
   coversBeat?: number;
-}
-
-export interface TaskStreamState {
-  status: "idle" | TaskStatus;
-  progress: number;
-  currentTask: string;
-  result: unknown | null;
-  error: string | null;
-  logs: string[];
 }
 
 export interface TaskControllerSnapshot {
@@ -154,7 +144,7 @@ export interface TaskRegistryEntry {
   readonly serializedKey: string;
   // Current owner of the stream for this key (or null if unowned).
   ownerInstanceId: string | null;
-  // All active subscribers (including the owner). When 0, entry is removed.
+  // Active subscribers including the owner. Empty entries survive StrictMode remounts.
   readonly subscribers: Set<string>;
   // Whether the owner has already reconciled the /tasks list for this key.
   // Reconcile happens once and survives owner transfer, so a re-mount of the
@@ -168,14 +158,6 @@ export interface TaskRegistryEntry {
 
 // ─── Serialization ──────────────────────────────────────────────────────────
 
-const ACTIVE_STATUSES: readonly TaskStatus[] = [
-  "submitting",
-  "queued",
-  "pending",
-  "starting",
-  "running",
-] as const;
-
 /**
  * Stable string representation of a TaskKey. Two keys produce the same string
  * iff they identify the same scoped task. Exported for tests.
@@ -185,17 +167,8 @@ export function serializeKey(k: TaskKey): string {
 }
 
 export function isActiveStatus(status: TaskStatus): boolean {
-  return ACTIVE_STATUSES.includes(status);
+  return isActive({ status });
 }
-
-const INITIAL_STREAM_STATE: TaskStreamState = {
-  status: "idle",
-  progress: 0,
-  currentTask: "",
-  result: null,
-  error: null,
-  logs: [],
-};
 
 // ─── Registry (mutable, ref-held) ───────────────────────────────────────────
 

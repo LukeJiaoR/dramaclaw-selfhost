@@ -160,9 +160,7 @@ describe("rendered-DOM reactivity — header entry badge", () => {
     });
     expect(btn.textContent).toMatch(/2/);
 
-    // Finish both tasks → badge hidden again. Must reuse the same task_id
-    // so the upsert overwrites the running entry rather than appending a
-    // new one (store keys by task_id now).
+    // Finish each run in its original task_key slot.
     act(() => {
       useTaskCenterStore
         .getState()

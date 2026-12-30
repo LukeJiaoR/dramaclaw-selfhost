@@ -470,6 +470,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
+    participant EP as 剧集任务控制器
     participant UI as 任务中心
     participant API as routes/tasks.py
     participant M as TaskStateManager
@@ -478,7 +479,7 @@ sequenceDiagram
     UI->>API: GET /projects/{project}/tasks
     API->>M: list_tasks_for_project()
     API-->>UI: 初始列表，publishTaskSnapshot()
-    UI->>API: GET tasks/stream?snapshot=false
+    UI->>API: GET /projects/{project}/tasks/stream?snapshot=false
     API->>M: read_project_task_changes() 建立比较基准
     API-->>UI: heartbeat
     UI->>API: 首次连接或重连后补拉任务列表
@@ -489,6 +490,12 @@ sequenceDiagram
             M-->>API: 当前比较字段及变化任务的完整记录
             API-->>UI: 按变化发送 task_updated 或 deleted
         end
+    and 剧集跟踪单任务时
+        EP->>API: GET /projects/{project}/tasks/{type}/{episode}/stream，可带 beat_num 和 scope
+        API->>M: get_task_for_project()
+        API-->>EP: 按状态发送进度、日志和结果
+        UI-->>EP: useTasks 读取同步后的项目列表
+        Note over EP,UI: 任一路先确认终态就收尾，已跟踪任务由任务中心发通用提示
     and 用户另发取消请求时
         UI->>API: DELETE /projects/{project}/tasks/{task_type}/{episode}
         API->>M: get_task_for_project()
@@ -503,6 +510,8 @@ sequenceDiagram
 ```
 
 [任务中心](../../../frontend/src/task-center/provider.tsx) · [EventSource](../../../frontend/src/task-center/stream-client.ts) · [服务端事件与取消](../../../src/novelvideo/api/routes/tasks.py) · [执行中的取消检查](../../../src/novelvideo/task_backend/cancel.py)
+
+[剧集控制器](../../../frontend/src/hooks/use-task-controller.ts)按项目、集、类型、分镜、作用域和覆盖范围共享[单任务订阅](../../../frontend/src/hooks/use-task-stream.ts)。列表补到终态时，已有运行 ID 的订阅只接受同一 `task_id`。切换项目时立即清空单任务显示，关闭的连接不能再更新进度或触发回调。任务中心未跟踪该运行时，单任务订阅保留自己的提示。
 
 图中省略统一前缀 `/api/v1`。服务端在一次读事务内按轻量字段比较，再按批次读出有变化的任务。首次 HTTP 列表依旧返回完整快照。取消请求与 SSE 连接相互独立。正在运行的代码还需检查取消标记，取消本地任务不保证远端服务立刻停止。画布的 `awaitTaskCompletion()` 复用这条 SSE，并按项目共享 HTTP 轮询，见图 13。
 
@@ -577,7 +586,13 @@ sequenceDiagram
         G-->>J: 写入输出文件
         J-->>T: runner 整理结果并写回
     and 页面等待
-        UI->>FE: awaitTaskCompletion(task_key)
+        alt 提交后等待
+            UI->>FE: awaitTaskCompletion(task_key, projectId)
+        else 刷新后恢复
+            UI->>FE: Canvas 调用 resumeNodeGeneration()
+            FE->>A: listTasks(projectId) 核对持久化的 task_key
+            FE->>FE: 任务存在或请求失败时复用 awaitTaskCompletion()
+        end
         par 复用项目事件流
             A-->>TC: SSE task_updated
             TC->>FE: publishTaskState(task, projectId)
@@ -606,6 +621,8 @@ sequenceDiagram
 [图片网关](../../../frontend/src/features/canvas/infrastructure/freezoneAiGateway.ts) · [提交与取结果](../../../frontend/src/api/ops.ts) · [轮询器](../../../frontend/src/api/tasks.ts) · [画布路由](../../../src/novelvideo/api/routes/freezone.py) · [任务封装](../../../src/novelvideo/task_backend/runners/freezone.py) · [媒体作业](../../../src/novelvideo/freezone/jobs.py) · [图片生成](../../../src/novelvideo/generators/nanobanana_grid.py)
 
 同名的 `run_freezone_gen` 分属两个文件。任务注册表指向 `runners/freezone.py` 中的同步入口，内部再调 `freezone/jobs.py` 中的异步函数。轮询器长时间读不到活动时会抛出 `TaskPollTimeoutError`，仅表明页面停止跟踪，仍需用原任务键核对服务端结果。
+
+[画布恢复](../../../frontend/src/features/canvas/application/resumeGeneration.ts)只在连续三次成功读取列表都缺少任务时判定记录消失。刷新后清理失效的内存作业 ID，保留后端任务句柄。服务端接管的节点和当前会话自行保存的 HTML 任务跳过恢复。3D 节点恢复和历史分类都用[世界模型结果解析](../../../frontend/src/features/canvas/domain/directorWorldSources.ts)的严格模式，只有已知类型的历史记录可以回退到通用素材地址。
 
 ## 14 服务端工作流
 

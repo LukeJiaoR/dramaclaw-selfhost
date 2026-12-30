@@ -10,15 +10,12 @@ interface TaskCenterState {
   projectId: string | null;
   tasks: Map<string, TaskState>;
   streamHealth: StreamHealth;
-  lastEventAt: number | null;
   selectedTaskKey: string | null;
   filter: Filter;
-  autoExpandedThisSession: boolean;
   /**
    * True once the initial GET /tasks attempt has settled. A heartbeat
    * triggers reconciliation against the server's SSE baseline.
-   * Before this flips, provider MUST NOT fire toasts or auto-expand for any
-   * observed task (prevents false positives for preexisting terminal tasks).
+   * The initial snapshot must stay silent for preexisting terminal tasks.
    */
   isHydrated: boolean;
 
@@ -27,10 +24,8 @@ interface TaskCenterState {
   remove(taskKey: string): void;
   setProject(projectId: string | null): void;
   setHealth(h: StreamHealth): void;
-  setLastEventAt(ts: number): void;
   setSelected(k: string | null): void;
   setFilter(f: Filter): void;
-  markAutoExpanded(): void;
   markHydrated(): void;
   prune(now?: number): void;
   reset(): void;
@@ -51,10 +46,8 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
   projectId: null,
   tasks: new Map(),
   streamHealth: "connecting",
-  lastEventAt: null,
   selectedTaskKey: null,
   filter: "all",
-  autoExpandedThisSession: false,
   isHydrated: false,
 
   hydrate: (tasks, events) => {
@@ -92,10 +85,8 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
   },
   setProject: (projectId) => set({ projectId }),
   setHealth: (h) => set({ streamHealth: h }),
-  setLastEventAt: (ts) => set({ lastEventAt: ts }),
   setSelected: (k) => set({ selectedTaskKey: k }),
   setFilter: (f) => set({ filter: f }),
-  markAutoExpanded: () => set({ autoExpandedThisSession: true }),
   markHydrated: () => set({ isHydrated: true }),
   prune: (now = Date.now()) => {
     const existing = get().tasks;
@@ -116,25 +107,25 @@ export const useTaskCenterStore = create<TaskCenterState>((set, get) => ({
       projectId: null,
       tasks: new Map(),
       streamHealth: "connecting",
-      lastEventAt: null,
       selectedTaskKey: null,
       filter: "all",
-      autoExpandedThisSession: false,
       isHydrated: false,
     }),
 }));
 
 // ---- selectors ----
 
-const tasksArray = (s: TaskCenterState): TaskState[] => Array.from(s.tasks.values());
+type TaskRows = Pick<TaskCenterState, "tasks">;
 
-export const selectRunningTasks = (s: TaskCenterState): TaskState[] =>
+const tasksArray = (s: TaskRows): TaskState[] => Array.from(s.tasks.values());
+
+export const selectRunningTasks = (s: TaskRows): TaskState[] =>
   tasksArray(s).filter(isActiveTask);
 
-export const selectTerminalTasks = (s: TaskCenterState): TaskState[] =>
+export const selectTerminalTasks = (s: TaskRows): TaskState[] =>
   tasksArray(s).filter(isTerminal);
 
-export const selectLeadingRunning = (s: TaskCenterState): TaskState | null => {
+export const selectLeadingRunning = (s: TaskRows): TaskState | null => {
   const running = selectRunningTasks(s);
   if (!running.length) return null;
   return running.slice().sort((a, b) => {
@@ -146,7 +137,7 @@ export const selectLeadingRunning = (s: TaskCenterState): TaskState | null => {
 };
 
 export const selectLastCompletion = (
-  s: TaskCenterState,
+  s: TaskRows,
   windowMs: number = 5 * 60 * 1000,
   now: number = Date.now(),
 ): TaskState | null => {
@@ -160,7 +151,7 @@ export const selectLastCompletion = (
   );
 };
 
-export const selectFilteredTasks = (s: TaskCenterState): TaskState[] => {
+export const selectFilteredTasks = (s: Pick<TaskCenterState, "tasks" | "filter">): TaskState[] => {
   const arr = tasksArray(s);
   switch (s.filter) {
     case "running":
@@ -174,12 +165,12 @@ export const selectFilteredTasks = (s: TaskCenterState): TaskState[] => {
   }
 };
 
-export const selectCountByStatus = (s: TaskCenterState) => {
-  const arr = tasksArray(s);
-  return {
-    all: arr.length,
-    running: arr.filter(isActiveTask).length,
-    failed: arr.filter((t) => t.status === "failed").length,
-    done: arr.filter((t) => t.status === "completed").length,
-  };
+export const selectCountByStatus = ({ tasks }: TaskRows): Record<Filter, number> => {
+  const counts = { all: tasks.size, running: 0, failed: 0, done: 0 };
+  for (const task of tasks.values()) {
+    if (isActiveTask(task)) counts.running++;
+    else if (task.status === "failed") counts.failed++;
+    else if (task.status === "completed") counts.done++;
+  }
+  return counts;
 };

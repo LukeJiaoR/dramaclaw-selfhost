@@ -115,15 +115,20 @@ describe("TaskList", () => {
     expect(useTaskCenterStore.getState().selectedTaskKey).toBe("task-key-a");
   });
 
-  it("renders task rows for each task with the active filter", () => {
+  it("keeps running tasks newest first and counts cancelled tasks only in All", () => {
     useTaskCenterStore.getState().hydrate([
-      sampleTask({ task_key: "a", status: "running" }),
-      sampleTask({ task_key: "b", status: "completed" }),
+      sampleTask({ task_key: "old", status: "queued", episode: 1 }),
+      sampleTask({ task_key: "done", status: "completed" }),
+      sampleTask({ task_key: "cancelled", status: "cancelled" }),
+      sampleTask({ task_key: "new", status: "starting", episode: 2, updated_at: "2026-04-18T15:00:00Z" }),
     ]);
     renderList();
-    const nonTabButtons = screen
-      .getAllByRole("button")
-      .filter((b) => b.getAttribute("role") !== "tab");
-    expect(nonTabButtons.length).toBe(2);
+    expect(screen.getByRole("tab", { name: "All 4" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Done 1" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Running 2" }));
+    const rows = screen.getAllByRole("button");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("ep2");
+    expect(rows[1]).toHaveTextContent("ep1");
   });
 });

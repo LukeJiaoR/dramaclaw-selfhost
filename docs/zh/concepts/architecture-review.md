@@ -70,4 +70,21 @@
 | [媒体预览](../../../src/novelvideo/api/routes/files.py) | 两个入口复用项目解析、缩略图和文件响应 | API 和静态预览 URL 都保留 |
 | [剧本与素材缓存](../../../src/novelvideo/cognee/store.py) | CogneeStore 委托 SQLiteStore 持有已加载实体 | 仍保留图谱业务操作及兼容入口 |
 
-兼容代码按实际调用方保留。旧任务查询入口仍有共享脚本使用。历史命名的共享资源、Codex 执行隔离和授权检查不在本次清理范围内。
+## 任务订阅清理与后续核对（[#6](https://github.com/LukeJiaoR/dramaclaw-selfhost/issues/6)）
+
+前端和共享工具分别调用 HTTP 接口。核对命名导入、再导出、动态加载、脚本和测试替身后，移除了私有前端包里无人调用的单条任务查询封装。[共享 MCP](../../../.hermes/plugins/dramaclaw/__init__.py) 的 `dramaclaw_get_task` 仍直接调用 `GET /api/v1/projects/{project}/tasks/{task_type}/{episode}`，因此保留[服务端路由](../../../src/novelvideo/api/routes/tasks.py)和[契约测试](../../../tests/contract/test_m07_tasks.py)。
+
+本批合并了任务面板的筛选与计数、剧集控制器的终态处理和画布的 3D 结果解析。项目订阅负责同步整个列表，单任务订阅仍提供按分镜和作用域选择的日志、结果与取消操作。画布刷新后根据持久化的任务键继续等待。具体时序见 [图 11](code-uml.md#11-进度与取消) 和 [图 13](code-uml.md#13-画布图片生成)。
+
+下面每行都可以单独验证和提交。
+
+| 后续候选 | 调用证据 | 风险与验证 |
+|---|---|---|
+| 合并任务列表的请求构造 | [任务中心](../../../frontend/src/task-center/provider.tsx)、[剧集查询](../../../frontend/src/lib/queries/tasks.ts)和[画布等待者](../../../frontend/src/api/tasks.ts)都读项目任务列表 | 三处的取消信号、缓存策略和返回结构有差异。保留切换项目时的请求取消，验证慢快照、重连期间的删除和无任务中心时的轮询。 |
+| 核对剧集规划的两处订阅 | [剧集页](../../../frontend/src/routes/_app/projects.$project/episodes.tsx)的角色和规划任务仍用 [useStageTask](../../../frontend/src/hooks/use-stage-task.ts)，部分调用位于控制器提供者之外。导入页和角色页还直接使用单任务流 | 迁移前验证订阅者卸载后能交接、旧调用未提供运行 ID 时仍能恢复。区分页面的业务提示与通用完成提醒，覆盖两个事件流的不同到达顺序。 |
+| 合并画布恢复时的列表预查 | [Canvas](../../../frontend/src/features/canvas/Canvas.tsx) 逐节点调用 [resumeNodeGeneration](../../../frontend/src/features/canvas/application/resumeGeneration.ts)，确认任务是否消失后才进入共享等待 | 多节点可共享同一项目同一轮读取。请求失败不能算作任务缺失，仍需验证连续三次缺失、节点被替换、跨项目同键和超时后再恢复。 |
+| 核对共享技能的历史查询地址 | [读取结果脚本](../../../.hermes/skills/sketch-correction-worker/scripts/read_task_result.py)调用 [API 适配器](../../../.hermes/skills/sketch-correction-worker/scripts/_api_runtime.py)，后者拼接 `/tasks/{type}/{project}/{episode}`。[当前项目路由测试](../../../tests/test_project_task_routes.py)要求旧地址返回 404 | 先确认脚本实际连接的服务和项目名到 ID 的映射，再用独立契约测试覆盖作用域、分镜和权限。保留现有共享资源及运行时隔离。 |
+
+### 单独跟踪 Vite 开发服务的旧模块
+
+首页和配置接口返回 200 时，浏览器仍可能因缺少命名导出而无法挂载 React。用同一次加载中的 `task-center/provider.tsx` 和 `api/tasks.ts` 响应核对 `attachTaskCenter`，同时记录磁盘源码、控制台错误和项目管理中心的渲染状态。开发服务的诊断提示应覆盖首次挂载失败，避免自动刷新丢失未保存的编辑。[构建时生成的版本文件](../../../frontend/vite.config.ts)无法单独证明开发服务返回了同一版模块。

@@ -44,11 +44,15 @@ const BEATS_KEY = ["beats", "demo", 1];
 function renderAudioController() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const invalidate = vi.spyOn(qc, "invalidateQueries");
+  const onComplete = vi.fn();
+  const onError = vi.fn();
   const view = renderHook(
     () =>
       useTaskController({
         key: { taskType: "audio_generation_indextts2", project: "demo", episode: 1 },
         invalidateKeys: [BEATS_KEY],
+        onComplete,
+        onError,
       }),
     {
       wrapper: ({ children }) => (
@@ -60,7 +64,7 @@ function renderAudioController() {
       ),
     },
   );
-  return { ...view, invalidate };
+  return { ...view, invalidate, onComplete, onError };
 }
 
 function finishedAudio(taskId: string): Task {
@@ -93,17 +97,23 @@ describe("useTaskController 与上一次已结束的同类任务", () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 
-  it("这次的任务行结束后才收尾，并刷新 beats", async () => {
+  it.each(["completed", "failed", "cancelled"] as const)("列表补到 %s 时只收尾和刷新一次", async (status) => {
     state.tasks = [finishedAudio("previous-run")];
-    const { result, rerender, invalidate } = renderAudioController();
+    const { result, rerender, invalidate, onComplete, onError } = renderAudioController();
 
     act(() => {
       result.current.start({ taskId: "this-run" });
     });
-    state.tasks = [finishedAudio("this-run")];
+    state.tasks = [{ ...finishedAudio("this-run"), status, logs: ["final log"] }];
     rerender();
 
     await waitFor(() => expect(result.current.started).toBe(false));
+    rerender();
+    expect(result.current.stream.status).toBe(status);
+    expect(result.current.logs).toContain("final log");
+    expect(onComplete).toHaveBeenCalledTimes(status === "completed" ? 1 : 0);
+    expect(onError).toHaveBeenCalledTimes(status === "completed" ? 0 : 1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: BEATS_KEY });
   });
 });

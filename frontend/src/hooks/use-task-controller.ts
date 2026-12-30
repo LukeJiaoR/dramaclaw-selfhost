@@ -13,12 +13,12 @@ import {
   useInstanceId,
   useTaskRegistry,
   type TaskKey,
-  type TaskStreamState,
 } from "@/components/episode/task-controller-provider";
+import { INITIAL_STREAM_STATE, type TaskStreamState } from "@/types/task";
 import { useTaskStream } from "@/hooks/use-task-stream";
 import { useCancelTask, useTasks } from "@/lib/queries/tasks";
 import { mergeTaskLogs } from "@/lib/script-feedback";
-import { currentTaskText, taskLogLinesOf } from "@/task-center/derivations";
+import { currentTaskText, isActive, isTerminal, taskLogLinesOf } from "@/task-center/derivations";
 import { taskBeatNumbers } from "@/lib/task-types";
 
 /**
@@ -65,7 +65,6 @@ export interface UseTaskControllerOptions {
 }
 
 const LOG_CAP = 200;
-const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
 /**
  * Scoped task controller hook.
@@ -195,37 +194,37 @@ export function useTaskController(
     forceRerender((n) => n + 1);
   }, []);
 
-  useEffect(() => {
-    if (!isOwner) return;
-    if (entry.reconciled) return;
-    if (tasksRes === undefined) return;
+  // Discovery and log hydration must follow the same run. A selection-scoped
+  // batch can otherwise supply logs for another run of the same task type.
+  const discovering = !entry.reconciled;
+  const activeScope = snapshot.activeScope ?? key.scope;
+  const activeTask = useMemo(() => {
+    if (!isOwner || !tasksRes) return;
     const tasks = tasksRes.data ?? [];
-    const candidates = [key.taskType, ...(alsoReconcile ?? [])];
-    // Reconcile must filter by scope when the caller is scope-aware —
-    // otherwise a card keyed to `character_portrait:alice` could snap onto
-    // an active `character_portrait:bob` run and steal its SSE stream.
-    // `key.scope` undefined means "no scope filter" (legacy unscoped
-    // controllers); when defined, require an exact match on `task.scope`
-    // (nullish-normalized).
+    if (snapshot.activeTaskId) {
+      const exact = tasks.find((task) => task.task_id === snapshot.activeTaskId && isActive(task));
+      // Only the initial discovery can adopt another run. A missing row on
+      // a later tick must not pull another batch's logs into this entry.
+      if (exact || !discovering) return exact;
+    }
+    // Older callers can discover a run without knowing its ID or server scope.
+    return tasks.find(
+      (task) =>
+        isActive(task) &&
+        (task.task_type === key.taskType || alsoReconcile?.includes(task.task_type)) &&
+        (key.beatNum === undefined || task.beat_num === key.beatNum) &&
+        (activeScope === undefined || task.scope === activeScope) &&
+        matchesCoverage(task),
+    );
+  }, [
+    isOwner, tasksRes, snapshot.activeTaskId, discovering, key.taskType,
+    key.beatNum, activeScope, alsoReconcile, matchesCoverage,
+  ]);
+
+  useEffect(() => {
+    if (!isOwner || entry.reconciled || tasksRes === undefined) return;
     const prev = entry.getSnapshot();
-    // When `start()` handed us the exact task id, prefer that row. Otherwise a
-    // concurrent run of the same type (e.g. a batch `sketch_regen` alongside
-    // this beat's) can win `find` and repoint this entry's scope and beat
-    // coverage onto someone else's run. Purely a preference — it never removes
-    // a match, so plain discovery (page reload, activeTaskId still null) is
-    // unaffected.
-    const match =
-      (prev.activeTaskId !== null
-        ? tasks.find((t) => t.task_id === prev.activeTaskId && isActiveStatus(t.status))
-        : undefined) ??
-      tasks.find(
-        (t) =>
-          candidates.includes(t.task_type) &&
-          (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-          (key.scope === undefined || (t.scope ?? null) === (key.scope ?? null)) &&
-          matchesCoverage(t) &&
-          isActiveStatus(t.status),
-      );
+    const match = activeTask;
     if (match) {
       // A silent row means "unknown", not "no beats" — but if it is the very
       // run `start()` just submitted, we already know its beats and must not
@@ -251,18 +250,7 @@ export function useTaskController(
       });
     }
     entry.reconciled = true;
-  }, [
-    isOwner,
-    entry,
-    tasksRes,
-    key.taskType,
-    key.project,
-    key.episode,
-    key.beatNum,
-    key.scope,
-    alsoReconcile,
-    matchesCoverage,
-  ]);
+  }, [isOwner, entry, tasksRes, activeTask]);
 
   // ─── Stream (owner-only) ─────────────────────────────────────────────────
   //
@@ -279,25 +267,25 @@ export function useTaskController(
     if (!isOwner) return;
     if (!snapshot.started) return;
     if (tasksRes === undefined) return;
-    const tasks = tasksRes.data ?? [];
-    const candidates = [snapshot.activeTaskType || key.taskType, ...(alsoReconcile ?? [])];
-    const match = tasks.find(
-      (t) =>
-        candidates.includes(t.task_type) &&
-        (!snapshot.activeTaskId || t.task_id === snapshot.activeTaskId) &&
-        (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-        ((snapshot.activeScope ?? key.scope) === undefined ||
-          (t.scope ?? null) === ((snapshot.activeScope ?? key.scope) ?? null)) &&
-        matchesCoverage(t) &&
-        TERMINAL_STATUSES.has(t.status),
+    const current = entry.getSnapshot();
+    if (!current.started) return;
+    const activeScope = current.activeScope ?? key.scope;
+    const candidates = [current.activeTaskType, ...(alsoReconcile ?? [])];
+    const match = tasksRes.data?.find(
+      (task) =>
+        isTerminal(task) &&
+        candidates.includes(task.task_type) &&
+        (!current.activeTaskId || task.task_id === current.activeTaskId) &&
+        (key.beatNum === undefined || task.beat_num === key.beatNum) &&
+        (activeScope === undefined || task.scope === activeScope) &&
+        matchesCoverage(task),
     );
     if (!match) return;
 
-    const current = entry.getSnapshot();
-    if (!current.started) return;
     entry.setSnapshot({
       ...current,
       started: false,
+      activeScope: match.scope ?? activeScope ?? null,
       streamState: {
         status: match.status,
         progress: match.progress ?? current.streamState.progress,
@@ -306,18 +294,14 @@ export function useTaskController(
           : current.streamState.currentTask,
         result: match.result ?? null,
         error: match.error ?? null,
-        logs: Array.isArray(match.logs)
+        logs: Array.isArray(match.logs_i18n) || Array.isArray(match.logs)
           ? taskLogLinesOf(match, t)
           : current.streamState.logs,
       },
     });
 
+    invalidateKeys?.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }));
     if (match.status === "completed") {
-      if (invalidateKeys) {
-        invalidateKeys.forEach((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }),
-        );
-      }
       callbacksRef.current.onComplete?.(match.result);
     } else {
       callbacksRef.current.onError?.(
@@ -332,7 +316,7 @@ export function useTaskController(
     snapshot.activeScope,
     tasksRes,
     entry,
-    key.taskType,
+    t,
     key.beatNum,
     key.scope,
     alsoReconcile,
@@ -343,6 +327,7 @@ export function useTaskController(
 
   const ownerStream = useTaskStream({
     taskType: snapshot.activeTaskType,
+    taskId: snapshot.activeTaskId,
     project: key.project,
     episode: key.episode,
     beatNum: key.beatNum,
@@ -350,7 +335,7 @@ export function useTaskController(
     // over the caller-supplied key.scope. Callers that trigger a regen from
     // the UI don't know the server-computed scope (e.g., selection_scope =
     // mode_key + sha1(beats)), so activeScope from reconcile is authoritative.
-    scope: snapshot.activeScope ?? key.scope,
+    scope: activeScope,
     enabled: isOwner && snapshot.started,
     invalidateKeys,
     showCompleteToast,
@@ -368,8 +353,10 @@ export function useTaskController(
   // Done post-commit to avoid writing during render.
   useEffect(() => {
     if (!isOwner) return;
-    if (!snapshot.started && ownerStream.status === "idle") return;
     const current = entry.getSnapshot();
+    // A list reconciliation can finish this run while the stream still holds
+    // its previous progress. Only a terminal event may update a stopped entry.
+    if (!current.started && (ownerStream.status === "idle" || isActiveStatus(ownerStream.status))) return;
     const prev = current.streamState;
     const ownerLogs = ownerStream.logs ?? [];
     const logsSame =
@@ -414,92 +401,12 @@ export function useTaskController(
   // per-task SSE endpoint sends. If neither source has logs, fall back to
   // currentTask so older task streams still show useful progress.
   useEffect(() => {
-    if (!isOwner) return;
-    const tasks = tasksRes?.data ?? [];
-    const candidates = [key.taskType, ...(alsoReconcile ?? [])];
-    const match = tasks.find(
-      (t) =>
-        candidates.includes(t.task_type) &&
-        (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-        (key.scope === undefined || (t.scope ?? null) === (key.scope ?? null)) &&
-        matchesCoverage(t) &&
-        isActiveStatus(t.status),
-    );
-    appendLogs(match ? taskLogLinesOf(match, t) : undefined);
-  }, [
-    t,
-    isOwner,
-    tasksRes,
-    key.taskType,
-    key.beatNum,
-    key.scope,
-    alsoReconcile,
-    appendLogs,
-    matchesCoverage,
-  ]);
+    if (activeTask) appendLogs(taskLogLinesOf(activeTask, t));
+  }, [activeTask, appendLogs, t]);
 
   useEffect(() => {
     appendLogs(snapshot.streamState.logs);
   }, [snapshot.streamState.logs, appendLogs]);
-
-  // Fallback terminal reconciliation. The per-task SSE is the primary path,
-  // but if the terminal event is missed the `/tasks` list still knows the
-  // truth. Clear local spinners from that authoritative task row.
-  useEffect(() => {
-    if (!isOwner) return;
-    if (!snapshot.started) return;
-    if (tasksRes === undefined) return;
-
-    const tasks = tasksRes.data ?? [];
-    const activeScope = snapshot.activeScope ?? key.scope ?? null;
-    const match = tasks.find(
-      (t) =>
-        t.task_type === snapshot.activeTaskType &&
-        (!snapshot.activeTaskId || t.task_id === snapshot.activeTaskId) &&
-        (key.beatNum === undefined || t.beat_num === key.beatNum) &&
-        (activeScope === null || (t.scope ?? null) === activeScope) &&
-        matchesCoverage(t) &&
-        !isActiveStatus(t.status),
-    );
-    if (!match) return;
-
-    entry.setSnapshot({
-      ...entry.getSnapshot(),
-      started: false,
-      activeScope: match.scope ?? activeScope,
-      streamState: {
-        status: match.status,
-        progress: match.progress ?? 1,
-        currentTask: currentTaskText(match, t),
-        result: match.result ?? null,
-        error: match.error ?? null,
-        logs: taskLogLinesOf(match, t),
-      },
-    });
-    if (invalidateKeys) {
-      invalidateKeys.forEach((queryKey) => {
-        queryClient.invalidateQueries({ queryKey });
-      });
-    }
-    if (match.status === "completed") {
-      callbacksRef.current.onComplete?.(match.result);
-    } else if (match.status === "failed") {
-      callbacksRef.current.onError?.(match.error || "Task failed");
-    }
-  }, [
-    isOwner,
-    snapshot.started,
-    snapshot.activeScope,
-    snapshot.activeTaskType,
-    snapshot.activeTaskId,
-    tasksRes,
-    key.scope,
-    key.beatNum,
-    entry,
-    invalidateKeys,
-    queryClient,
-    matchesCoverage,
-  ]);
 
   useEffect(() => {
     const current = snapshot.streamState.currentTask;
@@ -538,14 +445,7 @@ export function useTaskController(
         activeBeatNumbers:
           override?.beatNumbers ??
           (key.beatNum === undefined ? null : [key.beatNum]),
-        streamState: {
-          status: "idle",
-          progress: 0,
-          currentTask: "",
-          result: null,
-          error: null,
-          logs: [],
-        },
+        streamState: INITIAL_STREAM_STATE,
       });
     },
     [entry, key.taskType, key.scope, key.beatNum],

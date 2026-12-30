@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Elastic-2.0
 // Copyright (c) 2026 ClaymoreLab
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,6 +49,25 @@ beforeEach(() => {
 });
 
 describe("useTaskController logs", () => {
+  it.each(["taskId", "scope"] as const)("keeps logs scoped to the submitted %s", (field) => {
+    const key = { taskType: "sketch_regen", project: "demo", episode: 1 };
+    const { result, rerender } = renderHook(() => useTaskController({ key }), {
+      wrapper: ({ children }) => wrap(children),
+    });
+    act(() => result.current.start({ [field]: "mine" }));
+    state.tasks = ["other", "mine"].map((id) => ({
+      task_type: key.taskType, task_id: id, scope: id, project: key.project,
+      username: "u", episode: key.episode, status: "running", progress: 0.5, logs: [id],
+    }));
+    rerender();
+    expect(result.current.logs).toEqual(["mine"]);
+
+    // The list can briefly omit our row, or retain only the next run.
+    state.tasks = [state.tasks[0]];
+    rerender();
+    expect(result.current.logs).toEqual(["mine"]);
+  });
+
   it("hydrates stage logs from task list snapshots", async () => {
     state.tasks = [
       {

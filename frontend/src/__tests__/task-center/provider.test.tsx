@@ -481,7 +481,6 @@ describe("TaskCenterProvider", () => {
       );
     });
     expect(useAppStore.getState().taskPanelOpen).toBe(false);
-    expect(useTaskCenterStore.getState().autoExpandedThisSession).toBe(false);
     // Additional failures should keep the panel closed.
     act(() => {
       MockEventSource.instances[0].dispatch(

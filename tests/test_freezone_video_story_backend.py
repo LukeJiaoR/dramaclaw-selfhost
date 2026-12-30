@@ -25,7 +25,8 @@ def _patch_project_resolution(
 ):
     async def _fake_resolve(project: str, user: dict, *, required_role: str = "editor"):
         del user, required_role
-        return None, username, project, project_dir, str(project_dir)
+        ctx = SimpleNamespace(project_id=project, owner_username=username)
+        return ctx, username, project, project_dir, str(project_dir)
 
     monkeypatch.setattr(freezone_routes, "_resolve_freezone_project", _fake_resolve)
 
@@ -370,10 +371,10 @@ async def test_video_story_job_result_waits_until_task_completed(
         result = {"task_metadata": {"job_id": job_id}}
 
     class FakeManager:
-        def get_task(self, task_type, username_, project_, episode, scope=None):
+        def get_task_for_project(self, ctx, task_type, episode, *, scope):
+            assert ctx.project_id == project
+            assert ctx.owner_username == username
             assert task_type == "freezone_video_story"
-            assert username_ == username
-            assert project_ == project
             assert episode == 0
             assert scope == job_id
             return FakeTask()

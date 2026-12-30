@@ -249,7 +249,42 @@ export function mergeDirectorSavedSceneMaps<T>(
   return Object.keys(merged).length > 0 ? merged : null;
 }
 
-function collect3gsCandidates(value: unknown, depth: number, candidates: string[]): void {
+const WORLD_RESULT_KEYS = [
+  "sog_url",
+  "sogUrl",
+  "sog_path",
+  "sogPath",
+  "splat_url",
+  "splatUrl",
+  "splat_path",
+  "splatPath",
+  "ply_url",
+  "plyUrl",
+  "master_ply_url",
+  "masterPlyUrl",
+  "scene_3gs_ply_fs",
+  "scene_3gs_master_ply_fs",
+  "output_url",
+  "asset_url",
+  "static_url",
+  "url",
+];
+
+// Preserve each reader's precedence for same-format URLs and legacy paths.
+// With no preferred fields, only values carrying a 3GS marker qualify.
+const PREFERRED_WORLD_KEYS = {
+  strict: [],
+  assetHistory: WORLD_RESULT_KEYS.filter((key) => !/path$/i.test(key)),
+  generation: WORLD_RESULT_KEYS.filter((key) => key !== "splat_path" && key !== "splatPath"),
+  nodeHistory: WORLD_RESULT_KEYS,
+};
+
+function collect3gsCandidates(
+  value: unknown,
+  depth: number,
+  candidates: string[],
+  preferredKeys: readonly string[],
+): void {
   if (depth > 4) return;
   if (typeof value === "string") {
     if (/\.(ply|sog|splat|ksplat|spz)(\?|#|$)/i.test(value) || /scene_3gs|ply_fs|splat/i.test(value)) {
@@ -258,41 +293,26 @@ function collect3gsCandidates(value: unknown, depth: number, candidates: string[
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) collect3gsCandidates(item, depth + 1, candidates);
+    for (const item of value) collect3gsCandidates(item, depth + 1, candidates, preferredKeys);
     return;
   }
   if (!value || typeof value !== "object") return;
   const obj = value as Record<string, unknown>;
-  const preferredKeys = [
-    "sog_url",
-    "sogUrl",
-    "sog_path",
-    "sogPath",
-    "splat_url",
-    "splatUrl",
-    "ply_url",
-    "plyUrl",
-    "master_ply_url",
-    "masterPlyUrl",
-    "scene_3gs_ply_fs",
-    "scene_3gs_master_ply_fs",
-    "output_url",
-    "asset_url",
-    "static_url",
-    "url",
-  ];
   for (const key of preferredKeys) {
     const candidate = obj[key];
     if (typeof candidate === "string" && candidate.length > 0) candidates.push(candidate);
   }
-  for (const key in obj) {
-    if (!preferredKeys.includes(key)) collect3gsCandidates(obj[key], depth + 1, candidates);
+  for (const key of Object.keys(obj)) {
+    if (!preferredKeys.includes(key)) collect3gsCandidates(obj[key], depth + 1, candidates, preferredKeys);
   }
 }
 
-export function pickDirectorSogUrl(result: unknown): string | null {
+export function pickDirectorSogUrl(
+  result: unknown,
+  source: keyof typeof PREFERRED_WORLD_KEYS = "generation",
+): string | null {
   const candidates: string[] = [];
-  collect3gsCandidates(result, 0, candidates);
+  collect3gsCandidates(result, 0, candidates, PREFERRED_WORLD_KEYS[source]);
   return (
     candidates.find((candidate) => /\.sog(\?|#|$)/i.test(candidate)) ??
     candidates.find((candidate) => /\.(ksplat|splat|spz)(\?|#|$)/i.test(candidate)) ??

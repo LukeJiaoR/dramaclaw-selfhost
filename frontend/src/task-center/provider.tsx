@@ -24,7 +24,7 @@ import { attachTaskCenter, publishTaskSnapshot, publishTaskState } from "@/api/t
 
 const PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 // A terminal task whose completion is older than this is treated as a replay,
-// not a fresh transition — no toast, no auto-expand. Covers the case where
+// so it stays silent. Covers the case where
 // the user returns from a long idle / sleep and the stream replays or the
 // hydrate returns an old-but-unseen terminal task.
 const TOAST_FRESHNESS_MS = 2 * 60 * 1000;

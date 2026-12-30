@@ -7,6 +7,7 @@ import { confirmDialog } from "@/components/confirm-dialog-host";
 import { api } from "@/lib/api";
 import { p } from "@/lib/api-path";
 import { queryKeys } from "@/lib/query-keys";
+import { isActive } from "@/task-center/derivations";
 import { useTaskCenterStore } from "@/task-center/store";
 import type { OkResponse } from "@/types/api";
 import type { Task } from "@/types/task";
@@ -56,22 +57,9 @@ export function useTasks(filter?: UseTasksFilter) {
     // query cache fresh via SSE or its own polling fallback.
     refetchInterval: (query) => {
       if (taskCenterOwnsProject) return false;
-      const tasks = query.state.data?.data;
-      if (
-        tasks?.some(
-          (t) =>
-            t.status === "submitting" ||
-            t.status === "queued" ||
-            t.status === "pending" ||
-            t.status === "starting" ||
-            t.status === "running",
-        )
-      ) {
-        return 2000;
-      }
-      return 30000;
+      return query.state.data?.data?.some(isActive) ? 2000 : 30000;
     },
-    // Scoped consumers pass a filter so the 2s-5s poll doesn't cause them to
+    // Scoped consumers pass a filter so polling does not cause them to
     // re-derive on every unrelated task change. TanStack Query's structural
     // sharing keeps the filtered output identity stable when the filtered
     // slice hasn't actually changed.

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 ClaymoreLab
 import { useEffect, useRef } from "react";
 import type { TaskState } from "./types";
+import { isTerminal } from "./derivations";
 import { useEventBus } from "./event-bus-context";
 
 export interface UseTaskSubscribeOptions {
@@ -31,11 +32,7 @@ export function useTaskSubscribe(opts: UseTaskSubscribeOptions): void {
       else if (e.type === "task_updated") {
         // Don't double-fire: task_complete / task_failed also emit task_updated upstream.
         // onProgress is for in-flight progress only.
-        if (
-          e.task.status === "completed" ||
-          e.task.status === "failed" ||
-          e.task.status === "cancelled"
-        ) return;
+        if (isTerminal(e.task)) return;
         onProgressRef.current?.(e.task);
       }
     });

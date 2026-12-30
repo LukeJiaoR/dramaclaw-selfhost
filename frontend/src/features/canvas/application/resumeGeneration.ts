@@ -16,6 +16,7 @@ import i18n from 'i18next';
 import { imageGenerationResultUrls } from './imageGenerationResults';
 import { completeDerivedMedia } from './derivedMedia';
 import type { CanvasNode, CanvasNodeType } from '@/features/canvas/domain/canvasNodes';
+import { pickDirectorSogUrl } from '@/features/canvas/domain/directorWorldSources';
 import { CANVAS_NODE_TYPES } from '@/features/canvas/domain/canvasNodes';
 import {
   fetchFreezoneImageToBlockoutResult,
@@ -49,20 +50,10 @@ import {
 import { sessionOwnsGenerationTask } from './generationTaskDescriptor';
 import { resumePersistedHtmlGeneration } from './workflowHtmlRuntime';
 
-export {
-  generationTaskDescriptor,
-  sessionOwnedGenerationTaskDescriptor,
-} from './generationTaskDescriptor';
-export type { GenerationTaskDescriptor } from './generationTaskDescriptor';
+export { generationTaskDescriptor } from './generationTaskDescriptor';
 
 type FreezoneTaskType = FreezoneJobRef['task_type'];
 
-/**
- * The persisted handle that lets a refreshed page re-attach to a running job.
- * `generationTaskJobId` is intentionally separate from `generationJobId` — the
- * latter belongs to the canvasAiGateway image-job poller in Canvas.tsx and must
- * not be confused with a freezone task job id.
- */
 /**
  * 轮询脱离时写回节点的补丁。
  *
@@ -218,36 +209,6 @@ function resolveUrlFromResult(
   return null;
 }
 
-// Mirror ThreeDWorldNode's pickPlyUrlFromResult so 3D scenes resume the same way.
-function pickPlyUrlFromResult(result: TaskState['result'] | undefined): string | null {
-  if (!result) return null;
-  const candidates: string[] = [];
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 4) return;
-    if (typeof value === 'string') {
-      if (/\.(ply|sog|splat|ksplat|spz)(\?|#|$)/i.test(value) || /scene_3gs|ply_fs|splat/i.test(value)) {
-        candidates.push(value);
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
-    }
-    if (value && typeof value === 'object') {
-      for (const v of Object.values(value as Record<string, unknown>)) visit(v, depth + 1);
-    }
-  };
-  visit(result, 0);
-  const sog = candidates.find((c) => /\.sog(\?|#|$)/i.test(c));
-  if (sog) return sog;
-  const packaged = candidates.find((c) => /\.(ksplat|splat|spz)(\?|#|$)/i.test(c));
-  if (packaged) return packaged;
-  const ply = candidates.find((c) => /\.ply(\?|#|$)/i.test(c));
-  if (ply) return ply;
-  return candidates[0] ?? null;
-}
-
 /** Fields cleared on every settle so the node leaves the 生成中 state cleanly. */
 export const CLEARED_GENERATION_TASK_FIELDS = {
   isGenerating: false,
@@ -266,7 +227,7 @@ interface ResumeNodeContext {
 }
 
 async function buildSuccessPatch(
-  kind: ResumeKind,
+  kind: Exclude<ResumeKind, 'derived-media' | 'html'>,
   completed: TaskState,
   taskType: FreezoneTaskType,
   jobId: string,
@@ -274,7 +235,6 @@ async function buildSuccessPatch(
   context: ResumeNodeContext,
 ): Promise<Record<string, unknown> | null> {
   switch (kind) {
-    case 'derived-media': return {};
     case 'image': {
       let url = resolveUrlFromResult(completed.result, ['output_url', 'image_url', 'url']);
       if (!url && jobId) {
@@ -340,7 +300,7 @@ async function buildSuccessPatch(
       return { ...CLEARED_GENERATION_TASK_FIELDS, audioUrl: url, durationMs: null };
     }
     case 'ply': {
-      const plyUrl = pickPlyUrlFromResult(completed.result);
+      const plyUrl = pickDirectorSogUrl(completed.result, 'strict');
       if (!plyUrl) {
         return { ...CLEARED_GENERATION_TASK_FIELDS, taskKey: null, errorMessage: i18n.t('canvas.resumeGeneration.noWorldUrl') };
       }
@@ -396,8 +356,6 @@ async function buildSuccessPatch(
         ...landBlockoutResult({ nodeId: context.nodeId, nodeData, jobId, body, mode }),
       };
     }
-    default:
-      return { ...CLEARED_GENERATION_TASK_FIELDS };
   }
 }
 
@@ -556,7 +514,7 @@ export async function resumeNodeGeneration(params: {
  *
  * 本会话提交的任务同样需要恢复：SPA 导航后原等待方可能已经不在了，而并发 wait
  * 由 task API 合并成同一个 promise。只有提交方明确接管并自行落盘的流程（HTML）
- * 会通过 {@link sessionOwnedGenerationTaskDescriptor} 跳过扫描。
+ * 会通过 `sessionOwnedGenerationTaskDescriptor` 跳过扫描。
  */
 export function nodeNeedsGenerationResume(node: CanvasNode): boolean {
   const data = node.data as Record<string, unknown>;
