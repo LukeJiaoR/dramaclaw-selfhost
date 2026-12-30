@@ -9470,14 +9470,6 @@ async def test_freezone_job_result_returns_task_error_when_failed(
             assert scope == job_id
             return FakeTask()
 
-        def get_task(self, task_type, username_, project_, episode, scope=None):
-            assert task_type == "freezone_edit"
-            assert username_ == username
-            assert project_ == project
-            assert episode == 0
-            assert scope == job_id
-            return FakeTask()
-
     monkeypatch.setattr(freezone_routes, "get_task_manager", lambda: FakeManager())
 
     result = await freezone_routes.freezone_job_result(
@@ -9516,14 +9508,6 @@ async def test_freezone_job_result_uses_info_while_running(
         ):
             assert ctx.project_id == "proj_freezone"
             assert task_type == "freezone_edit"
-            assert episode == 0
-            assert scope == job_id
-            return FakeTask()
-
-        def get_task(self, task_type, username_, project_, episode, scope=None):
-            assert task_type == "freezone_edit"
-            assert username_ == username
-            assert project_ == project
             assert episode == 0
             assert scope == job_id
             return FakeTask()
