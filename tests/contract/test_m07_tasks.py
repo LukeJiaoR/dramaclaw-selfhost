@@ -455,6 +455,12 @@ async def test_pipeline_status_returns_m07_shape_and_step_map(monkeypatch, tmp_p
 def test_m07_http_coverage_exercises_task_center_routes(monkeypatch, tmp_path):
     from novelvideo.api.routes import pipeline, tasks
 
+    # TestClient buffers the entire response, even for client.stream(). Let
+    # both SSE routes serialize their first batch and finish at the first wait.
+    async def stop_after_first_batch(shutdown, interval):
+        return True
+
+    monkeypatch.setattr(tasks, "wait_interval_or_shutdown", stop_after_first_batch)
     ctx = _ctx(tmp_path)
     manager = TaskStateManager()
     running = manager.create_task_for_project(ctx, "m07_http", 1, status="running")
